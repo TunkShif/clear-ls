@@ -1,9 +1,5 @@
-require "./spec_helper"
-require "./support/feature_client"
-require "./support/prelude"
-
-# Hover, definition, highlight and tokens on type parameters and
-# `forall` variables (after Phase 12).
+require "../support/feature_client"
+require "../support/prelude"
 
 private SRC = <<-CR
   class Key; end

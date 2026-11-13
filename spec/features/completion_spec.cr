@@ -1,0 +1,323 @@
+require "../support/feature_client"
+require "../support/prelude"
+require "../support/fixtures"
+
+IMPLICIT_HEAD = <<-CR
+  class Itm
+    getter name : String = "x"
+    getter rank : Int32 = 1
+  end
+
+  def run(items : Array(Itm), s : String)
+
+  CR
+
+# One half-typed line per file: the user edits one place at a time, and a
+# bare `when .` swallows the following `end`.
+private def complete_line(line : String, shift : Int32) : Array(String)
+  src = IMPLICIT_HEAD + "  #{line}\n  nil\nend\n"
+  labels = [] of String
+  with_client({"src/i.cr" => src}, PRELUDE_FILES) do |c|
+    u = c.open("src/i.cr")
+    r = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/i.cr", line, shift)})
+    labels = r["items"].as_a.map(&.["label"].as_s)
+  end
+  labels
+end
+
+private def labels(res : JSON::Any) : Array(String)
+  res["items"].as_a.map(&.["label"].as_s)
+end
+
+# Opens a fresh client whose buffer has *insert* typed at *needle*, and
+# completes right after it.
+private def complete_after(path : String, needle : String, insert : String) : JSON::Any
+  c = FeatureClient.new(TYPED_APP, PRELUDE_FILES)
+  uri = c.open(path)
+  pos = c.pos(path, needle, needle.rstrip('\n').size)
+  c.notify("textDocument/didChange", {
+    textDocument:   {uri: uri, version: 99},
+    contentChanges: [{range: {start: pos, end: pos}, text: insert}],
+  })
+  lines = insert.split('\n')
+  line = pos[:line] + lines.size - 1
+  col = lines.size == 1 ? pos[:character] + insert.size : lines.last.size
+  c.request("textDocument/completion", {textDocument: {uri: uri}, position: {line: line, character: col}})
+ensure
+  c.try(&.cleanup)
+end
+
+private def complete_in(source : String) : Array(JSON::Any)
+  off = source.index!("|")
+  text = source.sub("|", "")
+  c = FeatureClient.new({"src/calls.cr" => text}, PRELUDE_FILES)
+  uri = c.open("src/calls.cr")
+  before = text[0, off]
+  pos = {line: before.count('\n'), character: off - (before.rindex('\n').try(&.+(1)) || 0)}
+  c.request("textDocument/completion", {textDocument: {uri: uri}, position: pos})["items"].as_a
+ensure
+  c.try(&.cleanup)
+end
+
+describe "completion on inferred types" do
+  it "completes members of inferred receivers" do
+    with_client(TYPED_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      res = complete_after("src/app.cr", "x = \n", "first.")
+      ls = labels(res)
+      ls.should contain("name")
+      ls.should contain("label")
+      ls.should contain("to_s") # from Object
+      ls.should_not contain("initialize")
+      item = res["items"].as_a.find! { |i| i["label"] == "label" }
+      item["detail"].should eq "label(prefix : String) : String"
+      item["documentation"]["value"].should eq "Display string."
+      item["kind"].should eq 2
+    end
+  end
+
+  it "completes with a prefix, on chains, and on classes" do
+    with_client(TYPED_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      labels(complete_after("src/app.cr", "x = \n", "count.ab")).should eq ["abs"]
+      ls = labels(complete_after("src/app.cr", "x = \n", "names.first."))
+      ls.should contain("upcase")
+      ls = labels(complete_after("src/app.cr", "x = \n", "User."))
+      ls.should contain("build")
+      ls.should contain("new")
+      ls.should_not contain("label")
+    end
+  end
+
+  it "completes locals, self methods, constants, and paths" do
+    with_client(TYPED_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/app.cr", "x = ", 4)})
+      items = res["items"].as_a
+      first = items.find! { |i| i["label"] == "first" }
+      first["detail"].should eq "App::User"
+      first["kind"].should eq 6
+      labels(res).should contain("users")
+      labels(res).should_not contain("x = ")
+      ls = labels(complete_after("src/app.cr", "x = \n", "App::"))
+      ls.should eq ["User"]
+      ls = labels(complete_after("src/app.cr", "x = \n", "Us"))
+      ls.should contain("User")
+    end
+  end
+
+  it "completes methods of the `with x yield` receiver inside its block" do
+    app = {"src/w.cr" => <<-CR}
+      class Builder
+        def add_item(x : Int32) : Int32
+          x
+        end
+        def build(&)
+          with self yield
+        end
+      end
+      Builder.new.build do
+        ad
+      end
+      CR
+    with_client(app, PRELUDE_FILES) do |c|
+      u = c.open("src/w.cr")
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/w.cr", "  ad\n", 4)})
+      labels(res).should contain("add_item")
+    end
+  end
+
+  it "completes only what every member of a union responds to" do
+    app = {"src/u.cr" => <<-CR}
+      class Foo
+        def shared_m : Int32
+          1
+        end
+      end
+      class Bar < Foo
+        def only_bar : Int32
+          1
+        end
+      end
+      class Baz < Foo; end
+      x = rand > 0.5 ? Bar.new : Baz.new
+      x.s
+      y = rand > 0.5 ? Bar.new : nil
+      y.o
+      CR
+    with_client(app, PRELUDE_FILES) do |c|
+      u = c.open("src/u.cr")
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/u.cr", "x.s", 3)})
+      labels(res).should contain("shared_m")
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/u.cr", "x.s", 2)})
+      labels(res).should_not contain("only_bar")
+      # Nilable unions still offer the non-nil member's methods.
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/u.cr", "y.o", 3)})
+      labels(res).should contain("only_bar")
+    end
+  end
+
+  it "completes instance variables" do
+    with_client(TYPED_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      res = complete_after("src/app.cr", "prefix + name\n", "\n      @")
+      ls = labels(res)
+      ls.should contain("@age")
+      ls.should contain("@name")
+    end
+  end
+end
+
+describe "flow-sensitive completion" do
+  it "completes with types at the cursor" do
+    with_client(FLOW_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/flow.cr")
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/flow.cr", "z = ", 4)})
+      items = res["items"].as_a
+      items.find! { |i| i["label"] == "x" }["detail"].should eq "String"
+      items.find! { |i| i["label"] == "y" }["detail"].should eq "Int32 | String"
+    end
+  end
+
+  it "completes members of narrowed receivers" do
+    with_client(FLOW_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/flow.cr")
+      res = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/flow.cr", "size\n  end", 0)})
+      ls = res["items"].as_a.map(&.["label"].as_s)
+      ls.should contain("upcase")
+    end
+  end
+end
+
+describe "named-argument completion" do
+  it "offers parameter names of the viable overloads" do
+    items = complete_in("def run(io : IO)\n  io.gets(li|)\nend\n")
+    items.first["label"].should eq "limit:"
+    items.first["insertText"].should eq "limit: "
+    labels = complete_in("def run(io : IO)\n  io.gets(|)\nend\n").map(&.["label"].as_s)
+    labels.should contain("chomp:")
+    labels.should contain("delimiter:")
+    # Already given names are not offered again.
+    labels = complete_in("def run(io : IO)\n  io.gets(chomp: true, |)\nend\n").map(&.["label"].as_s)
+    labels.should_not contain("chomp:")
+    labels.should contain("limit:")
+    # Not inside an argument value.
+    labels = complete_in("def run(io : IO, x : Int32)\n  io.gets(x.ab|)\nend\n").map(&.["label"].as_s)
+    labels.should_not contain("limit:")
+  end
+end
+
+describe "completion order" do
+  it "lists own methods before Object methods and operators" do
+    c = FeatureClient.new(FEEDBACK_APP, PRELUDE_FILES)
+    uri = c.open("src/fb.cr")
+    pos = c.pos("src/fb.cr", "x = \n", 4)
+    c.notify("textDocument/didChange", {textDocument: {uri: uri, version: 2}, contentChanges: [{range: {start: pos, end: pos}, text: "c."}]})
+    res = c.request("textDocument/completion", {textDocument: {uri: uri}, position: {line: pos[:line], character: pos[:character] + 2}})
+    labels = res["items"].as_a.sort_by(&.["sortText"].as_s).map(&.["label"].as_s)
+    own = labels.index!("bump")
+    labels.index!("label").should be < labels.index!("to_s")
+    own.should be < labels.index!("to_s")  # Object method
+    labels.index!("to_s").should be < labels.index!("+") # operator last
+    labels.last.should eq "+"
+  ensure
+    c.try(&.cleanup)
+  end
+end
+
+describe "self in type bodies" do
+  it "completes class methods on self outside defs" do
+    src = "class Counter\n  def self.make : Counter\n    new\n  end\n\n  def bump : Int32\n    1\n  end\n\n  x = self.\nend\n"
+    c = FeatureClient.new({"src/s.cr" => src}, PRELUDE_FILES)
+    uri = c.open("src/s.cr")
+    res = c.request("textDocument/completion", {textDocument: {uri: uri}, position: {line: 9, character: 11}})
+    labels = res["items"].as_a.map(&.["label"].as_s)
+    labels.should contain("make")
+    labels.should_not contain("bump")
+  ensure
+    c.try(&.cleanup)
+  end
+end
+
+describe "implicit-receiver completion" do
+  it "completes the block argument after &." do
+    got = complete_line("a = items.map(&.)", 16)
+    got.should contain("name")
+    got.should contain("rank")
+    got.should_not contain("each") # not Array's methods (the enclosing call)
+    complete_line("b = items.map(&.na)", 18).should eq ["name"]
+    got = complete_line("c = items.map(&.name.)", 21)
+    got.should contain("upcase")
+    got.should_not contain("rank")
+  end
+
+  it "completes the case subject after when ." do
+    complete_line("case s\n  when .\n    1\n  end", 15).should contain("upcase")
+  end
+end
+
+describe "setter and operator completion" do
+  files = {
+    "src/a.cr" => <<-CR,
+      class Item
+        property name = "foo"
+        def +(other : Item) : Item; self; end
+        def [](i : Int32) : Int32; i; end
+      end
+      item = Item.new
+      item.nam
+      [item].each &.nam
+      item.
+      CR
+  }
+
+  it "inserts `name = ` for the setter, keeps both visible" do
+    c = FeatureClient.new(files, PRELUDE_FILES)
+    begin
+      u = c.open("src/a.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 6, character: 8}})
+      items = r["items"].as_a.to_h { |i| {i["label"].as_s, i} }
+      items["name"]["textEdit"]?.should be_nil
+      # Optional fields are omitted, never null (Neovim indexes them).
+      r["items"].as_a.each { |i| i.as_h.values.none?(&.raw.nil?).should be_true }
+      setter = items["name="]
+      setter["filterText"].should eq "name"
+      setter["textEdit"]["newText"].should eq "name = "
+      setter["textEdit"]["range"].should eq JSON.parse(%({"start":{"line":6,"character":5},"end":{"line":6,"character":8}}))
+      # `&.name = v` is valid Crystal: same form.
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 7, character: 17}})
+      r["items"].as_a.find(&.["label"].==("name=")).not_nil!["textEdit"]["newText"].should eq "name = "
+    ensure
+      c.cleanup
+    end
+  end
+
+  it "writes binary and index operators in operator form" do
+    c = FeatureClient.new(files, PRELUDE_FILES)
+    begin
+      u = c.open("src/a.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 8, character: 5}})
+      items = r["items"].as_a.to_h { |i| {i["label"].as_s, i} }
+      plus = items["+"]
+      plus["textEdit"]["newText"].should eq " + "
+      # Replaces the dot: `item.` → `item + `.
+      plus["textEdit"]["range"]["start"].should eq JSON.parse(%({"line":8,"character":4}))
+      items["[]"]["textEdit"]["newText"].should eq "[]"
+      items["[]"]["insertTextFormat"]?.should be_nil # no snippet support advertised
+    ensure
+      c.cleanup
+    end
+  end
+
+  it "keeps method names when setterSnippets is off" do
+    c = FeatureClient.new(files, PRELUDE_FILES)
+    begin
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {setterSnippets: false}}}})
+      u = c.open("src/a.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 6, character: 8}})
+      r["items"].as_a.find(&.["label"].==("name=")).not_nil!["textEdit"]?.should be_nil
+    ensure
+      c.cleanup
+    end
+  end
+end

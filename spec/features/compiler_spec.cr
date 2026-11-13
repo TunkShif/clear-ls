@@ -1,9 +1,15 @@
-require "./spec_helper"
-require "./support/feature_client"
-require "./support/prelude"
+require "../support/feature_client"
+require "../support/prelude"
+require "../support/fixtures"
 
-# Runs the installed compiler (~0.5 s per check).
-private COMPILER = {enabled: true, debounceMs: 0}
+def wait_contexts(c : FeatureClient)
+  deadline = Time.instant + 30.seconds
+  sleep 20.milliseconds
+  until c.server.contexts.values.all? { |v| !v.nil? } || !c.server.context_running?
+    raise "context still running" if Time.instant > deadline
+    sleep 20.milliseconds
+  end
+end
 
 describe "compiler diagnostics" do
   it "publishes errors of shard targets at startup, with codepoint columns" do
@@ -11,7 +17,7 @@ describe "compiler diagnostics" do
       "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"   => "require \"./util\"\nputs twice(2)\n",
       "src/util.cr" => "def twice(n)\n  s = \"😀\"; n.nope\nend\n",
-    }, compiler: COMPILER) do |c|
+    }, compiler: COMPILER_ON) do |c|
       c.wait_compiler
       diags = c.diagnostics("src/util.cr").not_nil!
       diags.size.should eq 1
@@ -31,7 +37,7 @@ describe "compiler diagnostics" do
     with_client({
       "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"  => "1.nope\n",
-    }, compiler: COMPILER) do |c|
+    }, compiler: COMPILER_ON) do |c|
       c.wait_compiler
       c.diagnostics("src/x.cr").not_nil!.size.should eq 1
       File.write(File.join(c.root, "src/x.cr"), "puts 1\n")
@@ -44,7 +50,7 @@ describe "compiler diagnostics" do
   it "checks a file outside every target on open, warnings included" do
     with_client({
       "scripts/s.cr" => "@[Deprecated(\"no\")]\ndef old; end\nold\n",
-    }, compiler: COMPILER) do |c|
+    }, compiler: COMPILER_ON) do |c|
       c.wait_compiler
       c.diagnostics("scripts/s.cr").should be_nil
       c.open("scripts/s.cr")
@@ -57,7 +63,7 @@ describe "compiler diagnostics" do
   end
 
   it "reports stdlib errors at the workspace call" do
-    with_client({"a.cr" => "[1, 2].sum(\"a\")\n"}, compiler: COMPILER) do |c|
+    with_client({"a.cr" => "[1, 2].sum(\"a\")\n"}, compiler: COMPILER_ON) do |c|
       c.open("a.cr")
       c.wait_compiler
       d = c.diagnostics("a.cr").not_nil!.first
@@ -71,7 +77,7 @@ describe "compiler diagnostics" do
     with_client({
       "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"  => "1.nope\n",
-    }, compiler: COMPILER) do |c|
+    }, compiler: COMPILER_ON) do |c|
       c.wait_compiler
       count = ->{ c.notifications("textDocument/publishDiagnostics").count { |n| n["uri"] == c.uri("src/x.cr") } }
       count.call.should eq 1
@@ -90,38 +96,6 @@ describe "compiler diagnostics" do
       c.open("a.cr")
       c.server.checker.should be_nil
       c.notifications("textDocument/publishDiagnostics").should be_empty
-    end
-  end
-end
-
-describe "formatting" do
-  it "diffs whole lines" do
-    Server.line_diff("a\nb\nc\n", "a\nb\nc\n").should be_nil
-    r, t = Server.line_diff("a\n b\nc\n", "a\nb\nc\n").not_nil!
-    {r.start, r.end, t}.should eq({2, 5, "b\n"})
-    r, t = Server.line_diff("a\nb", "a\nb\n").not_nil!
-    {r.start, r.end, t}.should eq({2, 3, "b\n"})
-    r, t = Server.line_diff("x\n", "").not_nil!
-    {r.start, r.end, t}.should eq({0, 2, ""})
-  end
-
-  it "formats the buffer (unsaved text) with crystal tool format" do
-    with_client({"a.cr" => "def foo\n  1\nend\n"}) do |c|
-      u = c.open("a.cr")
-      c.notify("textDocument/didChange", {textDocument: {uri: u, version: 2},
-        contentChanges: [{text: "def foo\n  1\nend\n\ndef bar( x )\n x+1\nend\n"}]})
-      edits = c.request("textDocument/formatting", {textDocument: {uri: u}, options: {tabSize: 2, insertSpaces: true}}).as_a
-      edits.size.should eq 1
-      edits[0]["range"].should eq JSON.parse(%({"start":{"line":4,"character":0},"end":{"line":6,"character":0}}))
-      edits[0]["newText"].should eq "def bar(x)\n  x + 1\n"
-    end
-  end
-
-  it "returns null on a syntax error" do
-    with_client({"a.cr" => "def foo(\n"}) do |c|
-      u = c.open("a.cr")
-      c.request("textDocument/formatting", {textDocument: {uri: u}, options: {tabSize: 2, insertSpaces: true}}).raw.should be_nil
-      c.notifications("window/logMessage").last["message"].as_s.should contain "syntax error"
     end
   end
 end
@@ -165,84 +139,6 @@ describe "clearLs/expandMacro" do
   end
 end
 
-describe "compiler facts" do
-  files = {
-    "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
-    "src/x.cr"   => <<-CR,
-      module Plug
-        macro included
-          def plugged : String; "yes"; end
-        end
-      end
-
-      class Crate
-        include Plug
-        {% for n in %w(width height) %}
-          def {{n.id}} : Int32; 1; end
-        {% end %}
-
-        def initialize
-          @label = "box"
-          @sizes = [] of Int32
-        end
-
-        def label_size
-          @label.size
-        end
-      end
-
-      b = Crate.new
-      w = b.width
-      p = b.plugged
-      puts w, p, b.label_size
-      CR
-  }
-
-  it "adds generated methods and ivar types after a check" do
-    # Fake stdlib for the index (Int32, String); the compiler uses the real one.
-    with_client(files, PRELUDE_FILES, compiler: COMPILER) do |c|
-      u = c.open("src/x.cr")
-      c.wait_compiler
-      c.server.index.facts.methods.should_not be_empty
-      c.server.index.def_map
-      c.server.index.fact_members.should be > 0
-      # `w = b.width` (from `{% for %}`) and `p = b.plugged` (from a hook).
-      hover = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", "w = b")})
-      hover["contents"]["value"].as_s.should contain "Int32"
-      hover = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", "p = b")})
-      hover["contents"]["value"].as_s.should contain "String"
-      # `@label` has no declaration; the compiler typed it.
-      hover = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", "@label.size")})
-      hover["contents"]["value"].as_s.should contain "@label : String"
-      hover["contents"]["value"].as_s.should contain "type from the compiler"
-      hover = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", "b.width", 2)})
-      hover["contents"]["value"].as_s.should contain "generated by a macro"
-      # Declared in source: not added again.
-      c.server.index.def_map.lookup_member(c.server.index.def_map.lookup_path("Crate").not_nil!, "label_size").size.should eq 1
-      # Generated method: definition goes to the generating code.
-      defn = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/x.cr", "b.width", 2)})
-      defn[0]["range"]["start"].should eq JSON.parse(%({"line":8,"character":2})) # the {% for %}
-    end
-  end
-
-  it "asks the client to refresh inlay hints and tokens when facts change" do
-    caps = {inlayHint: {refreshSupport: true}, semanticTokens: {refreshSupport: true}}
-    with_client(files, PRELUDE_FILES, compiler: COMPILER, workspace_caps: caps) do |c|
-      c.open("src/x.cr")
-      c.wait_compiler
-      c.server_messages("workspace/inlayHint/refresh").size.should eq 1
-      c.server_messages("workspace/semanticTokens/refresh").size.should eq 1
-      c.server_messages("workspace/inlayHint/refresh")[0]["id"]?.should_not be_nil
-    end
-    # Not advertised: nothing sent.
-    with_client(files, PRELUDE_FILES, compiler: COMPILER) do |c|
-      c.open("src/x.cr")
-      c.wait_compiler
-      c.server_messages("workspace/inlayHint/refresh").should be_empty
-    end
-  end
-end
-
 describe "compiler-confirmed hover" do
   files = {
     "a.cr" => "def twice(x)\n  y = x + x\n  y\nend\n\ndef never(z)\n  w = z\nend\n\ntwice(1)\ntwice(\"a\")\n",
@@ -267,14 +163,5 @@ describe "compiler-confirmed hover" do
       h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("a.cr", "y\nend")})
       h["contents"]["value"].as_s.should_not contain "compiler:"
     end
-  end
-end
-
-def wait_contexts(c : FeatureClient)
-  deadline = Time.instant + 30.seconds
-  sleep 20.milliseconds
-  until c.server.contexts.values.all? { |v| !v.nil? } || !c.server.context_running?
-    raise "context still running" if Time.instant > deadline
-    sleep 20.milliseconds
   end
 end

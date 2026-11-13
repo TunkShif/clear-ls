@@ -1,9 +1,7 @@
-require "./support/feature_client"
-require "./support/prelude"
+require "../support/feature_client"
+require "../support/prelude"
 
-# Phase 17: annotations.
-
-private STD = PRELUDE_FILES.merge({
+private ANNOTATIONS_STD = PRELUDE_FILES.merge({
   "annotations.cr" => <<-CR,
     # Marks enum members as bit flags.
     annotation Flags
@@ -26,7 +24,7 @@ private STD = PRELUDE_FILES.merge({
     CR
 })
 
-private APP = {
+private ANNOTATIONS_APP = {
   "src/app.cr" => <<-CR,
     annotation MyAnn
     end
@@ -73,60 +71,7 @@ private def defs(c : FeatureClient, needle : String, shift = 0) : Array({String,
   r.as_a.map { |l| {l["uri"].as_s.split('/').last, l["range"]["start"]["line"].as_i + 1} }
 end
 
-describe "phase 17 built-in annotations" do
-  it "hovers annotations the compiler declares without source" do
-    with_client(APP, STD) do |c|
-      c.open("src/app.cr")
-      h = hover_text(c, "Raises]\n  fun").not_nil!
-      h.should start_with("```crystal\nannotation Raises\n```")
-      h.should contain("Applies to: `fun`")
-      h.should contain("no source declaration")
-      hover_text(c, "AlwaysInline]").not_nil!.should contain("annotation AlwaysInline")
-      defs(c, "AlwaysInline]").should be_empty
-    end
-  end
-
-  it "keeps the source doc of a declared one and adds its arguments" do
-    with_client(APP, STD) do |c|
-      c.open("src/app.cr")
-      h = hover_text(c, "Link(").not_nil!
-      h.should contain("Links a lib.")
-      h.should contain("`pkg_config : String`")
-      h.should contain("`lib : String` — library name: looked up with `pkg-config`, else passed as `-l` (also positional #1)")
-      defs(c, "Link(").should eq [{"annotations.cr", 6}]
-    end
-  end
-
-  it "resolves Flags and Primitive at the top level, as the compiler does" do
-    with_client(APP, STD) do |c|
-      c.open("src/app.cr")
-      # Inside `class File`, `Flags` would be the enum `File::Flags`.
-      hover_text(c, "Flags]\n  enum Mode").not_nil!.should contain("annotation Flags")
-      defs(c, "Flags]\n  enum Mode").should eq [{"annotations.cr", 2}]
-      # `Int::Primitive` is not in scope here, but the top level wins anyway.
-      hover_text(c, "Primitive(:x)").not_nil!.should contain("annotation Primitive")
-    end
-  end
-
-  it "lets a declared annotation in scope win over a built-in name" do
-    with_client(APP, STD) do |c|
-      c.open("src/app.cr")
-      h = hover_text(c, "Raises]\n  def own").not_nil!
-      h.should contain("annotation Own::Raises")
-      h.should_not contain("built into the compiler")
-      defs(c, "Raises]\n  def own").should eq [{"app.cr", 25}]
-    end
-  end
-
-  it "leaves user annotations alone" do
-    with_client(APP, STD) do |c|
-      c.open("src/app.cr")
-      hover_text(c, "MyAnn]").not_nil!.should eq "```crystal\nannotation MyAnn\n```"
-    end
-  end
-end
-
-private ANN_STD = STD.merge({
+private ANN_STD = ANNOTATIONS_STD.merge({
   "json.cr" => <<-CR,
     module JSON
       annotation Field
@@ -168,7 +113,110 @@ end
 
 private BUILTIN_NAMES = IDE::Annotations::BUILTINS.map(&.name)
 
-describe "phase 17 annotation name completion" do
+private def arg_labels(text : String) : Array(String)
+  labels_at(text).map(&.[0])
+end
+
+# An annotation-heavy shard (Athena 0.4–0.5): aliases in paths, and
+# documented arguments that are deliberately not read.
+private ATHENA = <<-CR
+  module Athena::DependencyInjection
+    # Registers a service.
+    #
+    # ## Optional Arguments
+    #
+    # * `name : String`- The name of the service.
+    # * `public : Bool` - If the service is public.
+    #
+    # ## Examples
+    #
+    # * `not_an_arg` - a later list is not read
+    annotation Register; end
+
+    # No arguments.
+    annotation Inject; end
+  end
+
+  module Athena::Console::Annotations
+    # A command.
+    #
+    # ## Configuration
+    #
+    # ### name
+    #
+    # **Type:** `String` - **required**
+    #
+    # The name of the command.
+    # May be positional.
+    #
+    # ### hidden
+    #
+    # **Type:** `Bool`
+    #
+    # If hidden.
+    #
+    # ---
+    annotation AsCommand; end
+  end
+
+  alias ADI = Athena::DependencyInjection
+  alias ACONA = Athena::Console::Annotations
+  CR
+
+describe "built-in annotations" do
+  it "hovers annotations the compiler declares without source" do
+    with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
+      c.open("src/app.cr")
+      h = hover_text(c, "Raises]\n  fun").not_nil!
+      h.should start_with("```crystal\nannotation Raises\n```")
+      h.should contain("Applies to: `fun`")
+      h.should contain("no source declaration")
+      hover_text(c, "AlwaysInline]").not_nil!.should contain("annotation AlwaysInline")
+      defs(c, "AlwaysInline]").should be_empty
+    end
+  end
+
+  it "keeps the source doc of a declared one and adds its arguments" do
+    with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
+      c.open("src/app.cr")
+      h = hover_text(c, "Link(").not_nil!
+      h.should contain("Links a lib.")
+      h.should contain("`pkg_config : String`")
+      h.should contain("`lib : String` — library name: looked up with `pkg-config`, else passed as `-l` (also positional #1)")
+      defs(c, "Link(").should eq [{"annotations.cr", 6}]
+    end
+  end
+
+  it "resolves Flags and Primitive at the top level, as the compiler does" do
+    with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
+      c.open("src/app.cr")
+      # Inside `class File`, `Flags` would be the enum `File::Flags`.
+      hover_text(c, "Flags]\n  enum Mode").not_nil!.should contain("annotation Flags")
+      defs(c, "Flags]\n  enum Mode").should eq [{"annotations.cr", 2}]
+      # `Int::Primitive` is not in scope here, but the top level wins anyway.
+      hover_text(c, "Primitive(:x)").not_nil!.should contain("annotation Primitive")
+    end
+  end
+
+  it "lets a declared annotation in scope win over a built-in name" do
+    with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
+      c.open("src/app.cr")
+      h = hover_text(c, "Raises]\n  def own").not_nil!
+      h.should contain("annotation Own::Raises")
+      h.should_not contain("built into the compiler")
+      defs(c, "Raises]\n  def own").should eq [{"app.cr", 25}]
+    end
+  end
+
+  it "leaves user annotations alone" do
+    with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
+      c.open("src/app.cr")
+      hover_text(c, "MyAnn]").not_nil!.should eq "```crystal\nannotation MyAnn\n```"
+    end
+  end
+end
+
+describe "annotation name completion" do
   it "offers only annotations after `@[`" do
     got = names("annotation MyAnn\nend\n\n@[‸\ndef f; end\n")
     got.should contain("MyAnn")
@@ -214,11 +262,7 @@ describe "phase 17 annotation name completion" do
   end
 end
 
-private def arg_labels(text : String) : Array(String)
-  labels_at(text).map(&.[0])
-end
-
-describe "phase 17 annotation arguments" do
+describe "annotation arguments" do
   it "completes a built-in's named arguments" do
     got = arg_labels("@[Link(‸\nlib L\nend\n")
     got.should eq %w(dll: framework: ldflags: lib: pkg_config: static: wasm_import_module:)
@@ -282,53 +326,7 @@ describe "phase 17 annotation arguments" do
   end
 end
 
-# An annotation-heavy shard (Athena 0.4–0.5): aliases in paths, and
-# documented arguments that are deliberately not read.
-private ATHENA = <<-CR
-  module Athena::DependencyInjection
-    # Registers a service.
-    #
-    # ## Optional Arguments
-    #
-    # * `name : String`- The name of the service.
-    # * `public : Bool` - If the service is public.
-    #
-    # ## Examples
-    #
-    # * `not_an_arg` - a later list is not read
-    annotation Register; end
-
-    # No arguments.
-    annotation Inject; end
-  end
-
-  module Athena::Console::Annotations
-    # A command.
-    #
-    # ## Configuration
-    #
-    # ### name
-    #
-    # **Type:** `String` - **required**
-    #
-    # The name of the command.
-    # May be positional.
-    #
-    # ### hidden
-    #
-    # **Type:** `Bool`
-    #
-    # If hidden.
-    #
-    # ---
-    annotation AsCommand; end
-  end
-
-  alias ADI = Athena::DependencyInjection
-  alias ACONA = Athena::Console::Annotations
-  CR
-
-describe "phase 17 annotation-heavy shards" do
+describe "annotation-heavy shards" do
   it "resolves annotations through an alias in the path" do
     with_client({"src/app.cr" => ATHENA + "\n@[ADI::Register(public: true)]\nclass S; end\nx = ADI::Inject\n"}, ANN_STD) do |c|
       c.open("src/app.cr")
@@ -351,7 +349,7 @@ describe "phase 17 annotation-heavy shards" do
   end
 end
 
-describe "phase 17 `[` trigger" do
+describe "`[` trigger" do
   it "is a trigger character that answers only after `@`" do
     with_client({"src/app.cr" => "@[\nxs = [1]\nxs[\n"}, ANN_STD) do |c|
       c.init_result["capabilities"]["completionProvider"]["triggerCharacters"].as_a.should contain("[")
@@ -363,21 +361,5 @@ describe "phase 17 `[` trigger" do
       ask.call(2, 3, {triggerKind: 2, triggerCharacter: "["}).should be_empty
       ask.call(2, 3, {triggerKind: 1}).should contain("xs")
     end
-  end
-end
-
-describe IDE::AnnotationContext do
-  it "tells the name from the arguments" do
-    ctx = IDE::AnnotationContext.at("@[JSON::Fi", 10_u32).as(IDE::AnnotationContext::Name)
-    {ctx.qualifier, ctx.prefix, ctx.start}.should eq({"JSON", "Fi", 8_u32})
-    text = "@[Link(\"m\", ldflags: \"x, y\", pk"
-    args = IDE::AnnotationContext.at(text, text.bytesize.to_u32).as(IDE::AnnotationContext::Args)
-    {args.name, args.prefix, args.written, args.positional}.should eq({"Link", "pk", ["ldflags"], 1})
-  end
-
-  it "is nil once the annotation is closed or inside a value" do
-    IDE::AnnotationContext.at("@[Link] x", 9_u32).should be_nil
-    IDE::AnnotationContext.at("@[Link(\"ab", 10_u32).should be_nil
-    IDE::AnnotationContext.at("@[Link(ldflags: \"a", 18_u32).should be_nil
   end
 end

@@ -1,0 +1,139 @@
+require "../support/feature_client"
+require "../support/prelude"
+require "../support/fixtures"
+
+RETURN_APP = {
+  "src/r.cr" => <<-CR,
+    class Item
+      getter name : String
+      def initialize(@name)
+      end
+      def label
+        name + "!"
+      end
+      def count(xs : Array(String))
+        xs.size
+      end
+      def raw(x)
+        x
+      end
+      def done : Nil
+      end
+    end
+    CR
+}
+
+describe "inlay type hints" do
+  it "returns inlay type hints for non-obvious locals" do
+    with_client(TYPED_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 40, character: 0}}})
+      got = hints.as_a.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }
+      got.should contain({20, ": App::User"})
+      got.should contain({21, ": Array(String)"})
+      got.should contain({21, ": App::User"}) # block arg `u`
+      got.should contain({22, ": Int32"})
+    end
+  end
+end
+
+describe "inferred return types" do
+  it "shows inferred returns in hover and inlay hints" do
+    with_client(RETURN_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/r.cr")
+      h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/r.cr", "label")})
+      h["contents"]["value"].as_s.should contain("→ `String` (inferred)")
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 20, character: 0}}})
+      got = hints.as_a.map { |x| {x["position"]["line"].as_i, x["label"].as_s} }
+      got.should contain({4, " : String"})
+      got.should contain({7, " : Int32"})
+      # After the closing paren of `def count(xs : Array(String))`, and after
+      # the name when there are no parens.
+      chars = hints.as_a.to_h { |x| {x["position"]["line"].as_i, x["position"]["character"].as_i} }
+      chars[7].should eq "  def count(xs : Array(String))".size
+      chars[4].should eq "  def label".size
+      got.map(&.[0]).should_not contain(10) # raw(x): unknown
+      got.map(&.[0]).should_not contain(13) # declared
+      got.map(&.[0]).should_not contain(2)  # initialize
+    end
+  end
+end
+
+describe "inlay hints where the type is written" do
+  src = <<-CR
+    def q2 : Int32
+      1
+    end
+
+    def run(xs : Array(Int32)) : Nil
+      f = ->(x : Int32, y : String) { x }
+      g = ->(x : Int32) : Int32 { x }
+      xs.each { |e| e }
+      u = uninitialized Int32
+      v = q2.as(Int32)
+      w = q2.as?(Int32)
+      t = q2
+      {f, g, u, v, w, t}
+      nil
+    end
+    CR
+
+  it "skips annotated proc params, `uninitialized T` and `.as(T)`" do
+    with_client({"src/a.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/a.cr")
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 20, character: 0}}})
+      lines = src.lines
+      got = hints.as_a.map do |h|
+        l = h["position"]["line"].as_i
+        ch = h["position"]["character"].as_i
+        "#{lines[l][0, ch].strip}#{h["label"].as_s}"
+      end
+      got.should eq [
+        "f: Int32, String -> Int32",
+        "g: Int32 -> Int32",
+        "xs.each { |e: Int32",
+        "w: Int32?",
+        "t: Int32",
+      ]
+    end
+  end
+end
+
+# Empty parens produce no `param_list` node, only `(` `)` tokens.
+describe "return type hint after empty parens" do
+  src = <<-CR
+    def foo()
+    end
+
+    def self.bar( )
+      1
+    end
+
+    def baz
+      "s"
+    end
+
+    def qux(x : Int32)
+      x
+    end
+    CR
+
+  it "anchors after `)` with or without params, after the name without parens" do
+    with_client({"src/a.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/a.cr")
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 20, character: 0}}})
+      lines = src.lines
+      got = hints.as_a.select { |h| h["label"].as_s.starts_with?(" : ") }.map do |h|
+        l = h["position"]["line"].as_i
+        ch = h["position"]["character"].as_i
+        "#{lines[l][0, ch]}#{h["label"].as_s}|#{lines[l][ch..]}"
+      end
+      got.should eq [
+        "def foo() : Nil|",
+        "def self.bar( ) : Int32|",
+        "def baz : String|",
+        "def qux(x : Int32) : Int32|",
+      ]
+    end
+  end
+end

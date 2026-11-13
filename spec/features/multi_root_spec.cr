@@ -1,8 +1,7 @@
-require "./support/feature_client"
+require "../support/feature_client"
+require "../support/prelude"
 
-# Phase 14: multi-root workspaces.
-
-private STD = {
+private MULTI_ROOT_STD = {
   "object.cr" => "class Object\n  def to_s : String\n    \"\"\n  end\nend\n",
   "int.cr"    => "struct Int32\n  def +(other : Int32) : Int32\n    self\n  end\nend\n",
 }
@@ -18,7 +17,7 @@ private TWO = {
   "tool/lib/dep/src/dep.cr"  => "module Dep\n  def self.v2; end\nend\n",
 }
 
-private def with_folders(files, folders, stdlib = STD, compiler = {enabled: false}, &)
+private def with_folders(files, folders, stdlib = MULTI_ROOT_STD, compiler = {enabled: false}, &)
   c = FeatureClient.new(files, stdlib, compiler, folders: folders)
   yield c
 ensure
@@ -78,9 +77,9 @@ describe "multi-root workspaces" do
   it "parses library files once for all roots" do
     with_folders(TWO, ["app", "tool"]) do |c|
       first, second = c.server.indexes
-      first.parsed.should be >= STD.size
+      first.parsed.should be >= MULTI_ROOT_STD.size
       # The fake stdlib (prelude + files) comes from the first root.
-      second.seeded.should eq STD.size + 1
+      second.seeded.should eq MULTI_ROOT_STD.size + 1
       # Each root's own `lib/dep` differs: parsed by its index.
       second.parsed.should eq 2 # tool.cr, its dep.cr
     end
@@ -325,7 +324,7 @@ describe "multi-root workspaces" do
     Dir.mkdir_p(real_root)
     link = File.tempname("clear-ls-link")
     File.symlink(real_root, link)
-    c = FeatureClient.new(broken, STD, compiler, root: link, folders: ["app"])
+    c = FeatureClient.new(broken, MULTI_ROOT_STD, compiler, root: link, folders: ["app"])
     real = File.join(File.realpath(real_root), "tool/src/tool.cr")
     names = [VFS.uri_for(real), c.uri("tool/src/tool.cr")]
     # Diagnostics as a client that keys them by URI sees them.

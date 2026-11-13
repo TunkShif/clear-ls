@@ -1,6 +1,5 @@
-require "./spec_helper"
-require "./support/feature_client"
-require "./support/prelude"
+require "../support/feature_client"
+require "../support/prelude"
 
 # Many candidate files mentioning `run`, so a references search has many
 # checkpoints.

@@ -1,8 +1,8 @@
-require "./support/feature_client"
-require "./support/prelude"
+require "../support/feature_client"
+require "../support/prelude"
 
-# Phase 19: clear-ls's own tree-sitter-crystal.
-
+# Constructs that clear-ls's own tree-sitter-crystal grammar fixed (roadmap
+# Phase 19), checked through lowering, types and navigation.
 private def p19_hover(c : FeatureClient, needle : String, shift = 0) : String?
   u = c.uri("src/app.cr")
   r = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
@@ -15,7 +15,7 @@ private def p19_defs(c : FeatureClient, needle : String, shift = 0) : Array(Int3
   r.as_a.map { |l| l["range"]["start"]["line"].as_i + 1 }
 end
 
-describe "phase 19 grammar: self as a fun param (A1)" do
+describe "self as a fun param" do
   it "lowers both params and types the call" do
     src = <<-CR
       lib LibTS
@@ -44,7 +44,7 @@ describe "phase 19 grammar: self as a fun param (A1)" do
   end
 end
 
-describe "phase 19 grammar: short-block assignment (A2)" do
+describe "short-block assignment" do
   src = <<-CR
     class Conn
       property name : String = ""
@@ -77,7 +77,7 @@ describe "phase 19 grammar: short-block assignment (A2)" do
   end
 end
 
-describe "phase 19 grammar: keywords as accessor names (A3)" do
+describe "keywords as accessor names" do
   src = <<-CR
     struct Span(B, E)
       getter begin : B
@@ -129,7 +129,7 @@ describe "phase 19 grammar: keywords as accessor names (A3)" do
   end
 end
 
-describe "phase 19 grammar: `#<` inside a regex (A4)" do
+describe "`#<` inside a regex" do
   src = <<-'CR'
     class A
       def a(x : String)
@@ -154,7 +154,7 @@ describe "phase 19 grammar: `#<` inside a regex (A4)" do
   end
 end
 
-describe "phase 19 grammar: unnamed proc-type fun param (B3)" do
+describe "unnamed proc-type fun param" do
   it "lowers `(T*) -> R` as one param" do
     src = <<-CR
       lib LibBio
@@ -172,7 +172,7 @@ describe "phase 19 grammar: unnamed proc-type fun param (B3)" do
   end
 end
 
-describe "phase 19 grammar: underscore call argument (B4)" do
+describe "underscore call argument" do
   it "keeps the call's block and its param" do
     src = <<-CR
       class Abbrev
@@ -200,7 +200,7 @@ describe "phase 19 grammar: underscore call argument (B4)" do
   end
 end
 
-describe "phase 19 grammar: index on a short-block call (B5)" do
+describe "index on a short-block call" do
   it "types `&.pos[k]?` and `&.[i]` and navigates the indexed call" do
     src = <<-CR
       class F
@@ -231,7 +231,7 @@ describe "phase 19 grammar: index on a short-block call (B5)" do
   end
 end
 
-describe "phase 19 grammar: trailing comma after a parenless call (B6)" do
+describe "trailing comma after a parenless call" do
   it "keeps the hash and what follows" do
     src = <<-CR
       def f(x : String) : Int32
