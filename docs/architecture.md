@@ -332,6 +332,18 @@ the roadmap):
 - Compiler facts from the cache can be stale when the file that caused
   them changed while the server was off (e.g. a subclass that a
   `macro finished` in another file iterates); the first check fixes them.
+- Members whose names are made by macros in the **stdlib** (`{% for %}`
+  loops: `Enum#to_i8`, `primitives.cr` operators, `HTTP::Client.get`,
+  `Log.info`) are in neither path: source indexing cannot read macro
+  output, and the exporter keeps only methods under the project root.
+  Numeric operators are typed by `Infer#primitive_op` only. Enum
+  predicates (`red?`) are typed, but have no item until a check gives
+  the fact. Planned: Phase 20 in the roadmap.
+- `macro method_missing` defs (and `forward_missing_to`) never reach the
+  facts: they expand while bodies are typed, after the exporter's
+  `macro finished` dump.
+- Ivar facts skip generic types and types with no method under the
+  project root (`exporter.cr:70`).
 - One thread: long requests (references, rename, incoming calls) are
   `LSP::Job`s that yield at checkpoints; other requests still run one
   at a time.

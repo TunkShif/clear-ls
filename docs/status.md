@@ -62,11 +62,16 @@ stops mid-phase). History and per-phase details are in
 - **Next:** declarations in `{% begin %}` and macro-split
   signatures (`File.read`/`write`/`new`, `spawn`, `Socket.tcp`;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures));
-  then Phase 20 — `{% if %}`
-  inside method bodies; then Phase 21 — constant hover (type + value),
+  then Phase 20 — macro-generated members and stdlib compiler facts
+  (one cached stdlib export: `Enum#to_i8`, numeric operators,
+  `HTTP::Client.get`, `Log.info`; overloads from one macro location;
+  ivar facts for every type; enum predicates as items;
+  [roadmap.md](roadmap.md#phase-20--macro-generated-members-and-stdlib-compiler-facts));
+  then Phase 21 — `{% if %}`
+  inside method bodies; then Phase 22 — constant hover (type + value),
   compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
   generic args from class-method calls, named args to `@ivar` params
-  ([roadmap.md](roadmap.md#phase-21--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
+  ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
 - **Branch:** `dev/next` (Phase 19 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is developed
   in the local clone `../tree-sitter-crystal` (branch `clear-ls`; its
