@@ -3155,7 +3155,7 @@ Spec: `features/inlay_hints_spec.cr` (fails before the fix).
 Status: done. `make spec` 431 examples; every Neovim check passes;
 checked with `tools/lsp_client.py` against `bin/clear-ls`.
 
-### Declarations in `{% begin %}` and macro-split signatures
+### Declarations in `{% begin %}` and macro-split signatures (done)
 
 Found with the fix round above (`File.read` / `File.write` in
 `lsp/diagnostics.cr`). Planned after Phase 19, before Phase 21: it
@@ -3300,6 +3300,40 @@ errors" cleared in 5 files, newly set in 4 (`fiber.cr`, two
 `{% begin %} X = {{ }}` files, Athena's `alias X = {{ }}`): the joined
 or kept text has a remaining parse error; items are unaffected.
 clear-ls `src` and Marten unchanged. `make spec` 430 examples.
+
+**Step 2 (done, 0.19.3).** Decision 4 as planned left out every macro
+node in the def's range; that also left out a body made of one
+`{% if %} … {% else %} … {% end %}` (`spawn`), which then typed as an
+empty body, `Nil`. As landed (`IDE::Typing#def_node` /
+`#parsed_range`):
+
+- the def's range is parsed alone; when that has errors, it's
+  reparsed with its first macro blocks (`{% if/unless/begin/for %}`,
+  `{% %}`, verbatim; not `{{ }}`) left out, the fewest that give a
+  clean parse; else the first parse is kept as before;
+- an open file whose tree has no def node at the item's range is
+  parsed the same way from the buffer's text (cached by revision).
+
+Specs (`features/hover_spec.cr`, "def in a macro block"): the
+`File.write`-like call is `Int32` with the def's file closed and open
+(both failed before); a `spawn`-like def with a macro body is not
+`Nil` (fails when every block is left out).
+
+**Step 3 (done).** Probe on `lsp/diagnostics.cr` (buffer with the
+calls added; `Socket` in a file with `require "socket"`): completion
+after `File.` has `read`/`write`/`new`/`open`; hover and definition on
+`File.read` (`file.cr:565`), `File.write` (`:641`), `File.new`
+(`:169`), `spawn` (`concurrent.cr:75`), `Socket.tcp` (`socket.cr:57`).
+Call types: `File.read` `String`, `File.new` `File`, `Socket.tcp`
+`Socket`, `File.write` `Int64?` (the union over its `case content`
+branches; the same with `file.cr` open), `spawn` untyped (its body is a
+`{% if %}`; Phase 21). The items dump is step 1's. `types_dump` over
+the stdlib: 0 regressed, 13 improved (`libunwind.cr` `symbol`/`file`
+…, `time/location/loader.cr` `file : File`,
+`process/executable_path.cr`); Marten unchanged. `make spec` 434
+examples; every Neovim check passes.
+
+Status: done.
 
 ### Phase 20 — macro-generated members and stdlib compiler facts
 

@@ -343,3 +343,52 @@ describe "compiler pseudo-methods and types" do
     end
   end
 end
+
+describe "def in a macro block" do
+  # `File.write`-like: no return type, a nested `{% if %}` in the params.
+  lib_cr = <<-CR
+    class Foo
+      {% begin %}
+        def self.ok(a : Int32, {% if compare_versions(Crystal::VERSION, "1.5.0") >= 0 %} @[Deprecated] {% end %} b = nil)
+          a + 1
+        end
+      {% end %}
+    end
+    CR
+  app = {"src/lib.cr" => lib_cr, "src/app.cr" => "require \"./lib\"\nx = Foo.ok(1)\nx\n"}
+
+  it "infers the call's return type with the def's file closed" do
+    with_client(app, PRELUDE_FILES) do |c|
+      c.hover!("src/app.cr", "x\n", open: true).should start_with("```crystal\nx : Int32\n```")
+    end
+  end
+
+  it "infers the call's return type with the def's file open" do
+    with_client(app, PRELUDE_FILES) do |c|
+      c.open("src/lib.cr")
+      c.hover!("src/app.cr", "x\n", open: true).should start_with("```crystal\nx : Int32\n```")
+    end
+  end
+
+  # `spawn`-like: the body is one `{% if %}`; leaving it out too would
+  # make the body empty, so `Nil`.
+  macro_body = <<-CR
+    class Foo
+      {% begin %}
+        def self.ok(a : Int32, {% if compare_versions(Crystal::VERSION, "1.5.0") >= 0 %} @[Deprecated] {% end %} b = nil)
+          {% if flag?(:x) %}
+            a + 1
+          {% else %}
+            a
+          {% end %}
+        end
+      {% end %}
+    end
+    CR
+
+  it "does not type the call as Nil when the body is a macro block" do
+    with_client({"src/lib.cr" => macro_body, "src/app.cr" => app["src/app.cr"]}, PRELUDE_FILES) do |c|
+      c.hover!("src/app.cr", "x\n", open: true).should_not contain("Nil")
+    end
+  end
+end

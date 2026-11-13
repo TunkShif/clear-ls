@@ -59,10 +59,12 @@ stops mid-phase). History and per-phase details are in
 - **Also done:** hover/definition/highlight/tokens on type parameters
   and `forall` variables
   ([roadmap.md](roadmap.md#hover-and-definition-on-type-parameters-done)).
-- **Next:** declarations in `{% begin %}` and macro-split
-  signatures (`File.read`/`write`/`new`, `spawn`, `Socket.tcp`;
-  [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures));
-  then Phase 20 — macro-generated members and stdlib compiler facts
+- **Also done:** declarations in `{% begin %}` and macro-split
+  signatures: `File.read`/`write`/`new`, `spawn`, `Socket.tcp` have
+  items, and their calls are typed with the def's file open or closed
+  (0.19.1, 0.19.3;
+  [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
+- **Next:** Phase 20 — macro-generated members and stdlib compiler facts
   (one cached stdlib export: `Enum#to_i8`, numeric operators,
   `HTTP::Client.get`, `Log.info`; overloads from one macro location;
   ivar facts for every type; enum predicates as items;

@@ -11,9 +11,10 @@ module ClearLS::IDE
     getter table : Types::TypeTable
     getter def_map : Semantics::DefMap
 
-    # Parsed def ranges / file texts we looked into (bounded, FIFO).
+    # Parsed def ranges (by file, open revision or 0, range) / file texts
+    # we looked into (bounded, FIFO).
     MAX_TREES = 256
-    @trees = {} of {FileId, TextRange} => Syntax::Tree
+    @trees = {} of {FileId, UInt64, TextRange} => Syntax::Tree
     @parser = Syntax::Parser.new
     # By file, revision and body range. Not the start alone: a file body
     # starts where its first item does, so a file opening with `def`
@@ -187,25 +188,80 @@ module ClearLS::IDE
     # CST node of the def at *site*. Open files use their tree; other files
     # are read and only the def's own byte range is parsed (included
     # ranges), so summarising `String.new` does not parse all of string.cr.
+    #
+    # A def inside a declaration-level macro block has no node in an open
+    # file's tree (the block is `macro_content`): its range is parsed from
+    # the buffer's text like a closed file's.
     private def def_node(site : Semantics::Site) : Syntax::Node?
       r = site.item.range
-      tree = if state = @vfs.file?(@vfs.uri(site.file))
-               state.tree
-             else
-               key = {site.file, r}
-               @trees[key]? || begin
-                 text = file_text(site.file) || return nil
-                 return nil if r.end > text.bytesize
-                 @trees.shift if @trees.size >= MAX_TREES
-                 @trees[key] = @parser.parse_ranges(text, [r])
-               end
-             end
+      if state = @vfs.file?(@vfs.uri(site.file))
+        if node = node_at(state.tree, r)
+          return node
+        end
+        return nil if r.end > state.text.bytesize
+        node_at(parsed_range({site.file, state.revision, r}, state.text), r)
+      else
+        text = file_text(site.file) || return nil
+        return nil if r.end > text.bytesize
+        node_at(parsed_range({site.file, 0_u64, r}, text), r)
+      end
+    end
+
+    # The def or constant node spanning exactly *r* in *tree*.
+    private def node_at(tree : Syntax::Tree, r : TextRange) : Syntax::Node?
       node = tree.root.descendant(r.start, r.end)
       while n = node
         return n if (n.kind.method_def? || n.kind.const_assign?) && n.range == r
         node = n.parent
       end
       nil
+    end
+
+    # *key*'s range of *text*, parsed alone (cached). A def split by a
+    # nested macro block (`def f(a, {% if c %} @[A] {% end %} b)`) does not
+    # parse; it's reparsed with its first macro blocks left out, as
+    # `Items::Lower` does, using the fewest that give a clean parse. Later
+    # blocks stay: a body made of one `{% if %}` left out would be empty,
+    # so typed `Nil`.
+    private def parsed_range(key : {FileId, UInt64, TextRange}, text : String) : Syntax::Tree
+      @trees[key]? || begin
+        r = key[2]
+        tree = @parser.parse_ranges(text, [r])
+        if tree.has_error?
+          gaps = macro_blocks(tree.root)
+          (1..gaps.size).each do |n|
+            ranges = [] of TextRange
+            start = r.start
+            gaps.first(n).each do |g|
+              ranges << TextRange.new(start, g.start) if g.start > start
+              start = g.end
+            end
+            ranges << TextRange.new(start, r.end) if r.end > start
+            gapped = @parser.parse_ranges(text, ranges)
+            next if gapped.has_error?
+            tree = gapped
+            break
+          end
+        end
+        @trees.shift if @trees.size >= MAX_TREES
+        @trees[key] = tree
+      end
+    end
+
+    # Outermost macro blocks and statements under *node*, in order.
+    # `{{ }}` stays: `Items::Lower` parses it as part of the text.
+    private def macro_blocks(node : Syntax::Node) : Array(TextRange)
+      found = [] of TextRange
+      node.walk do |n|
+        k = n.kind
+        if k.macro_if? || k.macro_unless? || k.macro_begin? || k.macro_for? || k.macro_statement? || k.macro_verbatim?
+          found << n.range
+          false
+        else
+          true
+        end
+      end
+      found
     end
 
     # Block parameter names for a completion snippet of the def at
