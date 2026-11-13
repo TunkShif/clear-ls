@@ -8,7 +8,7 @@ describe "background warm-up" do
     "src/model.cr" => "class Model\n  def name : String\n    \"m\"\n  end\n\n  def other\n    name\n  end\nend\n",
   }
 
-  it "infers workspace bodies while idle and restarts after declaration edits" do
+  it "infers workspace bodies while idle and restarts after declaration edits", tags: "slow" do
     c = FeatureClient.new(files, PRELUDE_FILES, warmup: {enabled: true})
     begin
       deadline = Time.instant + 10.seconds
@@ -33,7 +33,7 @@ describe "background warm-up" do
     end
   end
 
-  it "waits while requests keep arriving" do
+  it "waits while requests keep arriving", tags: "slow" do
     c = FeatureClient.new(files, PRELUDE_FILES, warmup: {enabled: true})
     begin
       u = c.open("src/app.cr")

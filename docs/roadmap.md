@@ -1094,7 +1094,7 @@ Status: done; every exit criterion met.
 Invalidation specs: `spec/cache/` (round trip of every field, corrupt/
 truncated/foreign packs, shared stdlib/shard packs, patched shard file,
 new stdlib files, other Crystal version, eviction) and
-`spec/features_phase11_spec.cr` (second session from the cache, edited/
+`spec/features/cache_spec.cr` (second session from the cache, edited/
 new/deleted files, corrupt pack and other build, Crystal upgrade,
 disabled cache, `clearLs/clearCache`, facts before the first check,
 warm-up idle/restart). `make spec` 261 examples; book diff unchanged (0
@@ -1497,7 +1497,7 @@ asking each constant for its ancestors (Tree-sitter `parent` is
 O(depth): the first version made tokens 1.6× slower); stdlib
 `array.cr`/`hash.cr`/`enumerable.cr` 6.4/5.3/5.8 ms vs 6.7/5.5/6.3 ms
 before. Stdlib checks: `Enumerable#first : T`, `Hash#merge`'s `K`,
-`L`, `W`. Spec `features_type_params_spec.cr`. Not done: references and
+`L`, `W`. Spec `features/type_params_spec.cr`. Not done: references and
 rename of a param (rename must change every reopening's header),
 bound values per call site, module params per includer. 0.12.2.
 
@@ -1677,7 +1677,7 @@ Steps (one commit each; pause at the end of each):
    block). Unknown call or a macro: plain `do\n\t$0\nend`; every def
    without a block: nothing. A `Snippet` item next to the keyword, sort
    `00do`, `insertTextMode: 2` when the client lists it. Specs
-   `features_phase13_spec.cr`.
+   `features/snippets_spec.cr`.
 3. **Exhaustive case.** Decision 5, each subject kind from the checks
    above, partial `case` (missing branches only), `when` vs `in`,
    Flags enum and unknown type (no item). A spec compiles each
@@ -1882,7 +1882,7 @@ Steps (one commit each; pause at the end of each):
    (path dependencies still go to the root's local cache).
    `workspace/symbol` over every index (each file once, files under any
    root first); warm-up over every root's files; `clearLs/clearCache`
-   clears each root. Specs `features_phase14_spec.cr` (8; the shard and
+   clears each root. Specs `features/multi_root_spec.cr` (8; the shard and
    workspace-symbol ones fail on 0.13.0). Release, `--no-cache`: this
    repo alone 566 ms / 92 MB, Marten alone 870 ms / 119 MB, both
    1190 ms / 132 MB, Marten as second root 606 ms with 353 stdlib files
@@ -2283,7 +2283,7 @@ Steps (one commit each; pause at the end of each):
    reopenings are skipped (`String` on the real stdlib went to four
    files: `string.cr`, `grapheme.cr` twice, `utf16.cr`; now
    `string.cr`). `declaration` is answered by `definition`. Specs
-   `features_phase16_spec.cr` (9). `make spec` 360 examples.
+   `features/definition_spec.cr` (9). `make spec` 360 examples.
 2. **Range formatting.** `Server.line_hunks`, `rangeFormatting`
    handler, capability. Specs: hunk diff (insert, delete, replace,
    adjacent hunks); a selection inside a def formats only it with the
@@ -2414,7 +2414,7 @@ Steps (one commit each; pause at the end of each):
    `File::Flags` (the enum) inside `class File` and `Int::Primitive`
    (an alias) on stdlib number methods. The completion items moved to
    step 2 (they need the `@[` context). Specs
-   `features_phase17_spec.cr` (5). `make spec` 373 examples.
+   `features/annotations_spec.cr` (5). `make spec` 373 examples.
 2. **Annotation name completion.** Context detection and filtering;
    an annotation completion kind. Specs: `@[`, `@[|]`, `@[Li` (only
    `Link`), `@[Pa` (only `Packed`), `@[JSON::` (only `Field` and
@@ -2435,7 +2435,7 @@ Steps (one commit each; pause at the end of each):
    show annotations apart from classes. `[` is now a trigger character;
    an automatic `[` request outside `@[` (`xs[`) gets nothing, an
    explicit one is unchanged (`context.triggerCharacter`). Specs: 10 more
-   in `features_phase17_spec.cr` (15). `make spec` 383 examples.
+   in `features/annotations_spec.cr` (15). `make spec` 383 examples.
 3. **Arguments.** Named-argument completion and hover from the
    table and doc bullets. Specs: `@[Link(` → `ldflags:` …,
    `@[Link("m", pk` → `pkg_config:`, `@[JSON::Field(ke` → `key:`,
@@ -2517,7 +2517,7 @@ code bullets and `### name` + `**Type:**` sections). Kept: annotation
 names for every annotation (from declarations), the alias-in-path fix,
 namespace aliases after `@[`. Shard and user annotations fall back to
 ordinary completion items. Specs updated (25 in
-`features_phase17_spec.cr`). 0.17.1.
+`features/annotations_spec.cr`). 0.17.1.
 
 Exit criterion: inside `@[…]` completion offers only annotations and
 their arguments; built-in annotations and argument names hover; no
@@ -2613,7 +2613,7 @@ Steps (one commit each; pause at the end of each):
    unconditional one ends the file, an unknown condition keeps it. Two
    Windows-only fiber files now drop out of the Linux view (expected).
    Specs: `project_spec.cr` (target mapping, path), `lower_spec.cr`
-   (`skip_file`), `features_phase18_spec.cr` (2). `make spec` 400
+   (`skip_file`), `features/c_bindings_spec.cr` (2). `make spec` 400
    examples.
 2. **Fun navigation (R2).** Hover, definition, references, rename,
    signature help on fun, `$var` and field uses; fun and `$var`
@@ -2639,7 +2639,7 @@ Steps (one commit each; pause at the end of each):
    `ts_language_symbol_count` hover and navigate; `ts_language_symbol_name`
    still doesn't (its `self` parameter, Phase 19), nor `LibC.free`
    inside `{% if %}` (macro bodies in HIR, not approved). Specs: 6 more
-   in `features_phase18_spec.cr` (8). `make spec` 406 examples.
+   in `features/c_bindings_spec.cr` (8). `make spec` 406 examples.
 3. **Declaration hover (R3).** `fun` name, `$var`, field.
 
    *Done:* `TypeInfo#c_decl_hover` (before `decl_param_hover` in the
@@ -2718,7 +2718,7 @@ Fix: key/dedupe by `TextRange` (`@results`, call facts, `@trees`,
 `Infer@yields_cache`, reference scans); `Bodies#file_body`,
 `Typing#infer_body` and `#body_call_facts` for the file body; a def's
 `forall`/`self.` no longer leaks into a file body that starts at it.
-Specs: `features_body_key_spec.cr` (loose file and shard target, both
+Specs: `features/hover_spec.cr` (loose file and shard target, both
 inference orders, leading blank lines: hover, inlay hints, references,
 semantic tokens). 0.18.1.
 
@@ -2887,7 +2887,7 @@ Steps (one commit each in this repository; grammar commits on
    `ts_language_symbol_type` (→ `TSSymbolType`, so `type.regular?`
    resolves), `ts_language_field_name_for_id` hover and navigate.
    Types dump: repo +3 known (`grammar.cr:84 type`, `node.cr:158 raw`,
-   `tree.cr:141 raw`), stdlib unchanged. Spec `features_phase19_spec.cr`
+   `tree.cr:141 raw`), stdlib unchanged. Spec `features/grammar_fixes_spec.cr`
    (1). `make spec` 416 examples. 0.18.3.
 3. **A2 short-block setters.** Grammar + corpus cases (`&.x = v`,
    `&.x=(v)`, `&.x += v` if cheap); clear-ls: setter references /
@@ -3041,7 +3041,7 @@ Steps (one commit each in this repository; grammar commits on
    `abstract_validator_test_case.cr`: step 7 classifies them). No file
    lost at any step. `kinds.cr` unchanged throughout. Corpus 250/250.
    Types dump: stdlib unchanged; repo only B5's improvements. Specs: 4
-   more in `features_phase19_spec.cr` (B3–B6), B1's HIR spec rewritten.
+   more in `features/grammar_fixes_spec.cr` (B3–B6), B1's HIR spec rewritten.
    `make spec` 427 examples; Neovim checks and `verify-static` pass.
    0.18.9.
 7. **Verification and docs.** `make grammar-check` (expect ≥1640/1646
@@ -3108,7 +3108,7 @@ Fix: header from the first declaration, doc from the first that has
 one. `File` and `IO::FileDescriptor` (`io/console.cr` comes first) now
 show their docs; `Process` and `Int32` have none anywhere in the
 stdlib. `Crystal::System` now shows `:nodoc:` raw (its first doc):
-doc directives are Phase 22. Spec: `features_type_doc_spec.cr`. 0.18.6.
+doc directives are Phase 22. Spec: `features/hover_spec.cr`. 0.18.6.
 
 Status: done. `make spec` 421 examples; every Neovim check passes;
 `File` hover checked in headless Neovim.
@@ -3135,7 +3135,7 @@ with a probe file:
 Fix (`TypeInfo#inlay_hints`): skip a `BlockArg` binding with a
 restriction; `obvious?` also counts `uninitialized T` and `.as(T)`.
 Setting descriptions (`inlayHints.locals`, `blockParams`) updated.
-Spec: `features_inlay_written_spec.cr` (fails before the fix). 0.18.8.
+Spec: `features/inlay_hints_spec.cr` (fails before the fix). 0.18.8.
 
 Status: done. `make spec` 423 examples; every Neovim check passes.
 
@@ -3149,7 +3149,7 @@ the end of the name.
 Fix (`TypeInfo#header_end`): without a `params` field, anchor after
 `(` `)` when they follow the name (`def foo()`, `def self.bar( )`);
 else after the name as before. No grammar change.
-Spec: `features_inlay_empty_parens_spec.cr` (fails before the fix).
+Spec: `features/inlay_hints_spec.cr` (fails before the fix).
 0.19.2.
 
 Status: done. `make spec` 431 examples; every Neovim check passes;

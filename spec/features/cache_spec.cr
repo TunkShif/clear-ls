@@ -161,7 +161,7 @@ describe "persistent cache" do
     end
   end
 
-  it "applies the previous session's compiler facts before the first check" do
+  it "applies the previous session's compiler facts before the first check", tags: "slow" do
     files = {
       "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"   => "class Crate\n  {% for n in %w(width) %}\n    def {{n.id}} : Int32; 1; end\n  {% end %}\nend\nb = Crate.new\nw = b.width\n",

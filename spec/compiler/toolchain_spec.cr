@@ -111,7 +111,7 @@ end
 
 describe Toolchain do
   # The one spec that runs the real compiler (~0.5 s).
-  it "checks a program with the installed crystal" do
+  it "checks a program with the installed crystal", tags: "slow" do
     root = File.tempname("clear-ls-tc")
     Dir.mkdir_p(root)
     # The compiler reports real paths (macOS: /var is /private/var).

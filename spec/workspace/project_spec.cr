@@ -19,7 +19,7 @@ private def fake_crystal(dir : String, delay : Float64) : String
 end
 
 describe Workspace::Project do
-  it "queries the compiler with both commands at once" do
+  it "queries the compiler with both commands at once", tags: "slow" do
     dir = File.tempname("clear-ls-project")
     Dir.mkdir_p(dir)
     crystal = fake_crystal(dir, 0.3)

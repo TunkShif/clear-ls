@@ -193,7 +193,7 @@ describe "underscore call argument" do
 end
 
 describe "index on a short-block call" do
-  it "types `&.pos[k]?` and `&.[i]` and navigates the indexed call" do
+  it "types `&.pos[k]?` and `&.[i]` and navigates the indexed call", tags: "slow" do
     src = <<-CR
       class F
         def pos : Hash(String, Int32)

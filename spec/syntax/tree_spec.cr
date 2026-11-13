@@ -112,7 +112,7 @@ describe Syntax::Parser do
     tree.root.sexp.should eq parser.parse(tree.text).root.sexp
   end
 
-  it "matches a fresh parse after random edits (property)" do
+  it "matches a fresh parse after random edits (property)", tags: "slow" do
     rng = Random.new(7)
     snippets = ["def ", "end", "\n", "(", ")", " if x", "中", "😀", "\"", "#{", "}",
                 "do |a|", "x.y", "@z", "1", " ", "class B", ":sym", "[]"]

@@ -104,7 +104,7 @@ describe Cache do
     pack.payload("/x/missing.cr").should be_nil
   end
 
-  it "round-trips the indexed stdlib and this repository" do
+  it "round-trips the indexed stdlib and this repository", tags: "slow" do
     root = File.expand_path("../..", __DIR__)
     project = Workspace::Project.detect(root)
     idx = Workspace::Index.new(project, VFS.new)

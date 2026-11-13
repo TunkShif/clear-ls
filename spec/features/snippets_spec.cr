@@ -32,7 +32,7 @@ describe "block snippets" do
   files = {"src/a.cr" => "xs = [1, 2]\nh = {\"a\" => 1}\nxs.ma\nxs.sort_b\nxs.index_b\nxs.selec\nxs.each_with_ind\n[xs].each &.ma\nxs.ma { }\n"}
   snippets = {completion: {completionItem: {snippetSupport: true}}}
 
-  it "inserts a block only when every overload takes one" do
+  it "inserts a block only when every overload takes one", tags: "slow" do
     c = FeatureClient.new(files, text_document_caps: snippets, real_stdlib: true)
     begin
       u = c.open("src/a.cr")
@@ -59,7 +59,7 @@ describe "block snippets" do
     end
   end
 
-  it "uses do ... end with blockStyle, nothing without snippet support" do
+  it "uses do ... end with blockStyle, nothing without snippet support", tags: "slow" do
     c = FeatureClient.new(files, text_document_caps: snippets, real_stdlib: true)
     begin
       c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockStyle: "do"}}}})
@@ -81,7 +81,7 @@ describe "block snippets" do
 end
 
 describe "block snippet rule over the stdlib" do
-  it "never offers a block for a method with a non-block overload" do
+  it "never offers a block for a method with a non-block overload", tags: "slow" do
     c = FeatureClient.new({"src/a.cr" => "xs = [1]\nh = {1 => 2}\ns = \"a\"\nxs.\nh.\ns.\n"},
       text_document_caps: {completion: {completionItem: {snippetSupport: true}}}, real_stdlib: true)
     begin
@@ -136,7 +136,7 @@ describe "do ... end snippet" do
     do_item(defs + "implicit d‸\n").not_nil!["textEdit"]["newText"].should eq "do |${1:elem}|\n\t$0\nend"
   end
 
-  it "uses the stdlib's block methods" do
+  it "uses the stdlib's block methods", tags: "slow" do
     do_item("xs = [1, 2]\nxs.each d‸\n", real_stdlib: true).not_nil!["textEdit"]["newText"].should eq "do |${1:x}|\n\t$0\nend"
     do_item("xs = [1, 2]\nxs.each_slice(2) do‸\n", real_stdlib: true).not_nil!["textEdit"]["newText"].as_s.should start_with "do |${1:"
   end
@@ -200,7 +200,7 @@ describe "exhaustive case snippet" do
   }
 
   fixtures.each do |name, (src, expected)|
-    it "covers a #{name} and compiles" do
+    it "covers a #{name} and compiles", tags: "slow" do
       i = case_item(types + src, real_stdlib: true).not_nil!
       text = i["textEdit"]["newText"].as_s
       text.should eq expected if expected
@@ -209,7 +209,7 @@ describe "exhaustive case snippet" do
     end
   end
 
-  it "lists only missing branches and keeps the typed keyword" do
+  it "lists only missing branches and keeps the typed keyword", tags: "slow" do
     i = case_item(types + "def f(x : Color)\n  case x\n  in .red?\n    1\n  i‸\n  end\nend\n", real_stdlib: true).not_nil!
     i["label"].should eq "in … (2 missing)"
     i["textEdit"]["newText"].should eq "in .green?\n\t$1\nin .blue?\n\t$0"
@@ -218,7 +218,7 @@ describe "exhaustive case snippet" do
     w["textEdit"]["newText"].should eq "when true\n\t$1\nwhen false\n\t$0"
   end
 
-  it "is not offered when it can't be exhaustive or is off" do
+  it "is not offered when it can't be exhaustive or is off", tags: "slow" do
     case_item(types + "def f(x : Perm)\n  case x\n  i‸\n  end\nend\n", real_stdlib: true).should be_nil
     case_item(types + "def f(x)\n  case x\n  i‸\n  end\nend\n", real_stdlib: true).should be_nil
     case_item(types + "def f(x : Color)\n  case x\n  when .red?\n  i‸\n  end\nend\n", real_stdlib: true).should be_nil

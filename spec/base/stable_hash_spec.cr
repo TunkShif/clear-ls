@@ -15,7 +15,7 @@ describe ClearLS::StableHash do
     end
   end
 
-  it "is the same in another process" do
+  it "is the same in another process", tags: "slow" do
     # `require` doesn't take absolute paths: run the source itself.
     buf = IO::Memory.new
     src = File.read(File.expand_path("../../src/clear_ls/base/stable_hash.cr", __DIR__))

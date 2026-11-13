@@ -3,6 +3,7 @@
 #   make            build bin/clear-ls (fetches and compiles pinned deps)
 #   make release    optimised build (use this for editor use)
 #   make spec       run specs
+#   make spec-fast  run specs without the `slow` tag (real compiler, real stdlib, timers)
 #   make verify-static   check no dynamic Tree-sitter dependency
 #   make grammar-check   parse the Crystal stdlib, list grammar failures
 #   make grammar-check-ext   same for lib/ and tools/external (Marten, Athena)
@@ -54,7 +55,7 @@ export PKG_CONFIG_PATH := $(PC_DIR):$(PKG_CONFIG_PATH)
 
 SOURCES := $(shell find src -name '*.cr' 2>/dev/null)
 
-.PHONY: all build release deps spec verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check clean distclean
+.PHONY: all build release deps spec spec-fast verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check clean distclean
 
 all: build
 
@@ -77,6 +78,9 @@ release: deps
 
 spec: deps $(BIN)
 	$(CRYSTAL) spec $(CRYSTAL_FLAGS)
+
+spec-fast: deps $(BIN)
+	$(CRYSTAL) spec $(CRYSTAL_FLAGS) --tag '~slow'
 
 lib/tree_sitter: shard.yml
 	$(SHARDS) install

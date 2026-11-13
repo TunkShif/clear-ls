@@ -12,7 +12,7 @@ def wait_contexts(c : FeatureClient)
 end
 
 describe "compiler diagnostics" do
-  it "publishes errors of shard targets at startup, with codepoint columns" do
+  it "publishes errors of shard targets at startup, with codepoint columns", tags: "slow" do
     with_client({
       "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"   => "require \"./util\"\nputs twice(2)\n",
@@ -33,7 +33,7 @@ describe "compiler diagnostics" do
     end
   end
 
-  it "clears diagnostics after a fixing save" do
+  it "clears diagnostics after a fixing save", tags: "slow" do
     with_client({
       "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"  => "1.nope\n",
@@ -47,7 +47,7 @@ describe "compiler diagnostics" do
     end
   end
 
-  it "checks a file outside every target on open, warnings included" do
+  it "checks a file outside every target on open, warnings included", tags: "slow" do
     with_client({
       "scripts/s.cr" => "@[Deprecated(\"no\")]\ndef old; end\nold\n",
     }, compiler: COMPILER_ON) do |c|
@@ -62,7 +62,7 @@ describe "compiler diagnostics" do
     end
   end
 
-  it "reports stdlib errors at the workspace call" do
+  it "reports stdlib errors at the workspace call", tags: "slow" do
     with_client({"a.cr" => "[1, 2].sum(\"a\")\n"}, compiler: COMPILER_ON) do |c|
       c.open("a.cr")
       c.wait_compiler
@@ -73,7 +73,7 @@ describe "compiler diagnostics" do
     end
   end
 
-  it "republishes known problems when a checked file is reopened" do
+  it "republishes known problems when a checked file is reopened", tags: "slow" do
     with_client({
       "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"  => "1.nope\n",
@@ -107,7 +107,7 @@ describe "clearLs/expandMacro" do
     "src/model.cr"  => "macro twice(name)\n  def {{name.id}}; 2; end\nend\n\nclass Model\n  x = \"😀\"; getter size : Int32 = 1\n  twice width\nend\n",
   }
 
-  it "expands a macro call in a required file" do
+  it "expands a macro call in a required file", tags: "slow" do
     with_client(files) do |c|
       u = c.open("src/model.cr")
       # On `getter`, after the emoji (utf-16 column 12).
@@ -126,7 +126,7 @@ describe "clearLs/expandMacro" do
     end
   end
 
-  it "fails softly outside macros and refuses unsaved buffers" do
+  it "fails softly outside macros and refuses unsaved buffers", tags: "slow" do
     with_client(files) do |c|
       u = c.open("src/model.cr")
       r = c.request("clearLs/expandMacro", {textDocument: {uri: u}, position: {line: 0, character: 1}})
@@ -144,7 +144,7 @@ describe "compiler-confirmed hover" do
     "a.cr" => "def twice(x)\n  y = x + x\n  y\nend\n\ndef never(z)\n  w = z\nend\n\ntwice(1)\ntwice(\"a\")\n",
   }
 
-  it "adds the compiler's types per instantiation after a background run" do
+  it "adds the compiler's types per instantiation after a background run", tags: "slow" do
     with_client(files, compiler: {enabled: true, debounceMs: 0, facts: false}) do |c|
       u = c.open("a.cr")
       c.wait_compiler

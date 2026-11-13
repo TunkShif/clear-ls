@@ -135,7 +135,7 @@ describe "multi-root workspaces" do
     "tool/src/tool.cr" => "require \"dep\"\nDep.v2\n1.tool_error\n",
   })
 
-  it "checks each folder's programs in its own directory" do
+  it "checks each folder's programs in its own directory", tags: "slow" do
     with_folders(broken, ["app", "tool"], compiler: compiler) do |c|
       c.wait_compiler
       c.diagnostics("app/src/app.cr").not_nil!.map(&.["message"].as_s).should eq ["undefined method 'app_error' for Int32"]
@@ -143,7 +143,7 @@ describe "multi-root workspaces" do
     end
   end
 
-  it "checks a nested project in its own directory" do
+  it "checks a nested project in its own directory", tags: "slow" do
     files = {
       "shard.yml"              => "name: outer\n",
       "sub/shard.yml"          => "name: sub\ntargets:\n  sub:\n    main: src/sub.cr\n",
@@ -157,7 +157,7 @@ describe "multi-root workspaces" do
     end
   end
 
-  it "keeps compiler facts in the index of the entry's root" do
+  it "keeps compiler facts in the index of the entry's root", tags: "slow" do
     files = TWO.merge({
       "app/src/app.cr"  => "require \"dep\"\nDep.v1\nclass Gen\n  {% for n in %w(made_in_app) %}\n    def {{n.id}}; 1; end\n  {% end %}\nend\nGen.new.made_in_app\n",
       "tool/src/tool.cr" => "require \"dep\"\nDep.v2\nclass Gen\n  {% for n in %w(made_in_tool) %}\n    def {{n.id}}; 1; end\n  {% end %}\nend\nGen.new.made_in_tool\n",
@@ -299,7 +299,7 @@ describe "multi-root workspaces" do
     end
   end
 
-  it "checks an added folder and clears a removed folder's diagnostics" do
+  it "checks an added folder and clears a removed folder's diagnostics", tags: "slow" do
     with_folders(broken, ["app"], compiler: compiler) do |c|
       c.wait_compiler
       c.diagnostics("tool/src/tool.cr").should be_nil
@@ -316,7 +316,7 @@ describe "multi-root workspaces" do
   # Neovim's sequence: every folder named through a symlink, the buffer
   # by real path, opened (and checked as a loose file) before its folder
   # is added.
-  it "clears diagnostics of a buffer opened by real path when its symlinked folder goes" do
+  it "clears diagnostics of a buffer opened by real path when its symlinked folder goes", tags: "slow" do
     real_root = File.tempname("clear-ls-real")
     Dir.mkdir_p(real_root)
     link = File.tempname("clear-ls-link")

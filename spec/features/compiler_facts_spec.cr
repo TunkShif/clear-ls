@@ -35,7 +35,7 @@ describe "compiler facts" do
       CR
   }
 
-  it "adds generated methods and ivar types after a check" do
+  it "adds generated methods and ivar types after a check", tags: "slow" do
     # Fake stdlib for the index (Int32, String); the compiler uses the real one.
     with_client(files, PRELUDE_FILES, compiler: COMPILER_ON) do |c|
       u = c.open("src/x.cr")
@@ -62,7 +62,7 @@ describe "compiler facts" do
     end
   end
 
-  it "asks the client to refresh inlay hints and tokens when facts change" do
+  it "asks the client to refresh inlay hints and tokens when facts change", tags: "slow" do
     caps = {inlayHint: {refreshSupport: true}, semanticTokens: {refreshSupport: true}}
     with_client(files, PRELUDE_FILES, compiler: COMPILER_ON, workspace_caps: caps) do |c|
       c.open("src/x.cr")

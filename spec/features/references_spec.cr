@@ -237,7 +237,7 @@ describe "workspace rename" do
     }
     with_client(files, PRELUDE_FILES) do |c|
       rename_error(c, "src/app.cr", "def +", 4).should contain("operators")
-      # Accessors are renamable since Phase 12 (F1): spec/features_phase12_spec.cr.
+      # Accessors are renamable since Phase 12: "accessor references and rename" below.
       rename_error(c, "src/app.cr", "def run", 4).should contain("can't be confirmed") # v.run
       # prepareRename only runs the static checks (no reference search):
       # it accepts `run`, and `rename` refuses.

@@ -30,7 +30,7 @@ describe "require completion" do
     items_at(fs, "src/main.cr", real_stdlib: true).find(&.["label"].==(label))
   end
 
-  it "lists local files, directories and dir/dir.cr" do
+  it "lists local files, directories and dir/dir.cr", tags: "slow" do
     l = labels.call("require \"./‸\n", {} of String => String)
     l.should contain "app"
     l.should contain "models/"
@@ -43,7 +43,7 @@ describe "require completion" do
     labels.call("require \"../src/models/u‸\n", {} of String => String).should eq ["user"]
   end
 
-  it "replaces only the last segment" do
+  it "replaces only the last segment", tags: "slow" do
     i = item.call("require \"./models/us‸\"\n", "user").not_nil!
     i["textEdit"]["newText"].should eq "user"
     i["textEdit"]["range"]["start"]["character"].should eq 18
@@ -51,7 +51,7 @@ describe "require completion" do
     i["kind"].should eq 17
   end
 
-  it "offers direct shards by name only" do
+  it "offers direct shards by name only", tags: "slow" do
     l = labels.call("require \"‸\n", {} of String => String)
     l.should contain "web"
     l.should contain "timecop" # development dependency
@@ -64,7 +64,7 @@ describe "require completion" do
     labels.call("require \"web/‸\n", {} of String => String).should be_empty
   end
 
-  it "lists the stdlib one level at a time, internals hidden, no globs" do
+  it "lists the stdlib one level at a time, internals hidden, no globs", tags: "slow" do
     l = labels.call("require \"‸\n", {} of String => String)
     %w(http yaml uri option_parser spec).each { |n| l.should contain n }
     %w(array string prelude crystal compiler llvm lib_c lib_z docs_main).each { |n| l.should_not contain n }
@@ -77,7 +77,7 @@ describe "require completion" do
     labels.call("require \"openssl/‸\n", {} of String => String).any?(&.starts_with?("lib_")).should be_false
   end
 
-  it "describes indexed files and shards" do
+  it "describes indexed files and shards", tags: "slow" do
     w = item.call("require \"we‸\n", "web").not_nil!
     w["detail"].should eq "Web, Web::App, web_helper — shard 1.2.3"
     w["documentation"]["value"].should eq "A web framework." # shard.yml first
@@ -89,13 +89,13 @@ describe "require completion" do
     item.call("require \"./models/u‸\n", "user").not_nil!["detail"].should eq "file"
   end
 
-  it "skips requires already written and answers nothing outside require strings" do
+  it "skips requires already written and answers nothing outside require strings", tags: "slow" do
     labels.call("require \"./app\"\nrequire \"./‸\n", {} of String => String).should_not contain "app"
     labels.call("x = \"./‸\n", {} of String => String).should be_empty
     labels.call("# see a/‸\n", {} of String => String).should be_empty
   end
 
-  it "only suggests strings that resolve to the file they name (stdlib round trip)" do
+  it "only suggests strings that resolve to the file they name (stdlib round trip)", tags: "slow" do
     c = FeatureClient.new({"src/main.cr" => ""}, real_stdlib: true)
     begin
       project = c.server.index.project
@@ -120,7 +120,7 @@ describe "require completion" do
 end
 
 describe "written requires keep resolving" do
-  it "goes to shard subpaths, transitive shards and globs" do
+  it "goes to shard subpaths, transitive shards and globs", tags: "slow" do
     files = {
       "shard.yml"              => "name: app\nversion: 0.1.0\ndependencies:\n  web:\n    github: x/web\n",
       "lib/web/src/web.cr"     => "",

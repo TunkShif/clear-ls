@@ -39,6 +39,9 @@ changing it. Grammar quirks are in
 - `abstract`, `out`, `lib`, `fun` are reserved words: they can't be param/var names.
 - `include` in a spec file leaks into every spec file. Shared spec helpers
   must not be `private`, and they live in `spec/support/`.
+  Because of that, a short name such as `Job` resolves through whichever
+  `include` the compiler saw first (`Compiler::Job` or `LSP::Job`), and
+  moving spec files changes it: name ambiguous types in full.
 - `make spec` / `crystal run` need `CRYSTAL_CACHE_DIR` and
   `PKG_CONFIG_PATH=build/pkgconfig` (the Makefile exports both). For ad-hoc
   scripts, see [development.md](development.md#ad-hoc-scripts).

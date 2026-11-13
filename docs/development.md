@@ -8,7 +8,8 @@ Neovim ≥ 0.11 and Python 3 for the checks in `tools/`. Linux and macOS
 CLI for `make grammar-check` is `brew install tree-sitter-cli` there.
 
 ```sh
-make && make spec      # all green; ~9 s (some specs run the real compiler)
+make && make spec      # all green; ~2 min (`slow` examples run the real compiler and stdlib)
+make spec-fast         # without the `slow` tag: ~20 s, of which ~3 s run tests
 make verify-static     # Tree-sitter runtime and grammar linked statically
 make release           # optimised binary; use it in the editor and for timings
 ```
@@ -61,13 +62,56 @@ While pre-1.0, `0.<phase>.<patch>`:
 
 ## Tests
 
-`spec/` holds unit specs per layer and LSP-level feature specs driven by
-`spec/support/feature_client.cr`. Each feature spec gets a temp project and
-a scripted JSON-RPC session, optionally with the fake stdlib from
-`spec/support/prelude.cr` (`PRELUDE` / `PRELUDE_FILES`). Property tests
-cover incremental reparse vs fresh parse (600 random edits) and LineIndex
-round-trips. Compiler specs (`spec/compiler/`, `features_phase7_spec.cr`)
-run the installed `crystal`.
+Layout:
+
+- **Unit specs** mirror `src/clear_ls/`: `src/clear_ls/ide/block_form.cr`
+  is tested in `spec/ide/block_form_spec.cr`.
+- **Feature specs** in `spec/features/` drive the server end to end
+  through `FeatureClient` (`spec/support/feature_client.cr`): a temp
+  project and a scripted JSON-RPC session, usually with the fake stdlib
+  from `spec/support/prelude.cr` (`PRELUDE` / `PRELUDE_FILES`). One file
+  per editor feature (`hover_spec.cr`, `completion_spec.cr`,
+  `definition_spec.cr`, `references_spec.cr`, `inlay_hints_spec.cr`, …),
+  plus topic files where one fixture is tested across several features
+  (`annotations_spec.cr`, `c_bindings_spec.cr`, `type_params_spec.cr`,
+  `aliases_spec.cr`, `grammar_fixes_spec.cr`) and server-level ones
+  (`cache_spec.cr`, `multi_root_spec.cr`, `jobs_spec.cr`,
+  `compiler_spec.cr`, `compiler_facts_spec.cr`).
+- **Shared code** lives in `spec/support/`: `FeatureClient` requests
+  (`hover`, `locations`, `completion_items`, `pos`, `split_cursor` for a
+  `‸` cursor marker), and `fixtures.cr` for fixtures and helpers that more
+  than one feature file uses.
+
+Adding a spec:
+
+- Put it in the file of the feature it checks; a hover test goes to
+  `hover_spec.cr` even when a phase or a fix round added it. Make a new
+  topic file only when one fixture is tested through several features.
+- `describe` names the feature or behaviour, `it` says what the user
+  sees ("hovers ivars, cvars, and def headers"). No phase numbers or
+  plan codes (F1, A2) in names, file names or describes; a comment can
+  point to the roadmap.
+- Assert what an editor shows (labels, ranges, hover text, edits), not
+  internals that repeat the code. A regression spec fails before the
+  fix; check that once.
+- Top-level constants and helpers in a spec file are `private`: every
+  spec file is compiled into one program. A fixture or helper needed by
+  two files goes to `spec/support/` and is not `private`. Use the
+  `FeatureClient` requests before writing a new wrapper; keep a wrapper
+  only for a file's own output format.
+- Each file runs alone: `crystal spec spec/features/hover_spec.cr`
+  (with the Makefile's environment). Require `../support/feature_client`,
+  `../support/prelude` and, if used, `../support/fixtures`.
+- Use the fake prelude. Use the real stdlib (`real_stdlib: true`) or the
+  real compiler (`compiler: {enabled: true, ...}`) only when the fake
+  one can't show the behaviour, and say why in a comment.
+- Tag an example `slow` (`it "...", tags: "slow" do`) when it takes
+  more than ~0.5 s: it runs `crystal`, indexes the real stdlib, or waits
+  on timers. `make spec-fast` skips them; `make spec` runs everything.
+  Find slow ones with `crystal spec --profile`.
+
+Property tests cover incremental reparse vs fresh parse (600 random
+edits) and LineIndex round-trips.
 
 ## Tools
 

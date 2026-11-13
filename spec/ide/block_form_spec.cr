@@ -55,7 +55,7 @@ describe IDE::BlockForm do
 
   # A sample by default; `BLOCK_FILES=9999 BLOCKS_PER_FILE=9999` runs
   # every block of the stdlib (~4 min).
-  it "round-trips every convertible block of the stdlib" do
+  it "round-trips every convertible block of the stdlib", tags: "slow" do
     stdlib = Workspace::Project.detect(Dir.current).stdlib_dir.not_nil!
     files = Dir.glob(File.join(stdlib, "**/*.cr")).sort.first((ENV["BLOCK_FILES"]? || "120").to_i)
     parser = Syntax::Parser.new
