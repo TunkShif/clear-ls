@@ -88,17 +88,12 @@ SNIPPET_CAPS = {completion: {completionItem: {snippetSupport: true, insertTextMo
 # Completion items at the `‸` in *path*'s text (the marker is removed
 # before the file is written).
 def items_at(files : Hash(String, String), path : String, caps = SNIPPET_CAPS, settings = nil, real_stdlib = false) : Array(JSON::Any)
-  marked = files[path]
-  cur = marked.index!('‸')
-  line = marked[0, cur].count('\n')
-  col = cur - (marked.rindex('\n', cur - 1).try(&.+(1)) || 0)
+  _, pos = split_cursor(files[path])
   plain = files.transform_values(&.sub("‸", ""))
   c = FeatureClient.new(plain, text_document_caps: caps, real_stdlib: real_stdlib)
   begin
     c.notify("workspace/didChangeConfiguration", {settings: {clearLs: settings}}) if settings
-    u = c.open(path)
-    r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: col}})
-    r["items"].as_a
+    c.completion_items(path, pos)
   ensure
     c.cleanup
   end
@@ -129,12 +124,6 @@ C_STD = PRELUDE_FILES.merge({
     CR
   "lib_c/aarch64-darwin/c/stdint.cr" => "lib LibC\n  alias UInt32T = UInt64\nend\n",
 })
-
-def ffi_hover(c : FeatureClient, needle : String, shift = 0) : String?
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_h?.try(&.["contents"]?).try(&.["value"].as_s)
-end
 
 LOCALS_APP = {
   "src/app.cr" => <<-CR,
@@ -311,8 +300,3 @@ REFS_APP = {
   "scripts/other.cr" => "class Square\n  def area : Int32\n    1\n  end\nend\nSquare.new.area\n",
 }
 
-def hover_text_or_nil(c, path, needle, shift = 0) : String
-  u = c.open(path)
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos(path, needle, shift)})
-  h.raw.nil? ? "nil" : h["contents"]["value"].as_s
-end

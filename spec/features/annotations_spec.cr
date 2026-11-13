@@ -59,16 +59,8 @@ private ANNOTATIONS_APP = {
     CR
 }
 
-private def hover_text(c : FeatureClient, needle : String, shift = 0) : String?
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_h?.try(&.["contents"]?).try(&.["value"].as_s)
-end
-
 private def defs(c : FeatureClient, needle : String, shift = 0) : Array({String, Int32})
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_a.map { |l| {l["uri"].as_s.split('/').last, l["range"]["start"]["line"].as_i + 1} }
+  c.locations("textDocument/definition", "src/app.cr", needle, shift).map { |l| {File.basename(l.path), l.line} }
 end
 
 private ANN_STD = ANNOTATIONS_STD.merge({
@@ -97,13 +89,9 @@ private ANN_STD = ANNOTATIONS_STD.merge({
 
 # Completion labels at `‸` in *text* (as `src/app.cr`).
 private def labels_at(text : String) : Array({String, Int64})
-  cur = text.index!('‸')
-  line = text[0, cur].count('\n')
-  col = cur - (text.rindex('\n', cur - 1).try(&.+(1)) || 0)
-  with_client({"src/app.cr" => text.sub("‸", "")}, ANN_STD) do |c|
-    u = c.open("src/app.cr")
-    r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: col}})
-    r["items"].as_a.map { |i| {i["label"].as_s, i["kind"].as_i64} }.sort
+  plain, pos = split_cursor(text)
+  with_client({"src/app.cr" => plain}, ANN_STD) do |c|
+    c.completion_items("src/app.cr", pos).map { |i| {i["label"].as_s, i["kind"].as_i64} }.sort
   end
 end
 
@@ -112,10 +100,6 @@ private def names(text : String) : Array(String)
 end
 
 private BUILTIN_NAMES = IDE::Annotations::BUILTINS.map(&.name)
-
-private def arg_labels(text : String) : Array(String)
-  labels_at(text).map(&.[0])
-end
 
 # An annotation-heavy shard (Athena 0.4–0.5): aliases in paths, and
 # documented arguments that are deliberately not read.
@@ -167,11 +151,11 @@ describe "built-in annotations" do
   it "hovers annotations the compiler declares without source" do
     with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
       c.open("src/app.cr")
-      h = hover_text(c, "Raises]\n  fun").not_nil!
+      h = c.hover("src/app.cr", "Raises]\n  fun").not_nil!
       h.should start_with("```crystal\nannotation Raises\n```")
       h.should contain("Applies to: `fun`")
       h.should contain("no source declaration")
-      hover_text(c, "AlwaysInline]").not_nil!.should contain("annotation AlwaysInline")
+      c.hover("src/app.cr", "AlwaysInline]").not_nil!.should contain("annotation AlwaysInline")
       defs(c, "AlwaysInline]").should be_empty
     end
   end
@@ -179,7 +163,7 @@ describe "built-in annotations" do
   it "keeps the source doc of a declared one and adds its arguments" do
     with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
       c.open("src/app.cr")
-      h = hover_text(c, "Link(").not_nil!
+      h = c.hover("src/app.cr", "Link(").not_nil!
       h.should contain("Links a lib.")
       h.should contain("`pkg_config : String`")
       h.should contain("`lib : String` — library name: looked up with `pkg-config`, else passed as `-l` (also positional #1)")
@@ -191,17 +175,17 @@ describe "built-in annotations" do
     with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
       c.open("src/app.cr")
       # Inside `class File`, `Flags` would be the enum `File::Flags`.
-      hover_text(c, "Flags]\n  enum Mode").not_nil!.should contain("annotation Flags")
+      c.hover("src/app.cr", "Flags]\n  enum Mode").not_nil!.should contain("annotation Flags")
       defs(c, "Flags]\n  enum Mode").should eq [{"annotations.cr", 2}]
       # `Int::Primitive` is not in scope here, but the top level wins anyway.
-      hover_text(c, "Primitive(:x)").not_nil!.should contain("annotation Primitive")
+      c.hover("src/app.cr", "Primitive(:x)").not_nil!.should contain("annotation Primitive")
     end
   end
 
   it "lets a declared annotation in scope win over a built-in name" do
     with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
       c.open("src/app.cr")
-      h = hover_text(c, "Raises]\n  def own").not_nil!
+      h = c.hover("src/app.cr", "Raises]\n  def own").not_nil!
       h.should contain("annotation Own::Raises")
       h.should_not contain("built into the compiler")
       defs(c, "Raises]\n  def own").should eq [{"app.cr", 25}]
@@ -211,7 +195,7 @@ describe "built-in annotations" do
   it "leaves user annotations alone" do
     with_client(ANNOTATIONS_APP, ANNOTATIONS_STD) do |c|
       c.open("src/app.cr")
-      hover_text(c, "MyAnn]").not_nil!.should eq "```crystal\nannotation MyAnn\n```"
+      c.hover("src/app.cr", "MyAnn]").not_nil!.should eq "```crystal\nannotation MyAnn\n```"
     end
   end
 end
@@ -264,15 +248,15 @@ end
 
 describe "annotation arguments" do
   it "completes a built-in's named arguments" do
-    got = arg_labels("@[Link(‸\nlib L\nend\n")
+    got = names("@[Link(‸\nlib L\nend\n")
     got.should eq %w(dll: framework: ldflags: lib: pkg_config: static: wasm_import_module:)
-    arg_labels("@[Link(\"m\", pk‸\nlib L\nend\n").should eq ["pkg_config:"]
-    arg_labels("@[Extern(‸\nstruct S\nend\n").should eq ["union:"]
-    arg_labels("@[TargetFeature(\"+avx2\", ‸\ndef f; end\n").should eq ["cpu:"]
+    names("@[Link(\"m\", pk‸\nlib L\nend\n").should eq ["pkg_config:"]
+    names("@[Extern(‸\nstruct S\nend\n").should eq ["union:"]
+    names("@[TargetFeature(\"+avx2\", ‸\ndef f; end\n").should eq ["cpu:"]
   end
 
   it "skips arguments written by name or by position" do
-    got = arg_labels("@[Link(\"m\", \"-lx\", pkg_config: \"m\", ‸\nlib L\nend\n")
+    got = names("@[Link(\"m\", \"-lx\", pkg_config: \"m\", ‸\nlib L\nend\n")
     got.should_not contain("lib:")
     got.should_not contain("ldflags:")
     got.should_not contain("pkg_config:")
@@ -291,37 +275,37 @@ describe "annotation arguments" do
   end
 
   it "completes the stdlib annotations from the table" do
-    arg_labels("@[JSON::Field(‸\ndef f; end\n").should eq %w(converter: emit_null: ignore: ignore_deserialize: ignore_serialize: key: presence: root:)
-    arg_labels("@[JSON::Field(key: \"a\", ig‸\ndef f; end\n").should eq %w(ignore: ignore_deserialize: ignore_serialize:)
-    arg_labels("@[JSON::Serializable::Options(‸\nclass A\nend\n").should eq %w(emit_nulls:)
+    names("@[JSON::Field(‸\ndef f; end\n").should eq %w(converter: emit_null: ignore: ignore_deserialize: ignore_serialize: key: presence: root:)
+    names("@[JSON::Field(key: \"a\", ig‸\ndef f; end\n").should eq %w(ignore: ignore_deserialize: ignore_serialize:)
+    names("@[JSON::Serializable::Options(‸\nclass A\nend\n").should eq %w(emit_nulls:)
   end
 
   it "reads no docs: other annotations have no argument items" do
     # Documented in the stdlib's format, but not a stdlib table entry.
-    arg_labels("x = 1\n@[JSON::Named(‸\ndef f; end\n").should contain("x")
+    names("x = 1\n@[JSON::Named(‸\ndef f; end\n").should contain("x")
     # A user `JSON::Field` (not the stdlib's) gets nothing from the table.
     with_client({"src/app.cr" => "module JSON\n  annotation Field\n  end\nend\n@[JSON::Field(key: 1)]\ndef f; end\n"}) do |c|
       c.open("src/app.cr")
-      hover_text(c, "key:").should be_nil
+      c.hover("src/app.cr", "key:").should be_nil
     end
   end
 
   it "leaves annotations without known arguments alone" do
-    arg_labels("annotation Mine\nend\nx = 1\n@[Mine(‸\ndef f; end\n").should contain("x")
-    arg_labels("@[Link(lib: \"m\", ldflags: \"x\", static: false, framework: \"F\", pkg_config: \"p\", wasm_import_module: \"w\", dll: \"d.dll\", ‸\nlib L\nend\n").should be_empty
+    names("annotation Mine\nend\nx = 1\n@[Mine(‸\ndef f; end\n").should contain("x")
+    names("@[Link(lib: \"m\", ldflags: \"x\", static: false, framework: \"F\", pkg_config: \"p\", wasm_import_module: \"w\", dll: \"d.dll\", ‸\nlib L\nend\n").should be_empty
   end
 
   it "hovers argument names and positional values" do
     files = {"src/app.cr" => "@[Link(\"m\", ldflags: \"-lm\")]\nlib L\nend\n\n@[JSON::Field(key: \"k\")]\ndef f; end\n\n@[Deprecated(\"use g\")]\ndef g; end\n"}
     with_client(files, ANN_STD) do |c|
       c.open("src/app.cr")
-      h = hover_text(c, "ldflags").not_nil!
+      h = c.hover("src/app.cr", "ldflags").not_nil!
       h.should start_with("```crystal\nldflags : String\n```\n\nargument of `Link`")
       h.should contain("passed to the linker as is")
-      hover_text(c, "\"m\"", 1).not_nil!.should contain("lib : String\n```\n\nargument of `Link` (positional #1)")
-      hover_text(c, "key:").not_nil!.should eq "```crystal\nkey : String\n```\n\nargument of `JSON::Field`\n\nkey in the JSON object (default: the instance variable's name)"
-      hover_text(c, "\"use g\"", 1).not_nil!.should contain("message : String")
-      hover_text(c, "\"-lm\"", 1).should be_nil # a value, not the name
+      c.hover("src/app.cr", "\"m\"", 1).not_nil!.should contain("lib : String\n```\n\nargument of `Link` (positional #1)")
+      c.hover("src/app.cr", "key:").not_nil!.should eq "```crystal\nkey : String\n```\n\nargument of `JSON::Field`\n\nkey in the JSON object (default: the instance variable's name)"
+      c.hover("src/app.cr", "\"use g\"", 1).not_nil!.should contain("message : String")
+      c.hover("src/app.cr", "\"-lm\"", 1).should be_nil # a value, not the name
     end
   end
 end
@@ -330,10 +314,10 @@ describe "annotation-heavy shards" do
   it "resolves annotations through an alias in the path" do
     with_client({"src/app.cr" => ATHENA + "\n@[ADI::Register(public: true)]\nclass S; end\nx = ADI::Inject\n"}, ANN_STD) do |c|
       c.open("src/app.cr")
-      hover_text(c, "Register(public").not_nil!.should start_with("```crystal\nannotation Athena::DependencyInjection::Register\n```")
+      c.hover("src/app.cr", "Register(public").not_nil!.should start_with("```crystal\nannotation Athena::DependencyInjection::Register\n```")
       defs(c, "Register(public").should eq [{"app.cr", 12}]
       defs(c, "Inject\n").should eq [{"app.cr", 15}]
-      hover_text(c, "public: true").should be_nil
+      c.hover("src/app.cr", "public: true").should be_nil
     end
   end
 
@@ -344,8 +328,8 @@ describe "annotation-heavy shards" do
   end
 
   it "offers no arguments for shard annotations, whatever their docs say" do
-    arg_labels(ATHENA + "\nx = 1\n@[ADI::Register(‸\nclass S; end\n").should contain("x")
-    arg_labels(ATHENA + "\nx = 1\n@[ACONA::AsCommand(\"x\", ‸\nclass S; end\n").should contain("x")
+    names(ATHENA + "\nx = 1\n@[ADI::Register(‸\nclass S; end\n").should contain("x")
+    names(ATHENA + "\nx = 1\n@[ACONA::AsCommand(\"x\", ‸\nclass S; end\n").should contain("x")
   end
 end
 

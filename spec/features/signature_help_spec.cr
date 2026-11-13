@@ -2,13 +2,9 @@ require "../support/feature_client"
 require "../support/prelude"
 
 private def sig_help(source : String, cursor_marker = "|") : JSON::Any
-  off = source.index!(cursor_marker)
-  text = source.sub(cursor_marker, "")
+  text, pos = split_cursor(source, cursor_marker)
   c = FeatureClient.new({"src/calls.cr" => text}, PRELUDE_FILES)
-  uri = c.open("src/calls.cr")
-  before = text[0, off]
-  pos = {line: before.count('\n'), character: off - (before.rindex('\n').try(&.+(1)) || 0)}
-  c.request("textDocument/signatureHelp", {textDocument: {uri: uri}, position: pos})
+  c.request("textDocument/signatureHelp", {textDocument: {uri: c.open("src/calls.cr")}, position: pos})
 ensure
   c.try(&.cleanup)
 end

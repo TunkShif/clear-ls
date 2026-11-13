@@ -16,13 +16,9 @@ IMPLICIT_HEAD = <<-CR
 # bare `when .` swallows the following `end`.
 private def complete_line(line : String, shift : Int32) : Array(String)
   src = IMPLICIT_HEAD + "  #{line}\n  nil\nend\n"
-  labels = [] of String
   with_client({"src/i.cr" => src}, PRELUDE_FILES) do |c|
-    u = c.open("src/i.cr")
-    r = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/i.cr", line, shift)})
-    labels = r["items"].as_a.map(&.["label"].as_s)
+    c.completion_items("src/i.cr", c.pos("src/i.cr", line, shift)).map(&.["label"].as_s)
   end
-  labels
 end
 
 private def labels(res : JSON::Any) : Array(String)
@@ -48,13 +44,9 @@ ensure
 end
 
 private def complete_in(source : String) : Array(JSON::Any)
-  off = source.index!("|")
-  text = source.sub("|", "")
+  text, pos = split_cursor(source, "|")
   c = FeatureClient.new({"src/calls.cr" => text}, PRELUDE_FILES)
-  uri = c.open("src/calls.cr")
-  before = text[0, off]
-  pos = {line: before.count('\n'), character: off - (before.rindex('\n').try(&.+(1)) || 0)}
-  c.request("textDocument/completion", {textDocument: {uri: uri}, position: pos})["items"].as_a
+  c.completion_items("src/calls.cr", pos)
 ensure
   c.try(&.cleanup)
 end

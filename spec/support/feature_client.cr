@@ -157,6 +157,49 @@ class FeatureClient
     notifications("textDocument/publishDiagnostics").reverse.find { |n| n["uri"] == u }.try(&.["diagnostics"].as_a)
   end
 
+  # Hover markdown at *needle* (+ *shift*) in *path*, nil without a hover.
+  # *open*: send `didOpen` first (with the file's text on disk, which
+  # replaces an edited buffer).
+  def hover(path : String, needle : String, shift = 0, open = false) : String?
+    hover_at(open ? open(path) : uri(path), pos(path, needle, shift))
+  end
+
+  # Same, failing without a hover.
+  def hover!(path : String, needle : String, shift = 0, open = false) : String
+    hover(path, needle, shift, open).not_nil!
+  end
+
+  def hover_at(uri : String, position) : String?
+    r = request("textDocument/hover", {textDocument: {uri: uri}, position: position})
+    r.as_h?.try(&.["contents"]?).try(&.["value"].as_s)
+  end
+
+  # One location of a definition, references, ... result: *path* is
+  # relative to the root when under it, else absolute; *line* counts
+  # from 1, *character* from 0.
+  record Location, uri : String, path : String, line : Int32, character : Int32
+
+  # Locations that *method* returns at *needle* (+ *shift*) in *path*.
+  # *include_declaration* is sent as the references context when given.
+  def locations(method : String, path : String, needle : String, shift = 0, open = false, include_declaration : Bool? = nil) : Array(Location)
+    locations_at(method, open ? open(path) : uri(path), pos(path, needle, shift), include_declaration)
+  end
+
+  def locations_at(method : String, uri : String, position, include_declaration : Bool? = nil) : Array(Location)
+    params = include_declaration.nil? ? {textDocument: {uri: uri}, position: position} : {textDocument: {uri: uri}, position: position, context: {includeDeclaration: include_declaration}}
+    request(method, params).as_a.map do |l|
+      u = l["uri"].as_s
+      path = VFS.path_for(u).not_nil!
+      start = l["range"]["start"]
+      Location.new(u, path.starts_with?(@root + "/") ? path.lchop(@root + "/") : path, start["line"].as_i + 1, start["character"].as_i)
+    end
+  end
+
+  # Completion items at *position* in *path* (opened first).
+  def completion_items(path : String, position) : Array(JSON::Any)
+    request("textDocument/completion", {textDocument: {uri: open(path)}, position: position})["items"].as_a
+  end
+
   private def response(id : Int32) : JSON::Any
     t = Transport.new(IO::Memory.new(@out.to_s), IO::Memory.new)
     result = JSON::Any.new(nil)
@@ -173,5 +216,12 @@ def with_client(files, stdlib = nil, compiler = {enabled: false}, workspace_caps
   yield c
 ensure
   c.try(&.cleanup)
+end
+
+# *text* without the cursor *marker*, and the marker's LSP position.
+def split_cursor(text : String, marker = "‸") : {String, NamedTuple(line: Int32, character: Int32)}
+  off = text.index!(marker)
+  before = text[0, off]
+  {text.sub(marker, ""), {line: before.count('\n'), character: off - (before.rindex('\n').try(&.+(1)) || 0)}}
 end
 

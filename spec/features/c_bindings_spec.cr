@@ -18,17 +18,9 @@ private LIB_C_APP = {
     CR
 }
 
-private def hover18(c : FeatureClient, needle : String, shift = 0) : String?
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_h?.try(&.["contents"]?).try(&.["value"].as_s)
-end
-
 private def def_paths(c : FeatureClient, needle : String, shift = 0) : Array({String, Int32})
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  # The last three path segments: `lib_c/<target>/c/x.cr` stays telling.
-  r.as_a.map { |l| {l["uri"].as_s.split('/').last(4).join('/'), l["range"]["start"]["line"].as_i + 1} }
+  # The last four path segments: `lib_c/<target>/c/x.cr` stays telling.
+  c.locations("textDocument/definition", "src/app.cr", needle, shift).map { |l| {l.path.split('/').last(4).join('/'), l.line} }
 end
 
 private FFI = {
@@ -63,19 +55,15 @@ private FFI = {
     CR
 }
 
-private def ffi_lines(c : FeatureClient, method : String, needle : String, shift = 0, extra = {} of String => String) : Array(Int32)
-  u = c.uri("src/app.cr")
-  params = {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift), context: {includeDeclaration: true}}
-  c.request(method, params).as_a.map { |l| l["range"]["start"]["line"].as_i + 1 }.sort
+private def ffi_lines(c : FeatureClient, method : String, needle : String, shift = 0) : Array(Int32)
+  c.locations(method, "src/app.cr", needle, shift, include_declaration: true).map(&.line).sort
 end
 
 private def ffi_complete(text_line : String) : Array({String, Int64, String?})
   src = FFI["src/app.cr"].sub("  LibM.sin(a)\n", "  LibM.sin(a)\n#{text_line}\n")
   with_client({"src/app.cr" => src}, C_STD) do |c|
-    u = c.open("src/app.cr")
-    line = src.lines.index!(text_line)
-    r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: text_line.size}})
-    r["items"].as_a.map { |i| {i["label"].as_s, i["kind"].as_i64, i["detail"]?.try(&.as_s)} }
+    pos = {line: src.lines.index!(text_line), character: text_line.size}
+    c.completion_items("src/app.cr", pos).map { |i| {i["label"].as_s, i["kind"].as_i64, i["detail"]?.try(&.as_s)} }
   end
 end
 
@@ -84,7 +72,7 @@ describe "lib_c target path" do
     with_client(LIB_C_APP, C_STD) do |c|
       c.open("src/app.cr")
       def_paths(c, "c/string", 1).should eq [{"lib_c/x86_64-linux-gnu/c/string.cr", 1}]
-      hover18(c, "UInt32T").not_nil!.should start_with("```crystal\nalias LibC::UInt32T = UInt\n```")
+      c.hover("src/app.cr", "UInt32T").not_nil!.should start_with("```crystal\nalias LibC::UInt32T = UInt\n```")
       def_paths(c, "UInt32T").should eq [{"lib_c/x86_64-linux-gnu/c/stdint.cr", 2}]
     end
   end
@@ -93,8 +81,8 @@ describe "lib_c target path" do
     with_client(LIB_C_APP, C_STD) do |c|
       c.open("src/app.cr")
       # Written as the alias in the fun's declaration; the target type below.
-      hover18(c, "n = ").not_nil!.should eq "```crystal\nn : LibC::UInt32T\n```\n\nlocal variable\n\n= `UInt32`"
-      hover18(c, "len = ").not_nil!.should contain("= `UInt32`")
+      c.hover("src/app.cr", "n = ").not_nil!.should eq "```crystal\nn : LibC::UInt32T\n```\n\nlocal variable\n\n= `UInt32`"
+      c.hover("src/app.cr", "len = ").not_nil!.should contain("= `UInt32`")
     end
   end
 end
@@ -103,11 +91,11 @@ describe "C calls navigate like methods" do
   it "hovers funs, globals and fields at their uses" do
     with_client(FFI, C_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "cos(1.0)").not_nil!.should eq "```crystal\nfun LibM.cos(x : Float64) : Float64\n```\n\n→ `Float64`\n\nCosine."
-      ffi_hover(c, "printf(\"").not_nil!.should start_with("```crystal\nfun LibM.printf(fmt : UInt8*, ...) : Int32\n```")
-      ffi_hover(c, "my_open(\"").not_nil!.should contain("C name: `open`")
-      ffi_hover(c, "errno\n").not_nil!.should eq "```crystal\nLibM.errno : Int32\n```\n\nC global variable `$errno`"
-      ffi_hover(c, "x\n  pt.y").not_nil!.should eq "```crystal\nLibM::Point#x : Int32\n```\n\nstruct field"
+      c.hover("src/app.cr", "cos(1.0)").not_nil!.should eq "```crystal\nfun LibM.cos(x : Float64) : Float64\n```\n\n→ `Float64`\n\nCosine."
+      c.hover("src/app.cr", "printf(\"").not_nil!.should start_with("```crystal\nfun LibM.printf(fmt : UInt8*, ...) : Int32\n```")
+      c.hover("src/app.cr", "my_open(\"").not_nil!.should contain("C name: `open`")
+      c.hover("src/app.cr", "errno\n").not_nil!.should eq "```crystal\nLibM.errno : Int32\n```\n\nC global variable `$errno`"
+      c.hover("src/app.cr", "x\n  pt.y").not_nil!.should eq "```crystal\nLibM::Point#x : Int32\n```\n\nstruct field"
     end
   end
 
@@ -162,21 +150,21 @@ describe "C declaration hover" do
     src = FFI["src/app.cr"].sub("    x : Int32\n", "    x, z : Int32\n")
     with_client({"src/app.cr" => src}, C_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "cos(x").not_nil!.should eq "```crystal\nfun LibM.cos(x : Float64) : Float64\n```\n\nCosine."
-      ffi_hover(c, "my_open =").not_nil!.should contain("C name: `open`")
+      c.hover("src/app.cr", "cos(x").not_nil!.should eq "```crystal\nfun LibM.cos(x : Float64) : Float64\n```\n\nCosine."
+      c.hover("src/app.cr", "my_open =").not_nil!.should contain("C name: `open`")
       # On the C name itself (a string here, an identifier in `= __x(...)`).
-      ffi_hover(c, "\"open\"", 1).not_nil!.should start_with("```crystal\nfun LibM.my_open(")
-      ffi_hover(c, "errno : Int32").not_nil!.should eq "```crystal\nLibM.errno : Int32\n```\n\nC global variable `$errno`"
-      ffi_hover(c, "z : Int32").not_nil!.should eq "```crystal\nLibM::Point#z : Int32\n```\n\nstruct field"
-      ffi_hover(c, "x, z").not_nil!.should eq "```crystal\nLibM::Point#x : Int32\n```\n\nstruct field"
+      c.hover("src/app.cr", "\"open\"", 1).not_nil!.should start_with("```crystal\nfun LibM.my_open(")
+      c.hover("src/app.cr", "errno : Int32").not_nil!.should eq "```crystal\nLibM.errno : Int32\n```\n\nC global variable `$errno`"
+      c.hover("src/app.cr", "z : Int32").not_nil!.should eq "```crystal\nLibM::Point#z : Int32\n```\n\nstruct field"
+      c.hover("src/app.cr", "x, z").not_nil!.should eq "```crystal\nLibM::Point#x : Int32\n```\n\nstruct field"
     end
   end
 
   it "hovers fun parameters" do
     with_client(FFI, C_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "x : Float64) : Float64\n  fun printf").not_nil!.should eq "```crystal\nx : Float64\n```\n\nparameter"
-      ffi_hover(c, "flags").not_nil!.should eq "```crystal\nflags : Int32\n```\n\nparameter"
+      c.hover("src/app.cr", "x : Float64) : Float64\n  fun printf").not_nil!.should eq "```crystal\nx : Float64\n```\n\nparameter"
+      c.hover("src/app.cr", "flags").not_nil!.should eq "```crystal\nflags : Int32\n```\n\nparameter"
     end
   end
 end

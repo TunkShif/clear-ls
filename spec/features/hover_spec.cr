@@ -14,12 +14,6 @@ LEADING_DEF = <<-CR
   bar = add "foo", "bar"
   CR
 
-private def lead_hover(c, path, needle, shift = 0) : String?
-  u = c.uri(path)
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos(path, needle, shift)})
-  h.raw.nil? ? nil : h["contents"]["value"].as_s
-end
-
 private def check_leading_def(prefix : String, def_first : Bool)
   # A loose file (no shard.yml) and the same text as a project's target.
   [{"loose/foo.cr", {"loose/foo.cr" => prefix + LEADING_DEF}},
@@ -28,12 +22,12 @@ private def check_leading_def(prefix : String, def_first : Bool)
     c = FeatureClient.new(files, PRELUDE_FILES)
     begin
       u = c.open(path)
-      lead_hover(c, path, "a + b").not_nil!.should contain("a") if def_first
-      lead_hover(c, path, "foo =").not_nil!.should contain("foo : Int32")
-      lead_hover(c, path, "bar =").not_nil!.should contain("bar : String")
-      lead_hover(c, path, "add 1").not_nil!.should contain("→ `Int32`")
-      lead_hover(c, path, "add \"foo\"").not_nil!.should contain("→ `String`")
-      lead_hover(c, path, "a + b").not_nil!.should contain("a") unless def_first
+      c.hover(path, "a + b").not_nil!.should contain("a") if def_first
+      c.hover(path, "foo =").not_nil!.should contain("foo : Int32")
+      c.hover(path, "bar =").not_nil!.should contain("bar : String")
+      c.hover(path, "add 1").not_nil!.should contain("→ `Int32`")
+      c.hover(path, "add \"foo\"").not_nil!.should contain("→ `String`")
+      c.hover(path, "a + b").not_nil!.should contain("a") unless def_first
       hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 20, character: 0}}})
       got = hints.as_a.map(&.["label"].as_s)
       got.should contain(": Int32")
@@ -54,12 +48,6 @@ private def check_leading_def(prefix : String, def_first : Bool)
       c.cleanup
     end
   end
-end
-
-private def fb_hover(c, needle, shift = 0) : String?
-  u = c.open("src/fb.cr")
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/fb.cr", needle, shift)})
-  h.raw.nil? ? nil : h["contents"]["value"].as_s
 end
 
 HOVER_GAPS_APP = {
@@ -88,12 +76,6 @@ HOVER_GAPS_APP = {
     end
     CR
 }
-
-private def gap_hover(c, needle, shift = 0) : String?
-  u = c.open("src/g.cr")
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/g.cr", needle, shift)})
-  h.raw.nil? ? nil : h["contents"]["value"].as_s
-end
 
 private PSEUDO_STD = C_STD.merge({
   "docs_pseudo_methods.cr" => <<-CR,
@@ -147,18 +129,6 @@ private PSEUDO_APP = {
     CR
 }
 
-private def hover_text(c, path, needle, shift = 0) : String
-  u = c.open(path)
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos(path, needle, shift)})
-  h["contents"]["value"].as_s
-end
-
-private def hover_at(c, needle, shift = 0) : String
-  u = c.open("src/calls.cr")
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/calls.cr", needle, shift)})
-  h["contents"]["value"].as_s
-end
-
 # A type first opened without a doc (stdlib `File`: `class File <
 # IO::FileDescriptor; end` before the requires, documented below) hovers
 # with the first reopening's doc, like the compiler's `type.doc ||= ...`.
@@ -196,11 +166,6 @@ TYPE_DOC_SRC = <<-CR
   o = Other
   b = Bare
   CR
-
-private def type_doc_hover(c, path, needle) : String
-  h = c.request("textDocument/hover", {textDocument: {uri: c.uri(path)}, position: c.pos(path, needle, 2)})
-  h["contents"]["value"].as_s
-end
 
 describe "type hover" do
   it "hovers types with signature and doc" do
@@ -244,12 +209,12 @@ end
 describe "flow-sensitive hover" do
   it "hovers the type at the reference's program point" do
     with_client(FLOW_APP, PRELUDE_FILES) do |c|
-      hover_text(c, "src/flow.cr", "x.size").should start_with("```crystal\nx : String\n```")
-      hover_text(c, "src/flow.cr", "x = 1").should contain("x : Int32")
-      hover_text(c, "src/flow.cr", "line.size\n  end").should contain("line : String\n")
-      hover_text(c, "src/flow.cr", "line.size\n  y").should contain("line : String?")
-      hover_text(c, "src/flow.cr", "y.abs").should contain("y : Int32\n")
-      hover_text(c, "src/flow.cr", "y.upcase").should contain("y : String\n")
+      c.hover!("src/flow.cr", "x.size", open: true).should start_with("```crystal\nx : String\n```")
+      c.hover!("src/flow.cr", "x = 1", open: true).should contain("x : Int32")
+      c.hover!("src/flow.cr", "line.size\n  end", open: true).should contain("line : String\n")
+      c.hover!("src/flow.cr", "line.size\n  y", open: true).should contain("line : String?")
+      c.hover!("src/flow.cr", "y.abs", open: true).should contain("y : Int32\n")
+      c.hover!("src/flow.cr", "y.upcase", open: true).should contain("y : String\n")
     end
   end
 end
@@ -257,12 +222,12 @@ end
 describe "hover on overloaded calls" do
   it "hovers the viable overloads of a call" do
     with_client(CALLS_APP, PRELUDE_FILES) do |c|
-      h = hover_at(c, "gets(10)")
+      h = c.hover!("src/calls.cr", "gets(10)", open: true)
       h.should contain("def IO#gets(limit : Int, chomp : Bool = false)")
       h.should_not contain("delimiter")
-      h = hover_at(c, "gets(value)")
+      h = c.hover!("src/calls.cr", "gets(value)", open: true)
       h.scan("def IO#gets").size.should eq 4
-      h = hover_at(c, "gets(\"END\"")
+      h = c.hover!("src/calls.cr", "gets(\"END\"", open: true)
       h.should contain("def IO#gets(delimiter : String, chomp = false)")
       h.scan("def IO#gets").size.should eq 1
     end
@@ -272,18 +237,18 @@ end
 describe "declaration hover" do
   it "hovers ivars, cvars, and def headers" do
     with_client(FEEDBACK_APP, PRELUDE_FILES) do |c|
-      fb_hover(c, "@count\n").not_nil!.should contain("@count : Int32")
-      fb_hover(c, "@count : Int32").not_nil!.should contain("instance variable of `Counter`")
-      fb_hover(c, "@label : String)").not_nil!.should contain("@label : String")
-      fb_hover(c, "@@instances\n    new").not_nil!.should contain("class variable")
-      h = fb_hover(c, "build").not_nil!
+      c.hover("src/fb.cr", "@count\n", open: true).not_nil!.should contain("@count : Int32")
+      c.hover("src/fb.cr", "@count : Int32", open: true).not_nil!.should contain("instance variable of `Counter`")
+      c.hover("src/fb.cr", "@label : String)", open: true).not_nil!.should contain("@label : String")
+      c.hover("src/fb.cr", "@@instances\n    new", open: true).not_nil!.should contain("class variable")
+      h = c.hover("src/fb.cr", "build", open: true).not_nil!
       h.should contain("def Counter.build(label : String) : Counter")
       h.should contain("Builds a counter.")
-      fb_hover(c, "self.build").not_nil!.should contain("`self` is `Counter.class`")
-      fb_hover(c, "bump : Int32").not_nil!.should contain("def Counter#bump() : Int32")
-      fb_hover(c, "self.label").not_nil!.should contain("self : Counter\n")
-      fb_hover(c, "self.build(\"x").not_nil!.should contain("self : Counter.class")
-      fb_hover(c, "self.make\n").not_nil!.should contain("self : Counter.class")
+      c.hover("src/fb.cr", "self.build", open: true).not_nil!.should contain("`self` is `Counter.class`")
+      c.hover("src/fb.cr", "bump : Int32", open: true).not_nil!.should contain("def Counter#bump() : Int32")
+      c.hover("src/fb.cr", "self.label", open: true).not_nil!.should contain("self : Counter\n")
+      c.hover("src/fb.cr", "self.build(\"x", open: true).not_nil!.should contain("self : Counter.class")
+      c.hover("src/fb.cr", "self.make\n", open: true).not_nil!.should contain("self : Counter.class")
     end
   end
 end
@@ -291,18 +256,18 @@ end
 describe "hover coverage gaps" do
   it "hovers inferred but previously unhandled positions" do
     with_client(HOVER_GAPS_APP, PRELUDE_FILES) do |c|
-      gap_hover(c, "first,").not_nil!.should contain("first : Int32")
-      gap_hover(c, "second =").not_nil!.should contain("second : String")
-      gap_hover(c, "call(1)").not_nil!.should contain("call : Int32")
-      gap_hover(c, "w =").not_nil!.should contain("w : Int32")
-      gap_hover(c, "red?").not_nil!.should contain("red? : Bool")
-      gap_hover(c, "q =").not_nil!.should contain("q : Bool")
-      gap_hover(c, "1_u8").not_nil!.should contain("UInt8")
-      gap_hover(c, "name:").not_nil!.should contain("name : String")
-      gap_hover(c, "+= 1").not_nil!.should contain("+= : Int32")
-      gap_hover(c, "scale :").not_nil!.should contain("scale : Int32")
-      gap_hover(c, "property").not_nil!.should contain("def Point#x() : Int32")
-      gap_hover(c, "property").not_nil!.should contain("def Point#x=(x : Int32)")
+      c.hover("src/g.cr", "first,", open: true).not_nil!.should contain("first : Int32")
+      c.hover("src/g.cr", "second =", open: true).not_nil!.should contain("second : String")
+      c.hover("src/g.cr", "call(1)", open: true).not_nil!.should contain("call : Int32")
+      c.hover("src/g.cr", "w =", open: true).not_nil!.should contain("w : Int32")
+      c.hover("src/g.cr", "red?", open: true).not_nil!.should contain("red? : Bool")
+      c.hover("src/g.cr", "q =", open: true).not_nil!.should contain("q : Bool")
+      c.hover("src/g.cr", "1_u8", open: true).not_nil!.should contain("UInt8")
+      c.hover("src/g.cr", "name:", open: true).not_nil!.should contain("name : String")
+      c.hover("src/g.cr", "+= 1", open: true).not_nil!.should contain("+= : Int32")
+      c.hover("src/g.cr", "scale :", open: true).not_nil!.should contain("scale : Int32")
+      c.hover("src/g.cr", "property", open: true).not_nil!.should contain("def Point#x() : Int32")
+      c.hover("src/g.cr", "property", open: true).not_nil!.should contain("def Point#x=(x : Int32)")
     end
   end
 end
@@ -312,17 +277,17 @@ describe "hover on a reopened type" do
     c = FeatureClient.new({"src/app.cr" => TYPE_DOC_SRC})
     begin
       c.open("src/app.cr")
-      md = type_doc_hover(c, "src/app.cr", "= Thing")
+      md = c.hover!("src/app.cr", "= Thing", 2)
       md.should start_with("```crystal\nclass Thing < Base\n```")
       md.should contain("The documented reopening.")
       md.should_not contain("Second doc")
       md.should contain("_3 declarations_")
 
-      md = type_doc_hover(c, "src/app.cr", "= Other")
+      md = c.hover!("src/app.cr", "= Other", 2)
       md.should contain("Documented first.")
       md.should_not contain("Later doc")
 
-      md = type_doc_hover(c, "src/app.cr", "= Bare")
+      md = c.hover!("src/app.cr", "= Bare", 2)
       md.should eq "```crystal\nclass Bare\n```\n\n_2 declarations_"
     ensure
       c.cleanup
@@ -348,25 +313,25 @@ describe "compiler pseudo-methods and types" do
   it "hovers pseudo-method keywords and Object pseudo-methods from docs_pseudo_methods.cr" do
     with_client(PSEUDO_APP, PSEUDO_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "sizeof").not_nil!.should eq "```crystal\nsizeof(type : Class) : Int32\n```\n\nbuilt into the compiler\n\nReturns the size of the given type as number of bytes."
-      ffi_hover(c, "pointerof").not_nil!.should start_with("```crystal\npointerof(variable : T) : Pointer(T) forall T\n```")
-      ffi_hover(c, "is_a?").not_nil!.should eq "```crystal\ndef Object#is_a?(type : Class) : Bool\n```\n\nbuilt into the compiler\n\nReturns `true` if `self` inherits or includes *type*.\n\n→ `Bool`"
+      c.hover("src/app.cr", "sizeof").not_nil!.should eq "```crystal\nsizeof(type : Class) : Int32\n```\n\nbuilt into the compiler\n\nReturns the size of the given type as number of bytes."
+      c.hover("src/app.cr", "pointerof").not_nil!.should start_with("```crystal\npointerof(variable : T) : Pointer(T) forall T\n```")
+      c.hover("src/app.cr", "is_a?").not_nil!.should eq "```crystal\ndef Object#is_a?(type : Class) : Bool\n```\n\nbuilt into the compiler\n\nReturns `true` if `self` inherits or includes *type*.\n\n→ `Bool`"
     end
   end
 
   it "hovers Void and NoReturn" do
     with_client(PSEUDO_APP, PSEUDO_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "Void*").not_nil!.should eq "```crystal\nstruct Void\n```\n\nbuilt into the compiler\n\nSimilar in usage to `Nil`. `Void` is preferred for C lib bindings."
-      ffi_hover(c, "NoReturn").not_nil!.should start_with("```crystal\nstruct NoReturn\n```")
+      c.hover("src/app.cr", "Void*").not_nil!.should eq "```crystal\nstruct Void\n```\n\nbuilt into the compiler\n\nSimilar in usage to `Nil`. `Void` is preferred for C lib bindings."
+      c.hover("src/app.cr", "NoReturn").not_nil!.should start_with("```crystal\nstruct NoReturn\n```")
     end
   end
 
   it "prints Pointer(Void) and types a `: Void` call as Nil" do
     with_client(PSEUDO_APP, PSEUDO_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "raw =").not_nil!.should start_with("```crystal\nraw : Pointer(Void)\n```")
-      ffi_hover(c, "n = ").not_nil!.should start_with("```crystal\nn : Nil\n```")
+      c.hover("src/app.cr", "raw =").not_nil!.should start_with("```crystal\nraw : Pointer(Void)\n```")
+      c.hover("src/app.cr", "n = ").not_nil!.should start_with("```crystal\nn : Nil\n```")
     end
   end
 
@@ -374,7 +339,7 @@ describe "compiler pseudo-methods and types" do
     files = {"src/app.cr" => "struct Void\nend\n\nx = Pointer(Void).null\n"}
     with_client(files, PSEUDO_STD) do |c|
       c.open("src/app.cr")
-      ffi_hover(c, "Void)").not_nil!.should eq "```crystal\nstruct Void\n```"
+      c.hover("src/app.cr", "Void)").not_nil!.should eq "```crystal\nstruct Void\n```"
     end
   end
 end

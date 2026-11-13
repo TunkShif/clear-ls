@@ -2,16 +2,9 @@ require "../support/feature_client"
 require "../support/prelude"
 require "../support/fixtures"
 
-private def lines_of(refs : JSON::Any, c : FeatureClient) : Array(String)
-  refs.as_a.map do |r|
-    path = VFS.path_for(r["uri"].as_s).not_nil!.lchop(c.root + "/")
-    "#{path}:#{r["range"]["start"]["line"].as_i + 1}:#{r["range"]["start"]["character"].as_i}"
-  end.sort
-end
-
+# `path:line:character` of every reference, declaration included.
 private def refs_at(c : FeatureClient, path : String, needle : String, shift = 0) : Array(String)
-  u = c.open(path)
-  lines_of(c.request("textDocument/references", {textDocument: {uri: u}, position: c.pos(path, needle, shift), context: {includeDeclaration: true}}), c)
+  c.locations("textDocument/references", path, needle, shift, open: true, include_declaration: true).map { |l| "#{l.path}:#{l.line}:#{l.character}" }.sort
 end
 
 private def rename_at(c : FeatureClient, path : String, needle : String, shift, new_name : String) : Hash(String, String)
@@ -31,9 +24,7 @@ private def rename_at(c : FeatureClient, path : String, needle : String, shift, 
 end
 
 private def refs(c, path, needle, shift = 0, decl = true) : Array(String)
-  u = c.open(path)
-  r = c.request("textDocument/references", {textDocument: {uri: u}, position: c.pos(path, needle, shift), context: {includeDeclaration: decl}})
-  r.as_a.map { |x| "#{x["uri"].as_s.split("/src/").last.split("/").last}:#{x["range"]["start"]["line"].as_i + 1}:#{x["range"]["start"]["character"].as_i}" }
+  c.locations("textDocument/references", path, needle, shift, open: true, include_declaration: decl).map { |l| "#{File.basename(l.path)}:#{l.line}:#{l.character}" }
 end
 
 IVAR_APP = {
@@ -78,9 +69,7 @@ IVAR_APP = {
 }
 
 private def defs_of(c, needle, shift) : Array(String)
-  u = c.open("src/app.cr")
-  r = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_a.map { |x| "#{x["range"]["start"]["line"].as_i + 1}:#{x["range"]["start"]["character"].as_i}" }
+  c.locations("textDocument/definition", "src/app.cr", needle, shift, open: true).map { |l| "#{l.line}:#{l.character}" }
 end
 
 private def rename_edits(c, path, needle, shift, new_name) : Array(String)

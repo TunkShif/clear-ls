@@ -59,8 +59,8 @@ describe "file-level namespace" do
       # `Item` is not visible at the top level (the compiler: undefined
       # constant Item); it was typed App::Item because the file starts
       # with `module App`.
-      hover_text_or_nil(c, "src/a.cr", "x = ").should contain("```crystal\nx\n```")
-      hover_text_or_nil(c, "src/a.cr", "y = ").should contain("y : App::Item")
+      c.hover!("src/a.cr", "x = ", open: true).should contain("```crystal\nx\n```")
+      c.hover!("src/a.cr", "y = ", open: true).should contain("y : App::Item")
       # Inside the module body the lookup still starts in App.
       d = c.request("textDocument/definition", {textDocument: {uri: c.uri("src/a.cr")}, position: c.pos("src/a.cr", "Item.new\nend", 0)})
       d.as_a.size.should eq 1
@@ -71,11 +71,11 @@ end
 describe "top-level include" do
   it "makes the module's types, constants and methods visible everywhere" do
     with_client(INCLUDE_APP, PRELUDE_FILES) do |c|
-      hover_text_or_nil(c, "src/a.cr", "w = ").should contain("w : Lib::Widget")
-      hover_text_or_nil(c, "src/a.cr", "w.size", 2).should contain("def Lib::Widget#size")
-      hover_text_or_nil(c, "src/a.cr", "greet\n  end", 0).should contain("def Lib#greet() : String")
-      hover_text_or_nil(c, "src/a.cr", "x = ").should contain("x : String")
-      hover_text_or_nil(c, "src/a.cr", "\nLIMIT", 1).should contain("Lib::LIMIT = 3")
+      c.hover!("src/a.cr", "w = ", open: true).should contain("w : Lib::Widget")
+      c.hover!("src/a.cr", "w.size", 2, open: true).should contain("def Lib::Widget#size")
+      c.hover!("src/a.cr", "greet\n  end", 0, open: true).should contain("def Lib#greet() : String")
+      c.hover!("src/a.cr", "x = ", open: true).should contain("x : String")
+      c.hover!("src/a.cr", "\nLIMIT", 1, open: true).should contain("Lib::LIMIT = 3")
       u = c.uri("src/a.cr")
       d = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/a.cr", "x = greet", 4)})
       d.as_a.map(&.["uri"].as_s).should eq [c.uri("src/lib.cr")]
@@ -109,8 +109,8 @@ describe "top-level include" do
     # requires "spec".
     files = {"spec/x_spec.cr" => "describe \"x\" do\n  it \"y\" do\n    v = eq(1)\n  end\nend\n"}
     with_client(files, PRELUDE_FILES.merge(spec_lib)) do |c|
-      hover_text_or_nil(c, "spec/x_spec.cr", "describe").should contain("def Spec::Methods#describe")
-      hover_text_or_nil(c, "spec/x_spec.cr", "v = ").should contain("v : Int32")
+      c.hover!("spec/x_spec.cr", "describe", open: true).should contain("def Spec::Methods#describe")
+      c.hover!("spec/x_spec.cr", "v = ", open: true).should contain("v : Int32")
     end
   end
 end

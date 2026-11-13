@@ -3,16 +3,8 @@ require "../support/prelude"
 
 # Constructs that clear-ls's own tree-sitter-crystal grammar fixed (roadmap
 # Phase 19), checked through lowering, types and navigation.
-private def p19_hover(c : FeatureClient, needle : String, shift = 0) : String?
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_h?.try(&.["contents"]?).try(&.["value"].as_s)
-end
-
 private def p19_defs(c : FeatureClient, needle : String, shift = 0) : Array(Int32)
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_a.map { |l| l["range"]["start"]["line"].as_i + 1 }
+  c.locations("textDocument/definition", "src/app.cr", needle, shift).map(&.line)
 end
 
 describe "self as a fun param" do
@@ -37,8 +29,8 @@ describe "self as a fun param" do
     fun_item.signature.not_nil!.params.map { |p| {p.name, p.restriction} }.should eq [{"self", "Language*"}, {"symbol", "UInt16"}]
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      p19_hover(c, "symbol_type(lang").not_nil!.should start_with("```crystal\nfun LibTS.symbol_type(self : Language*, symbol : UInt16) : SymbolType\n```")
-      p19_hover(c, "t = ").not_nil!.should start_with("```crystal\nt : LibTS::SymbolType\n```")
+      c.hover("src/app.cr", "symbol_type(lang").not_nil!.should start_with("```crystal\nfun LibTS.symbol_type(self : Language*, symbol : UInt16) : SymbolType\n```")
+      c.hover("src/app.cr", "t = ").not_nil!.should start_with("```crystal\nt : LibTS::SymbolType\n```")
       p19_defs(c, "symbol_type(lang").should eq [6]
     end
   end
@@ -66,7 +58,7 @@ describe "short-block assignment" do
   it "resolves, references and renames the setter through `&.x = v`" do
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       u = c.open("src/app.cr")
-      p19_hover(c, "name = \"x\"").not_nil!.should start_with("```crystal\ndef Conn#name=(name : String)\n```")
+      c.hover("src/app.cr", "name = \"x\"").not_nil!.should start_with("```crystal\ndef Conn#name=(name : String)\n```")
       p19_defs(c, "name = \"x\"").should eq [2]
       p19_defs(c, "count += 1").should eq [3]
       refs = c.request("textDocument/references", {textDocument: {uri: u}, position: c.pos("src/app.cr", "name : String"), context: {includeDeclaration: true}})
@@ -121,9 +113,9 @@ describe "keywords as accessor names" do
   it "types and navigates calls of keyword-named accessors" do
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      p19_hover(c, "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
-      p19_hover(c, "b = ").not_nil!.should start_with("```crystal\nb : String\n```")
-      p19_hover(c, "c = ").not_nil!.should start_with("```crystal\nc : Int32\n```")
+      c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
+      c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : String\n```")
+      c.hover("src/app.cr", "c = ").not_nil!.should start_with("```crystal\nc : Int32\n```")
       p19_defs(c, "begin\n  b =").should eq [2]
     end
   end
@@ -194,7 +186,7 @@ describe "underscore call argument" do
     tree.root.has_error?.should be_false
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      p19_hover(c, "c = ").not_nil!.should start_with("```crystal\nc : Int32\n```")
+      c.hover("src/app.cr", "c = ").not_nil!.should start_with("```crystal\nc : Int32\n```")
       p19_defs(c, "each_abbrev(bytes, _)").should eq [7]
     end
   end
@@ -220,10 +212,10 @@ describe "index on a short-block call" do
     c = FeatureClient.new({"src/app.cr" => src}, real_stdlib: true)
     begin
       c.open("src/app.cr")
-      p19_hover(c, "a = ").not_nil!.should start_with("```crystal\na : Int32?\n```")
-      p19_hover(c, "b = ").not_nil!.should start_with("```crystal\nb : Array(Int32)\n```")
-      p19_hover(c, "d = ").not_nil!.should start_with("```crystal\nd : Array(Int32)\n```")
-      p19_hover(c, "e = ").not_nil!.should start_with("```crystal\ne : Array(Int32?)\n```")
+      c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32?\n```")
+      c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Array(Int32)\n```")
+      c.hover("src/app.cr", "d = ").not_nil!.should start_with("```crystal\nd : Array(Int32)\n```")
+      c.hover("src/app.cr", "e = ").not_nil!.should start_with("```crystal\ne : Array(Int32?)\n```")
       p19_defs(c, "pos[\"a\"]?").should eq [2]
     ensure
       c.cleanup
@@ -251,7 +243,7 @@ describe "trailing comma after a parenless call" do
     Items::Lower.lower(tree).items.map(&.name).should eq ["f", "run", "after"]
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      p19_hover(c, "h = ").not_nil!.should start_with("```crystal\nh : Hash(String, Int32)\n```")
+      c.hover("src/app.cr", "h = ").not_nil!.should start_with("```crystal\nh : Hash(String, Int32)\n```")
     end
   end
 end

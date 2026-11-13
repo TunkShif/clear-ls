@@ -73,14 +73,7 @@ private def lc(c, needle, shift = 0, nth = 0) : String
 end
 
 private def def_of(c, u, pos) : Array(String)
-  c.request("textDocument/definition", {textDocument: {uri: u}, position: pos}).as_a.map do |l|
-    "#{l["range"]["start"]["line"].as_i + 1}:#{l["range"]["start"]["character"].as_i}"
-  end
-end
-
-private def hover_of(c, u, pos) : String
-  h = c.request("textDocument/hover", {textDocument: {uri: u}, position: pos})
-  h.raw.nil? ? "" : h["contents"]["value"].as_s
+  c.locations_at("textDocument/definition", u, pos).map { |l| "#{l.line}:#{l.character}" }
 end
 
 describe "type parameters" do
@@ -110,10 +103,10 @@ describe "type parameters" do
       def_of(c, u, at(c, "T -> U", 5)).should eq u_decl
       def_of(c, u, at(c, ": Box(U)", 6)).should eq u_decl
       def_of(c, u, at(c, "Box(U).new", 4)).should eq u_decl
-      hover_of(c, u, at(c, "@value : T", 9)).should contain "type parameter of `Box(T)`"
-      hover_of(c, u, at(c, "Pair(K, *V)", 9)).should contain "type parameter of `Pair(K, *V)`"
-      hover_of(c, u, at(c, "T -> U", 5)).should contain "free variable of `map` (`forall U`)"
-      hover_of(c, u, at(c, "again : T", 8)).should contain "type parameter of `Box(T)`"
+      c.hover_at(u, at(c, "@value : T", 9)).not_nil!.should contain "type parameter of `Box(T)`"
+      c.hover_at(u, at(c, "Pair(K, *V)", 9)).not_nil!.should contain "type parameter of `Pair(K, *V)`"
+      c.hover_at(u, at(c, "T -> U", 5)).not_nil!.should contain "free variable of `map` (`forall U`)"
+      c.hover_at(u, at(c, "again : T", 8)).not_nil!.should contain "type parameter of `Box(T)`"
     end
   end
 
@@ -123,10 +116,10 @@ describe "type parameters" do
       # `forall T` shadows the type param.
       def_of(c, u, at(c, "shadow(x : T)", 11)).should eq [lc(c, "forall T", 7)]
       # A nested type doesn't see the outer param.
-      hover_of(c, u, at(c, "def t : T", 8)).should_not contain "type parameter"
+      c.hover_at(u, at(c, "def t : T", 8)).to_s.should_not contain "type parameter"
       # A param shadows a constant of the same name.
       def_of(c, u, at(c, "get(k : Key)", 8)).should eq [lc(c, "Store(Key)", 6)]
-      hover_of(c, u, at(c, "get(k : Key)", 8)).should contain "type parameter of `Store(Key)`"
+      c.hover_at(u, at(c, "get(k : Key)", 8)).not_nil!.should contain "type parameter of `Store(Key)`"
       # Outside, `Key` is still the class.
       def_of(c, u, at(c, "Key.new", 0)).should eq [lc(c, "class Key", 6)]
       # The class name in a header is not a param.

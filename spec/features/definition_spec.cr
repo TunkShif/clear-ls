@@ -43,21 +43,17 @@ private TYPE_DEF_APP = {
 }
 
 private def type_defs(c : FeatureClient, needle : String, shift = 0) : Array({String, Int32})
-  u = c.uri("src/app.cr")
-  r = c.request("textDocument/typeDefinition", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
-  r.as_a.map { |l| {l["uri"].as_s.split('/').last, l["range"]["start"]["line"].as_i + 1} }
+  c.locations("textDocument/typeDefinition", "src/app.cr", needle, shift).map { |l| {File.basename(l.path), l.line} }
 end
 
+# 0-based lines.
 private def definition_lines(c, needle, shift = 0) : Array(Int32)
-  u = c.open("src/calls.cr")
-  d = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/calls.cr", needle, shift)})
-  d.as_a.map(&.["range"]["start"]["line"].as_i)
+  c.locations("textDocument/definition", "src/calls.cr", needle, shift, open: true).map(&.line.pred)
 end
 
+# 0-based lines.
 private def nav_lines(c, method, needle, shift = 0) : Array(Int32)
-  u = c.open("src/nav.cr")
-  r = c.request(method, {textDocument: {uri: u}, position: c.pos("src/nav.cr", needle, shift)})
-  r.as_a.map(&.["range"]["start"]["line"].as_i).sort
+  c.locations(method, "src/nav.cr", needle, shift, open: true).map(&.line.pred).sort
 end
 
 describe "definition of locals" do

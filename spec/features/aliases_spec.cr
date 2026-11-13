@@ -28,9 +28,9 @@ describe "aliases at use sites" do
       defn.call("Cfg::Env?", 6).should eq [2]
       defn.call("Env2.new", 0).should eq [4]
       defn.call("Cfg::Env\n", 6).should eq [2] # an alias's own target
-      hover_text_or_nil(c, "src/a.cr", "Cfg::Env?", 6).should contain("alias Cfg::Env = Hash(String, String)")
+      c.hover!("src/a.cr", "Cfg::Env?", 6, open: true).should contain("alias Cfg::Env = Hash(String, String)")
       # Inference still sees through: `Cfg::Env.new` is a Hash.
-      hover_text_or_nil(c, "src/a.cr", "e = ").should contain("e : Hash(String, String)")
+      c.hover!("src/a.cr", "e = ", open: true).should contain("e : Hash(String, String)")
       refs = c.request("textDocument/references", {textDocument: {uri: u}, position: c.pos("src/a.cr", "alias Env =", 6), context: {includeDeclaration: true}})
       refs.as_a.map { |x| x["range"]["start"]["line"].as_i + 1 }.should eq [2, 4, 6, 7]
     end

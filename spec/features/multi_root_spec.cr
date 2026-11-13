@@ -30,17 +30,14 @@ private def folders_changed(c : FeatureClient, added = [] of String, removed = [
 end
 
 private def definition(c : FeatureClient, path : String, needle : String, shift = 0) : Array(String)
-  u = c.open(path)
-  r = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos(path, needle, shift)})
-  r.as_a.map { |l| l["uri"].as_s }
+  c.locations("textDocument/definition", path, needle, shift, open: true).map(&.uri)
 end
 
 # Opens *path* (relative to the temp dir) under the URI *uri* and asks
 # for the definition at *needle*.
 private def definition_as(c : FeatureClient, uri : String, path : String, needle : String, shift = 0) : Array(String)
   c.notify("textDocument/didOpen", {textDocument: {uri: uri, languageId: "crystal", version: 1, text: File.read(File.join(c.root, path))}})
-  r = c.request("textDocument/definition", {textDocument: {uri: uri}, position: c.pos(path, needle, shift)})
-  r.as_a.map { |l| l["uri"].as_s }
+  c.locations_at("textDocument/definition", uri, c.pos(path, needle, shift)).map(&.uri)
 end
 
 # A symlink to the temp dir, deleted after the block.
