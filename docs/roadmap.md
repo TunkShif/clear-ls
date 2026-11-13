@@ -3138,6 +3138,22 @@ Spec: `features_inlay_written_spec.cr` (fails before the fix). 0.18.8.
 
 Status: done. `make spec` 423 examples; every Neovim check passes.
 
+### Fix round during Phase 19: return type hint after empty parens (done)
+
+Report: `def foo()` showed its return type hint before the parens,
+`def foo : Nil()`. Empty parens produce no `param_list` node, only
+`(` `)` tokens after the name, so `TypeInfo#header_end` fell back to
+the end of the name.
+
+Fix (`TypeInfo#header_end`): without a `params` field, anchor after
+`(` `)` when they follow the name (`def foo()`, `def self.bar( )`);
+else after the name as before. No grammar change.
+Spec: `features_inlay_empty_parens_spec.cr` (fails before the fix).
+0.19.2.
+
+Status: done. `make spec` 431 examples; every Neovim check passes;
+checked with `tools/lsp_client.py` against `bin/clear-ls`.
+
 ### Declarations in `{% begin %}` and macro-split signatures
 
 Found with the fix round above (`File.read` / `File.write` in

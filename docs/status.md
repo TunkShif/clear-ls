@@ -53,6 +53,9 @@ stops mid-phase). History and per-phase details are in
 - **Also done:** fix round during Phase 19 — no inlay hint where the
   type is written (`->(x : T)`, `uninitialized T`, `.as(T)`)
   ([roadmap.md](roadmap.md#fix-round-during-phase-19-no-hint-where-the-type-is-written-done)).
+- **Also done:** fix round during Phase 19 — return type hint of
+  `def foo()` after the parens, not before them
+  ([roadmap.md](roadmap.md#fix-round-during-phase-19-return-type-hint-after-empty-parens-done)).
 - **Also done:** hover/definition/highlight/tokens on type parameters
   and `forall` variables
   ([roadmap.md](roadmap.md#hover-and-definition-on-type-parameters-done)).

@@ -573,11 +573,18 @@ class method: `self` is `" << owner << ".class`"
 
     # End of a def header without its return type: after the `)` that
     # closes the params (the `param_list` node stops before it), else
-    # after the name.
+    # after the name. Empty parens `def foo()` have no `param_list`,
+    # only the `(` `)` tokens after the name.
     private def header_end(def_node : Syntax::Node, name : Syntax::Node) : UInt32
-      params = def_node.field(Syntax::Field::Params) || return name.end_byte
-      sib = params.next_sibling
-      sib && sib.type == ")" ? sib.end_byte : params.end_byte
+      if params = def_node.field(Syntax::Field::Params)
+        sib = params.next_sibling
+        return sib && sib.type == ")" ? sib.end_byte : params.end_byte
+      end
+      if (open = name.next_sibling) && open.type == "(" &&
+         (close = open.next_sibling) && close.type == ")"
+        return close.end_byte
+      end
+      name.end_byte
     end
 
     private def in_type_body?(offset : UInt32) : Bool
