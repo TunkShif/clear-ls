@@ -82,19 +82,19 @@ describe "type parameters" do
       u = c.open("src/a.cr")
       t_decl = [lc(c, "class Box(T)", 10)]
       {
-        {"class Box(T)", 10}  => t_decl,
-        {"@value : T", 9}     => t_decl,
-        {"@value : T)", 9}    => t_decl,
-        {"get : T", 6}        => t_decl,
-        {"& : T ->", 4}       => t_decl,
-        {"T.class", 0}        => t_decl,
+        {"class Box(T)", 10}            => t_decl,
+        {"@value : T", 9}               => t_decl,
+        {"@value : T)", 9}              => t_decl,
+        {"get : T", 6}                  => t_decl,
+        {"& : T ->", 4}                 => t_decl,
+        {"T.class", 0}                  => t_decl,
         {"T\n  end\n\n  def shadow", 0} => t_decl,
-        {"Array(E)", 6}       => [lc(c, "forall E", 7)],
-        {") : E forall", 4}   => [lc(c, "forall E", 7)],
-        {"Pair(K, *V)", 9}    => [lc(c, "Pair(K, *V)", 9)],
-        {"*@v : *V", 7}       => [lc(c, "Pair(K, *V)", 9)],
-        {"(@k : K", 6}        => [lc(c, "Pair(K, *V)", 5)],
-        {"again : T", 8}      => t_decl, # reopening without params
+        {"Array(E)", 6}                 => [lc(c, "forall E", 7)],
+        {") : E forall", 4}             => [lc(c, "forall E", 7)],
+        {"Pair(K, *V)", 9}              => [lc(c, "Pair(K, *V)", 9)],
+        {"*@v : *V", 7}                 => [lc(c, "Pair(K, *V)", 9)],
+        {"(@k : K", 6}                  => [lc(c, "Pair(K, *V)", 5)],
+        {"again : T", 8}                => t_decl, # reopening without params
       }.each do |(needle, shift), expected|
         def_of(c, u, at(c, needle, shift)).should eq(expected), "definition at #{needle.inspect}"
       end
@@ -146,7 +146,7 @@ describe "type parameters" do
       tok.each_slice(5) do |(dl, dc, len, ty, _)|
         line += dl
         col = dl == 0 ? col + dc : dc
-        found << "#{line + 1}:#{text[line][col, len]}:#{types[ty]}" if text[line][col, len]? .in?("T", "U", "Key")
+        found << "#{line + 1}:#{text[line][col, len]}:#{types[ty]}" if text[line][col, len]?.in?("T", "U", "Key")
       end
       ln = ->(needle : String) { at(c, needle)[:line] + 1 }
       found.should contain "#{ln.call("@value : T")}:T:TypeParameter"

@@ -169,11 +169,11 @@ module ClearLS::IDE
         mods |= TokenModifier::DefaultLibrary
       end
       type = case info.kind
-             when .module?, .lib?, .program? then TokenType::Namespace
-             when .class?, .annotation?      then TokenType::Class
+             when .module?, .lib?, .program?      then TokenType::Namespace
+             when .class?, .annotation?           then TokenType::Class
              when .struct?, .c_struct?, .c_union? then TokenType::Struct
-             when .enum?                     then TokenType::Enum
-             else                                 TokenType::Type
+             when .enum?                          then TokenType::Enum
+             else                                      TokenType::Type
              end
       {type, mods}
     end

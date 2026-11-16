@@ -290,11 +290,11 @@ module ClearLS::LSP
       end
 
       case method
-      when "initialize"         then initialize_request(params)
-      when "shutdown"           then stop_compiler; @indexes.each(&.flush_cache); @state = State::ShuttingDown; nil
-      when "clearLs/syntaxTree" then syntax_tree(params)
+      when "initialize"          then initialize_request(params)
+      when "shutdown"            then stop_compiler; @indexes.each(&.flush_cache); @state = State::ShuttingDown; nil
+      when "clearLs/syntaxTree"  then syntax_tree(params)
       when "clearLs/expandMacro" then expand_macro(params)
-      when "clearLs/clearCache" then clear_cache
+      when "clearLs/clearCache"  then clear_cache
       else
         idx = request_index(method, params)
         idx ? with_index(idx) { feature_request(method, params) } : feature_request(method, params)
@@ -328,16 +328,16 @@ module ClearLS::LSP
       return if @state.uninitialized? || @state.shutting_down?
 
       case method
-      when "initialized"                     then load_index; start_compiler; start_warmup
-      when "textDocument/didOpen"            then did_open(params)
-      when "textDocument/didChange"          then did_change(params)
-      when "textDocument/didClose"           then did_close(params)
-      when "textDocument/didSave"            then compiler_saved(params.dig("textDocument", "uri").as_s)
-      when "workspace/didChangeWatchedFiles" then did_change_watched(params)
-      when "workspace/didChangeConfiguration" then did_change_configuration(params)
+      when "initialized"                         then load_index; start_compiler; start_warmup
+      when "textDocument/didOpen"                then did_open(params)
+      when "textDocument/didChange"              then did_change(params)
+      when "textDocument/didClose"               then did_close(params)
+      when "textDocument/didSave"                then compiler_saved(params.dig("textDocument", "uri").as_s)
+      when "workspace/didChangeWatchedFiles"     then did_change_watched(params)
+      when "workspace/didChangeConfiguration"    then did_change_configuration(params)
       when "workspace/didChangeWorkspaceFolders" then did_change_folders(params)
-      when "$/cancelRequest"                 then cancel_request(params)
-      when "$/setTrace"                      then nil
+      when "$/cancelRequest"                     then cancel_request(params)
+      when "$/setTrace"                          then nil
       else
         Log.debug { "ignored notification #{method}" }
       end

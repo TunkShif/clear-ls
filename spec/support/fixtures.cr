@@ -3,8 +3,8 @@ require "./feature_client"
 require "./prelude"
 
 APP = {
-  "shard.yml"          => "name: app\n",
-  "src/app.cr"         => <<-CR,
+  "shard.yml"  => "name: app\n",
+  "src/app.cr" => <<-CR,
     require "./models/*"
     require "dep"
 
@@ -247,8 +247,8 @@ NAV_APP = {
 COMPILER_ON = {enabled: true, debounceMs: 0}
 
 REFS_APP = {
-  "shard.yml"   => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-  "src/app.cr"  => <<-CR,
+  "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+  "src/app.cr" => <<-CR,
     require "./shapes"
 
     def area_of(s : Shape) : Int32
@@ -299,4 +299,3 @@ REFS_APP = {
   # Unrelated program: its Square is not the project's.
   "scripts/other.cr" => "class Square\n  def area : Int32\n    1\n  end\nend\nSquare.new.area\n",
 }
-

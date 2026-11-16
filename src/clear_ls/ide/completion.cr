@@ -13,7 +13,7 @@ module ClearLS::IDE
     Method
     Function
     Variable
-    Field     # ivar / cvar
+    Field # ivar / cvar
     Class
     Struct
     Module
@@ -65,9 +65,9 @@ module ClearLS::IDE
   # turns `s.|` into `s.__cl__`, `IO::|` into `IO::CL__`, and keeps the
   # surrounding statements intact. Nothing from that copy is cached.
   class Completion
-    PLACEHOLDER = "__cl__"
+    PLACEHOLDER       = "__cl__"
     CONST_PLACEHOLDER = "CL__"
-    MAX_ITEMS = 400
+    MAX_ITEMS         = 400
 
     def initialize(@state : FileState, @index : Workspace::Index, @typing : Typing, @options = CompletionOptions.new)
     end
@@ -561,11 +561,11 @@ module ClearLS::IDE
 
     private def type_kind(k : Semantics::TypeKind) : CompletionKind
       case k
-      when .class?, .annotation? then CompletionKind::Class
+      when .class?, .annotation?           then CompletionKind::Class
       when .struct?, .c_struct?, .c_union? then CompletionKind::Struct
-      when .enum?                then CompletionKind::Enum
-      when .module?, .lib?       then CompletionKind::Module
-      else                            CompletionKind::Class
+      when .enum?                          then CompletionKind::Enum
+      when .module?, .lib?                 then CompletionKind::Module
+      else                                      CompletionKind::Class
       end
     end
 

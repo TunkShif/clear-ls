@@ -24,14 +24,14 @@ end
 describe RequireResolver do
   it "resolves like the compiler's CrystalPath" do
     with_project({
-      "src/app.cr"                  => "",
-      "src/app/models/user.cr"      => "",
-      "src/app/models/nested/x.cr"  => "",
-      "src/helper.cr"               => "",
-      "src/dir/dir.cr"              => "",
-      "lib/kemal/src/kemal.cr"      => "",
+      "src/app.cr"                   => "",
+      "src/app/models/user.cr"       => "",
+      "src/app/models/nested/x.cr"   => "",
+      "src/helper.cr"                => "",
+      "src/dir/dir.cr"               => "",
+      "lib/kemal/src/kemal.cr"       => "",
       "lib/kemal/src/kemal/route.cr" => "",
-      "lib/db/src/db/pool.cr"       => "",
+      "lib/db/src/db/pool.cr"        => "",
     }) do |root|
       r = RequireResolver.new([File.join(root, "lib")])
       from = File.join(root, "src/app.cr")
@@ -54,10 +54,10 @@ end
 describe Index do
   it "indexes workspace files and their require closure" do
     with_project({
-      "shard.yml"              => "name: app",
-      "src/app.cr"             => %(require "dep"\nrequire "./app/*"\nmodule App; end),
-      "src/app/user.cr"        => "class App::User < Dep::Base; end",
-      "lib/dep/src/dep.cr"     => "module Dep\n  class Base\n    def save; end\n  end\nend",
+      "shard.yml"                => "name: app",
+      "src/app.cr"               => %(require "dep"\nrequire "./app/*"\nmodule App; end),
+      "src/app/user.cr"          => "class App::User < Dep::Base; end",
+      "lib/dep/src/dep.cr"       => "module Dep\n  class Base\n    def save; end\n  end\nend",
       "lib/unused/src/unused.cr" => "class Unused; end",
     }) do |root|
       idx = Index.new(project(root), VFS.new)

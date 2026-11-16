@@ -10,7 +10,11 @@ proj = Workspace::Project.detect(ARGV[0])
 ::Log.setup(:error)
 srv_out = IO::Memory.new
 server = LSP::Server.new(LSP::Transport.new(IO::Memory.new, srv_out))
-def msg(h) ; b = h.to_json; "Content-Length: #{b.bytesize}\r\n\r\n#{b}"; end
+
+def msg(h)
+  b = h.to_json; "Content-Length: #{b.bytesize}\r\n\r\n#{b}"
+end
+
 path = ARGV[1]
 text = File.read(path)
 uri = VFS.uri_for(path)

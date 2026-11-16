@@ -79,7 +79,7 @@ describe "alias names in hints and hover" do
       by_line[16].should eq ": Names"
       by_line[17].should eq ": Names?"
       by_line[18].should eq ": Array(String)" # map: inferred, not written
-      by_line[20].should eq ": Names"          # narrowed by `if a`
+      by_line[20].should eq ": Names"         # narrowed by `if a`
     end
   end
 
@@ -132,8 +132,8 @@ describe "alias names inside generics" do
       got.should contain "11: Id"
       got.should contain "12: Array(Id)"
       got.should contain "13: Id"
-      got.should contain "14: Id"          # block param
-      got.should contain "15: Int32"       # unrelated result stays plain
+      got.should contain "14: Id"    # block param
+      got.should contain "15: Int32" # unrelated result stays plain
       got.should contain "16: Array(String)"
       got.should contain "17: Id?"
     end

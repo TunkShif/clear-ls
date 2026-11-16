@@ -4,6 +4,8 @@
 #   make release    optimised build (use this for editor use)
 #   make spec       run specs
 #   make spec-fast  run specs without the `slow` tag (real compiler, real stdlib, timers)
+#   make format     format Crystal sources (crystal tool format)
+#   make format-check   fail if any Crystal source is not formatted
 #   make verify-static   check no dynamic Tree-sitter dependency
 #   make grammar-check   parse the Crystal stdlib, list grammar failures
 #   make grammar-check-ext   same for lib/ and tools/external (Marten, Athena)
@@ -54,8 +56,11 @@ export CRYSTAL_CACHE_DIR ?= $(ROOT)/.crystal-cache
 export PKG_CONFIG_PATH := $(PC_DIR):$(PKG_CONFIG_PATH)
 
 SOURCES := $(shell find src -name '*.cr' 2>/dev/null)
+# Formatted with `crystal tool format`. tools/fixtures/ is test input
+# (positions and layout matter) and stays as written.
+FORMAT_PATHS := src spec tools/gen_syntax.cr tools/probes
 
-.PHONY: all build release deps spec spec-fast verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check clean distclean
+.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check clean distclean
 
 all: build
 
@@ -81,6 +86,12 @@ spec: deps $(BIN)
 
 spec-fast: deps $(BIN)
 	$(CRYSTAL) spec $(CRYSTAL_FLAGS) --tag '~slow'
+
+format:
+	$(CRYSTAL) tool format $(FORMAT_PATHS)
+
+format-check:
+	$(CRYSTAL) tool format --check $(FORMAT_PATHS)
 
 lib/tree_sitter: shard.yml
 	$(SHARDS) install

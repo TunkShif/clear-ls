@@ -30,10 +30,10 @@ private def with_setup(&)
   write_files(stdlib, {"prelude.cr" => %(require "./object"), "object.cr" => "class Object\n  def same; end\nend"})
   {"a", "b"}.each do |name|
     write_files(File.join(base, name), {
-      "shard.yml"              => "name: #{name}\ntargets:\n  #{name}:\n    main: src/main.cr",
-      "src/main.cr"            => %(require "dep"\nrequire "local"\nclass #{name.upcase}; end),
-      "lib/.shards.info"       => SHARDS_INFO,
-      "lib/dep/src/dep.cr"     => "module Dep\n  def self.hi; end\nend",
+      "shard.yml"          => "name: #{name}\ntargets:\n  #{name}:\n    main: src/main.cr",
+      "src/main.cr"        => %(require "dep"\nrequire "local"\nclass #{name.upcase}; end),
+      "lib/.shards.info"   => SHARDS_INFO,
+      "lib/dep/src/dep.cr" => "module Dep\n  def self.hi; end\nend",
     })
     write_files(File.join(base, "local"), {"src/local.cr" => "module Local; end"})
     File.symlink(File.join(base, "local"), File.join(base, name, "lib/local"))

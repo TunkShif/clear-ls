@@ -11,16 +11,16 @@ module ClearLS::Items
     Enum
     Lib
     Annotation
-    Alias      # `alias A = T`, also `alias` inside `lib`
-    TypeDef    # `type T = U` inside `lib`
-    CStruct    # `struct` inside `lib`
-    CUnion     # `union` inside `lib`
-    Constant   # `A = 1`, also enum members
-    Def        # `def`, also `abstract def`
-    Macro      # `macro`
-    Fun        # `fun` inside `lib`
-    CVar       # `$x : T` inside `lib`
-    CField     # field of a `lib` struct/union
+    Alias    # `alias A = T`, also `alias` inside `lib`
+    TypeDef  # `type T = U` inside `lib`
+    CStruct  # `struct` inside `lib`
+    CUnion   # `union` inside `lib`
+    Constant # `A = 1`, also enum members
+    Def      # `def`, also `abstract def`
+    Macro    # `macro`
+    Fun      # `fun` inside `lib`
+    CVar     # `$x : T` inside `lib`
+    CField   # field of a `lib` struct/union
     InstanceVar
     ClassVar
 
@@ -41,8 +41,8 @@ module ClearLS::Items
 
   # How we learned about an item.
   enum Origin
-    Source # written in source
-    Macro  # synthesised from a known macro call (getter, record, ...)
+    Source   # written in source
+    Macro    # synthesised from a known macro call (getter, record, ...)
     Compiler # reported by the compiler (hooks, `{% for %}`, inferred ivars)
     # `@x = value` inside a def (type_inference.md rules): `detail` is the
     # value text, or for `@x = param` the param's restriction (`: T`) or
@@ -107,8 +107,8 @@ module ClearLS::Items
     free_vars : Array(String), # `forall T, U`
     receiver : String?,        # `self` / `Foo` in `def self.foo` / `def Foo.foo`
     is_abstract : Bool,
-    variadic : Bool,           # `fun f(...)`
-    real_name : String? do     # `fun foo = c_foo`
+    variadic : Bool,       # `fun f(...)`
+    real_name : String? do # `fun foo = c_foo`
     def to_s(io : IO) : Nil
       io << '('
       params.join(io, ", ") { |p, o| p.to_s(o) }
@@ -123,12 +123,12 @@ module ClearLS::Items
   record TypeHeader,
     # Path as written, without the `::` prefix: `Outer::Inner` → ["Outer", "Inner"].
     path : Array(String),
-    global : Bool,          # written as `::Foo`
+    global : Bool, # written as `::Foo`
     type_params : Array(String),
-    splat_index : Int32?,   # index of `*T` in type_params
-    superclass : String?,   # text as written
+    splat_index : Int32?, # index of `*T` in type_params
+    superclass : String?, # text as written
     is_abstract : Bool,
-    base_type : String?     # enum base type (`enum E : UInt8`)
+    base_type : String? # enum base type (`enum E : UInt8`)
 
   # One declaration in one file.
   #

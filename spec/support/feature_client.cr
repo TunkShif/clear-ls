@@ -224,4 +224,3 @@ def split_cursor(text : String, marker = "‸") : {String, NamedTuple(line: Int3
   before = text[0, off]
   {text.sub(marker, ""), {line: before.count('\n'), character: off - (before.rindex('\n').try(&.+(1)) || 0)}}
 end
-

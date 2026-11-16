@@ -440,6 +440,5 @@ module ClearLS::Types
       "UInt8" => {:uint, 8}, "UInt16" => {:uint, 16}, "UInt32" => {:uint, 32}, "UInt64" => {:uint, 64}, "UInt128" => {:uint, 128},
       "Float32" => {:float, 32}, "Float64" => {:float, 64},
     }
-
   end
 end

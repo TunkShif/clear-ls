@@ -24,12 +24,12 @@ private def resolutions(src : String, method = "gets") : Array({String, Types::R
   end
 end
 
-GETS_CHOMP     = "(chomp : Bool = true) : String?"
-GETS_LIMIT     = "(limit : Int, chomp : Bool = false) : String?"
-GETS_CHAR      = "(delimiter : Char, chomp : Bool = false) : String?"
-GETS_CHAR_LIM  = "(delimiter : Char, limit : Int, chomp = false) : String?"
-GETS_STR       = "(delimiter : String, chomp = false) : String?"
-GETS_ONE_ARG   = [GETS_CHOMP, GETS_LIMIT, GETS_CHAR, GETS_STR]
+GETS_CHOMP    = "(chomp : Bool = true) : String?"
+GETS_LIMIT    = "(limit : Int, chomp : Bool = false) : String?"
+GETS_CHAR     = "(delimiter : Char, chomp : Bool = false) : String?"
+GETS_CHAR_LIM = "(delimiter : Char, limit : Int, chomp = false) : String?"
+GETS_STR      = "(delimiter : String, chomp = false) : String?"
+GETS_ONE_ARG  = [GETS_CHOMP, GETS_LIMIT, GETS_CHAR, GETS_STR]
 
 describe Types::CallResolver do
   it "narrows the IO#gets family by literal argument types" do
@@ -167,16 +167,16 @@ describe Types::CallResolver do
       end
       CR
     got = r.to_h { |(t, _, c)| {t, c} }
-    got["o.f(1)"].should eq ["(x) : String"]           # exact beats a cast
+    got["o.f(1)"].should eq ["(x) : String"] # exact beats a cast
     got["p.f(1)"].should eq ["(x : Int32) : Int32"]
     got["p.f(1.5)"].should eq ["(x : Float64) : Float64"] # floats never cast to ints
     got["q.f(1)"].should eq ["(x : Int64) : Int64"]
     got["q.f(1.5)"].should be_empty
-    got["q.f(i)"].should eq ["(x : Int64) : Int64"]     # wider integer
-    got["q.f(u)"].should be_empty                       # UInt64 does not fit Int64
+    got["q.f(i)"].should eq ["(x : Int64) : Int64"] # wider integer
+    got["q.f(u)"].should be_empty                   # UInt64 does not fit Int64
     got["fl.f(1)"].should eq ["(x : Float32) : Float32"]
     got["fl.f(i16)"].should eq ["(x : Float32) : Float32"]
-    got["fl.f(i)"].should be_empty                      # Int32 loses precision in Float32
+    got["fl.f(i)"].should be_empty # Int32 loses precision in Float32
     got["fl.f(f64)"].should be_empty
   end
 end

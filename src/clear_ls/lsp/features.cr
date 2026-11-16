@@ -18,50 +18,50 @@ module ClearLS::LSP
   class Server
     # LSP SymbolKind values.
     SYMBOL_KINDS = {
-      Items::ItemKind::Module     => 2,
-      Items::ItemKind::Class      => 5,
-      Items::ItemKind::Struct     => 23,
-      Items::ItemKind::Enum       => 10,
-      Items::ItemKind::Lib        => 3,
-      Items::ItemKind::Annotation => 5,
-      Items::ItemKind::Alias      => 26,
-      Items::ItemKind::TypeDef    => 26,
-      Items::ItemKind::CStruct    => 23,
-      Items::ItemKind::CUnion     => 23,
-      Items::ItemKind::Constant   => 14,
-      Items::ItemKind::Def        => 6,
-      Items::ItemKind::Macro      => 12,
-      Items::ItemKind::Fun        => 12,
-      Items::ItemKind::CVar       => 13,
-      Items::ItemKind::CField     => 8,
+      Items::ItemKind::Module      => 2,
+      Items::ItemKind::Class       => 5,
+      Items::ItemKind::Struct      => 23,
+      Items::ItemKind::Enum        => 10,
+      Items::ItemKind::Lib         => 3,
+      Items::ItemKind::Annotation  => 5,
+      Items::ItemKind::Alias       => 26,
+      Items::ItemKind::TypeDef     => 26,
+      Items::ItemKind::CStruct     => 23,
+      Items::ItemKind::CUnion      => 23,
+      Items::ItemKind::Constant    => 14,
+      Items::ItemKind::Def         => 6,
+      Items::ItemKind::Macro       => 12,
+      Items::ItemKind::Fun         => 12,
+      Items::ItemKind::CVar        => 13,
+      Items::ItemKind::CField      => 8,
       Items::ItemKind::InstanceVar => 8,
-      Items::ItemKind::ClassVar   => 8,
+      Items::ItemKind::ClassVar    => 8,
     }
 
     private def feature_capabilities
       {
-        documentSymbolProvider:  true,
-        workspaceSymbolProvider: true,
-        foldingRangeProvider:    true,
-        selectionRangeProvider:  true,
-        definitionProvider:      true,
-        declarationProvider:     true,
-        typeDefinitionProvider:  true,
-        hoverProvider:           true,
-        documentLinkProvider:    {resolveProvider: false},
-        documentHighlightProvider: true,
-        referencesProvider:      true,
-        renameProvider:          {prepareProvider: true},
-        completionProvider:      {triggerCharacters: [".", ":", "@", "\"", "/", "["], resolveProvider: false},
-        inlayHintProvider:       true,
-        implementationProvider:  true,
-        documentFormattingProvider: true,
+        documentSymbolProvider:          true,
+        workspaceSymbolProvider:         true,
+        foldingRangeProvider:            true,
+        selectionRangeProvider:          true,
+        definitionProvider:              true,
+        declarationProvider:             true,
+        typeDefinitionProvider:          true,
+        hoverProvider:                   true,
+        documentLinkProvider:            {resolveProvider: false},
+        documentHighlightProvider:       true,
+        referencesProvider:              true,
+        renameProvider:                  {prepareProvider: true},
+        completionProvider:              {triggerCharacters: [".", ":", "@", "\"", "/", "["], resolveProvider: false},
+        inlayHintProvider:               true,
+        implementationProvider:          true,
+        documentFormattingProvider:      true,
         documentRangeFormattingProvider: true,
-        callHierarchyProvider:   true,
-        typeHierarchyProvider:   true,
-        codeActionProvider:      {codeActionKinds: ["quickfix", "refactor.rewrite"]},
-        signatureHelpProvider:   {triggerCharacters: ["(", ","], retriggerCharacters: [" "]},
-        semanticTokensProvider:  {
+        callHierarchyProvider:           true,
+        typeHierarchyProvider:           true,
+        codeActionProvider:              {codeActionKinds: ["quickfix", "refactor.rewrite"]},
+        signatureHelpProvider:           {triggerCharacters: ["(", ","], retriggerCharacters: [" "]},
+        semanticTokensProvider:          {
           legend: {
             tokenTypes:     IDE::TokenType.names.map(&.camelcase(lower: true)),
             tokenModifiers: IDE::TokenModifier.names.reject(&.in?("None", "All")).map(&.camelcase(lower: true)),
@@ -74,32 +74,32 @@ module ClearLS::LSP
 
     private def feature_request(method : String, params : JSON::Any)
       case method
-      when "textDocument/documentSymbol" then document_symbol(params)
-      when "workspace/symbol"            then workspace_symbol(params)
-      when "textDocument/foldingRange"   then folding_range(params)
-      when "textDocument/selectionRange" then selection_range(params)
-      when "textDocument/definition"     then definition(params)
-      when "textDocument/declaration"    then definition(params)
-      when "textDocument/typeDefinition" then type_definition(params)
-      when "textDocument/hover"          then hover(params)
-      when "textDocument/documentLink"   then document_link(params)
-      when "textDocument/documentHighlight" then document_highlight(params)
-      when "textDocument/references"     then references(params)
-      when "textDocument/prepareRename"  then prepare_rename(params)
-      when "textDocument/rename"         then rename(params)
-      when "textDocument/completion"     then completion(params)
-      when "textDocument/inlayHint"      then inlay_hint(params)
-      when "textDocument/signatureHelp"  then signature_help(params)
-      when "textDocument/implementation" then implementation(params)
-      when "textDocument/formatting"     then formatting(params)
-      when "textDocument/rangeFormatting" then range_formatting(params)
+      when "textDocument/documentSymbol"       then document_symbol(params)
+      when "workspace/symbol"                  then workspace_symbol(params)
+      when "textDocument/foldingRange"         then folding_range(params)
+      when "textDocument/selectionRange"       then selection_range(params)
+      when "textDocument/definition"           then definition(params)
+      when "textDocument/declaration"          then definition(params)
+      when "textDocument/typeDefinition"       then type_definition(params)
+      when "textDocument/hover"                then hover(params)
+      when "textDocument/documentLink"         then document_link(params)
+      when "textDocument/documentHighlight"    then document_highlight(params)
+      when "textDocument/references"           then references(params)
+      when "textDocument/prepareRename"        then prepare_rename(params)
+      when "textDocument/rename"               then rename(params)
+      when "textDocument/completion"           then completion(params)
+      when "textDocument/inlayHint"            then inlay_hint(params)
+      when "textDocument/signatureHelp"        then signature_help(params)
+      when "textDocument/implementation"       then implementation(params)
+      when "textDocument/formatting"           then formatting(params)
+      when "textDocument/rangeFormatting"      then range_formatting(params)
       when "textDocument/prepareCallHierarchy" then prepare_call_hierarchy(params)
-      when "callHierarchy/outgoingCalls" then outgoing_calls(params)
-      when "callHierarchy/incomingCalls" then incoming_calls(params)
+      when "callHierarchy/outgoingCalls"       then outgoing_calls(params)
+      when "callHierarchy/incomingCalls"       then incoming_calls(params)
       when "textDocument/prepareTypeHierarchy" then prepare_type_hierarchy(params)
-      when "textDocument/codeAction"     then code_action(params)
-      when "typeHierarchy/supertypes"    then type_hierarchy(params, super: true)
-      when "typeHierarchy/subtypes"      then type_hierarchy(params, super: false)
+      when "textDocument/codeAction"           then code_action(params)
+      when "typeHierarchy/supertypes"          then type_hierarchy(params, super: true)
+      when "typeHierarchy/subtypes"            then type_hierarchy(params, super: false)
       when "textDocument/semanticTokens/full"  then semantic_tokens(params, nil)
       when "textDocument/semanticTokens/range" then semantic_tokens(params, params["range"])
       else

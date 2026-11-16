@@ -25,8 +25,8 @@ describe "formatting" do
   it "formats the buffer (unsaved text) with crystal tool format" do
     with_client({"a.cr" => "def foo\n  1\nend\n"}) do |c|
       u = c.open("a.cr")
-      c.notify("textDocument/didChange", {textDocument: {uri: u, version: 2},
-        contentChanges: [{text: "def foo\n  1\nend\n\ndef bar( x )\n x+1\nend\n"}]})
+      c.notify("textDocument/didChange", {textDocument:   {uri: u, version: 2},
+                                          contentChanges: [{text: "def foo\n  1\nend\n\ndef bar( x )\n x+1\nend\n"}]})
       edits = c.request("textDocument/formatting", {textDocument: {uri: u}, options: {tabSize: 2, insertSpaces: true}}).as_a
       edits.size.should eq 1
       edits[0]["range"].should eq JSON.parse(%({"start":{"line":4,"character":0},"end":{"line":6,"character":0}}))

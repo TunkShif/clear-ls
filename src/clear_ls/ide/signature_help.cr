@@ -20,7 +20,7 @@ module ClearLS::IDE
   # Signatures are the call's viable overloads first (the placeholder has
   # an unknown type and eliminates nothing), then the rest of the family.
   class SignatureHelp
-    PLACEHOLDER = "__cl__"
+    PLACEHOLDER    = "__cl__"
     MAX_SIGNATURES = 12
 
     def initialize(@state : FileState, @typing : Typing)

@@ -5,8 +5,8 @@ module ClearLS::Types
   record TyId, value : Int32
 
   enum TyKind
-    Unknown   # nothing known (open)
-    Named     # a DefMap type, optionally with generic args
+    Unknown # nothing known (open)
+    Named   # a DefMap type, optionally with generic args
     Union
     Tuple
     NamedTuple
@@ -123,10 +123,10 @@ module ClearLS::Types
       members.each do |m|
         t = self[m]
         case t.kind
-        when .union?     then t.args.each { |a| flat << a unless flat.includes?(a) }
+        when .union?                then t.args.each { |a| flat << a unless flat.includes?(a) }
         when .no_return?, .pending? then next
-        when .unknown?   then return @unknown
-        else                  flat << m unless flat.includes?(m)
+        when .unknown?              then return @unknown
+        else                             flat << m unless flat.includes?(m)
         end
       end
       return @no_return if flat.empty?

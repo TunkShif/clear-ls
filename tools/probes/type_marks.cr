@@ -36,7 +36,7 @@ def cname(table : Types::TypeTable, map : Semantics::DefMap, id : Types::TyId, n
     # Sorted, Nil last; parenthesised only at the top level.
     names = t.args.map { |a| cname(table, map, a, true) }.sort_by { |x| {x == "Nil" ? 1 : 0, x} }
     nested ? names.join(" | ") : "(#{names.join(" | ")})"
-  when .tuple?      then "Tuple(#{t.args.map { |a| cname(table, map, a, true) }.join(", ")})"
+  when .tuple? then "Tuple(#{t.args.map { |a| cname(table, map, a, true) }.join(", ")})"
   when .named_tuple?
     keys = t.names.map { |n| n =~ /\A[a-z_]\w*\z/ ? n : n.inspect }
     "NamedTuple(#{keys.zip(t.args).map { |(n, a)| "#{n}: #{cname(table, map, a, true)}" }.join(", ")})"
@@ -44,8 +44,8 @@ def cname(table : Types::TypeTable, map : Semantics::DefMap, id : Types::TyId, n
     # The return type is a union in parentheses (`Proc((Int32 | String))`).
     parts = t.args.map_with_index { |a, i| cname(table, map, a, i < t.args.size - 1) }
     "Proc(#{parts.join(", ")})"
-  when .metaclass?  then "#{cname(table, map, t.args[0])}.class"
-  else                   "?"
+  when .metaclass? then "#{cname(table, map, t.args[0])}.class"
+  else                  "?"
   end
 end
 

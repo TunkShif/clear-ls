@@ -38,12 +38,12 @@ describe IDE::StatementSite do
 
   it "is nil off a statement start" do
     site("x = i‸\n").should be_nil
-    site("x i‸\n").should be_nil       # argument
+    site("x i‸\n").should be_nil # argument
     site("foo(a, i‸)\n").should be_nil
     site("return i‸\n").should be_nil
-    site("x if i‸\n").should be_nil    # modifier condition
+    site("x if i‸\n").should be_nil # modifier condition
     site("x = 1 i‸\n").should be_nil
-    site("cla‸ foo\n").should be_nil   # text after the word
+    site("cla‸ foo\n").should be_nil # text after the word
     site("a.cla‸\n").should be_nil
   end
 

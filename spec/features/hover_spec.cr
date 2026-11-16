@@ -17,7 +17,7 @@ LEADING_DEF = <<-CR
 private def check_leading_def(prefix : String, def_first : Bool)
   # A loose file (no shard.yml) and the same text as a project's target.
   [{"loose/foo.cr", {"loose/foo.cr" => prefix + LEADING_DEF}},
-   {"src/app.cr", {"shard.yml" => "name: app\nversion: 0.1.0\ntargets:\n  app:\n    main: src/app.cr\n",
+   {"src/app.cr", {"shard.yml"  => "name: app\nversion: 0.1.0\ntargets:\n  app:\n    main: src/app.cr\n",
                    "src/app.cr" => prefix + LEADING_DEF}}].each do |path, files|
     c = FeatureClient.new(files, PRELUDE_FILES)
     begin

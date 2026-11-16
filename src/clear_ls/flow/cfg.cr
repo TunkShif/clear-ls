@@ -95,7 +95,7 @@ module ClearLS::Flow
     def exit : Block
       self[EXIT]
     end
-  
+
     def dump(body : HIR::Body, text : String, io : IO) : Nil
       snippet = ->(id : HIR::ExprId) do
         r = body.expr(id).range

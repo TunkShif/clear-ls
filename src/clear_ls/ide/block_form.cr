@@ -78,14 +78,14 @@ module ClearLS::IDE
         # would swallow the closing `}`).
         one_line = lines.size <= 1 && !body_text.includes?('#')
         result = if one_line
-                "{ #{pipes ? "#{pipes} " : ""}#{lines.first? || ""}#{lines.empty? ? "" : " "}}"
-              else
-                String.build do |io|
-                  io << '{'
-                  io << ' ' << pipes if pipes
-                  io << '\n' << reindent(body_text, indent + "  ") << '\n' << indent << '}'
-                end
-              end
+                   "{ #{pipes ? "#{pipes} " : ""}#{lines.first? || ""}#{lines.empty? ? "" : " "}}"
+                 else
+                   String.build do |io|
+                     io << '{'
+                     io << ' ' << pipes if pipes
+                     io << '\n' << reindent(body_text, indent + "  ") << '\n' << indent << '}'
+                   end
+                 end
         result = result.sub("{  }", "{ }")
         Edit.new(blk.range, result, "Convert to { ... }")
       end

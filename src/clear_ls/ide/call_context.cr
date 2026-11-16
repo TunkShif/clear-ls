@@ -8,11 +8,11 @@ module ClearLS::IDE
   # brackets; comments end at newlines. It does not understand heredocs or
   # `%()` literals (rare inside argument lists).
   struct CallContext
-    getter open_paren : UInt32  # byte offset of `(`
-    getter name_start : UInt32  # method name start
-    getter arg_index : Int32    # positional index of the active argument
-    getter named : String?      # `name:` of the active argument, if any
-    getter commas : Int32       # commas before the cursor at depth 0
+    getter open_paren : UInt32 # byte offset of `(`
+    getter name_start : UInt32 # method name start
+    getter arg_index : Int32   # positional index of the active argument
+    getter named : String?     # `name:` of the active argument, if any
+    getter commas : Int32      # commas before the cursor at depth 0
     # Names already given as `name:` before the active argument.
     getter given_names : Array(String)
 

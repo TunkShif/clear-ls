@@ -5,9 +5,9 @@ include ClearLS::Compiler
 
 # Recorded from Crystal 1.22 (`crystal build --no-codegen -f json`).
 private INSTANTIATION = %([{"file":"/w/src/p7.cr","line":19,"column":3,"size":5,"message":"instantiating 'Foo#greet(String)'"},{"file":"/w/src/p7.cr","line":6,"column":9,"size":0,"message":"expected argument #1 to 'String#+' to be Char or String, not Int32\\n\\nOverloads are:\\n - String#+(other : self)\\n - String#+(char : Char)"}])
-private MACRO = %([{"file":"/w/src/mac.cr","line":4,"column":1,"size":3,"message":"expanding macro"},{"file":"/w/src/mac.cr","line":4,"column":1,"size":0,"message":"expanding macro"},{"file":"/w/src/mac.cr","line":1,"column":5,"size":4,"message":"undefined method 'nope' for Int32"}])
-private SYNTAX = %([{"file":"/w/src/p7.cr","line":2,"column":3,"size":null,"message":"unexpected token: \\"1\\""}])
-private WARNINGS = <<-TEXT
+private MACRO         = %([{"file":"/w/src/mac.cr","line":4,"column":1,"size":3,"message":"expanding macro"},{"file":"/w/src/mac.cr","line":4,"column":1,"size":0,"message":"expanding macro"},{"file":"/w/src/mac.cr","line":1,"column":5,"size":4,"message":"undefined method 'nope' for Int32"}])
+private SYNTAX        = %([{"file":"/w/src/p7.cr","line":2,"column":3,"size":null,"message":"unexpected token: \\"1\\""}])
+private WARNINGS      = <<-TEXT
   In src/two.cr:3:1
 
    3 | old

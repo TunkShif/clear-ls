@@ -155,7 +155,7 @@ describe "do ... end snippet" do
     do_item("x = 1 d‸\n").should be_nil
     do_item(defs + "each_pair { } d‸\n").should be_nil # already has a block
     do_item(defs + "each_pair d‸ foo\n").should be_nil
-    do_item(defs + "each_pair # d‸\n").should be_nil  # comment: no item at all
+    do_item(defs + "each_pair # d‸\n").should be_nil # comment: no item at all
   end
 
   it "follows the setting and the client's snippet support" do
@@ -192,11 +192,11 @@ describe "exhaustive case snippet" do
 
     CR
   fixtures = {
-    "enum"          => {"def f(x : Color)\n  case x\n  i‸\n  end\nend\np f(Color::Red)\n", "in .red?\n\t$1\nin .green?\n\t$2\nin .blue?\n\t$0"},
-    "nilable enum"  => {"def f(x : Color?)\n  case x\n  i‸\n  end\nend\np f(nil)\n", "in Color::Red\n\t$1\nin Color::Green\n\t$2\nin Color::Blue\n\t$3\nin nil\n\t$0"},
-    "union"         => {"def f(x : Int32 | String | Nil)\n  case x\n  in‸\n  end\nend\np f(1)\n", nil},
-    "bool"          => {"def f(x : Bool)\n  case x\n  i‸\n  end\nend\np f(true)\n", "in true\n\t$1\nin false\n\t$0"},
-    "abstract"      => {"def f(x : Shape)\n  case x\n  i‸\n  end\nend\np f(Cube.new)\np f(Circle.new)\n", "in Circle\n\t$1\nin Square\n\t$0"},
+    "enum"         => {"def f(x : Color)\n  case x\n  i‸\n  end\nend\np f(Color::Red)\n", "in .red?\n\t$1\nin .green?\n\t$2\nin .blue?\n\t$0"},
+    "nilable enum" => {"def f(x : Color?)\n  case x\n  i‸\n  end\nend\np f(nil)\n", "in Color::Red\n\t$1\nin Color::Green\n\t$2\nin Color::Blue\n\t$3\nin nil\n\t$0"},
+    "union"        => {"def f(x : Int32 | String | Nil)\n  case x\n  in‸\n  end\nend\np f(1)\n", nil},
+    "bool"         => {"def f(x : Bool)\n  case x\n  i‸\n  end\nend\np f(true)\n", "in true\n\t$1\nin false\n\t$0"},
+    "abstract"     => {"def f(x : Shape)\n  case x\n  i‸\n  end\nend\np f(Cube.new)\np f(Circle.new)\n", "in Circle\n\t$1\nin Square\n\t$0"},
   }
 
   fixtures.each do |name, (src, expected)|

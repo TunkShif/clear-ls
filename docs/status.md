@@ -78,6 +78,7 @@ stops mid-phase). History and per-phase details are in
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
   commits consolidated); `GRAMMAR_REPO`/`GRAMMAR_REV` pin it (0.19.4).
+  Crystal code follows `crystal tool format` (`make format-check`).
 
 ## Resume
 

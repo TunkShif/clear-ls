@@ -19,6 +19,7 @@ module ClearLS::LSP
     private def warmup_enabled? : Bool
       @warmup_allowed && @settings.bool("warmup.enabled")
     end
+
     getter warmup_done = false
     getter warmup_bodies = 0
     @last_activity = Time.instant

@@ -11,6 +11,7 @@ CLI for `make grammar-check` is `brew install tree-sitter-cli` there.
 make && make spec      # all green; ~2 min (`slow` examples run the real compiler and stdlib)
 make spec-fast         # without the `slow` tag: ~20 s, of which ~3 s run tests
 make verify-static     # Tree-sitter runtime and grammar linked statically
+make format-check      # crystal tool format --check over src, spec, tools
 make release           # optimised binary; use it in the editor and for timings
 ```
 
@@ -30,7 +31,8 @@ Work proceeds phase by phase ([roadmap.md](roadmap.md)):
    (`docs: split phase N into steps`).
 2. **Each step is one commit.** Use conventional commits: a short subject,
    and a body that says *why* (e.g. `feat(lsp): async compiler
-   diagnostics`).
+   diagnostics`). Run `make format` before committing; `make
+   format-check` passes on every commit ([Formatting](#formatting)).
 3. **Verify in a real client** before calling a phase done: `make
    nvim-check`, plus a new check under `tools/nvim/` for the phase's
    features.
@@ -41,6 +43,23 @@ Work proceeds phase by phase ([roadmap.md](roadmap.md)):
    [gotchas.md](gotchas.md) and structural changes in
    [architecture.md](architecture.md).
 6. Stop and report at phase boundaries. Don't push.
+
+## Formatting
+
+Crystal code is formatted with `crystal tool format` (the toolchain's
+formatter, no options). `make format` rewrites, `make format-check`
+fails on any unformatted file; it covers `src/`, `spec/`,
+`tools/gen_syntax.cr` and `tools/probes/` (`FORMAT_PATHS` in the
+Makefile). Generated `kinds.cr` comes out formatted. Not formatted:
+`tools/fixtures/` (editor test inputs whose lines and columns the
+checks depend on) and `tools/external/` (third-party code).
+
+- Format in the same commit as the change; don't mix unrelated
+  reformatting into a feature commit.
+- Alignment the formatter produces (hash `=>`, constant `=`, trailing
+  comments) is kept, not hand-tuned back.
+- A Crystal snippet inside a spec string is test input, not code: the
+  formatter leaves string contents alone.
 
 ## Versions
 

@@ -9,7 +9,6 @@ module ClearLS::Types
   # Where a def lives, for return-type parsing and `self`.
   record DefContext, ns : Semantics::TypeId, self_type : TyId, type_params : Array(String)
 
-
   # Flow-sensitive local type inference over one body.
   #
   # Forward dataflow on the body's `Flow::CFG`: the state is an environment
@@ -645,7 +644,7 @@ module ClearLS::Types
                when .call?
                  if c.receiver.nil? && c.syntax.implicit_object_call?
                    case c.name
-                   when "nil?" then nil_t
+                   when "nil?"  then nil_t
                    when "is_a?" then c.type_text.try { |tt| parse_type(tt) }
                    end
                  elsif c.bare_call? && c.name == "_"
@@ -734,9 +733,9 @@ module ClearLS::Types
            when .if?, .unless?, .case?, .begin?, .and?, .or?
              merge_type(id)
            when .while?, .until? then merge_type(id)
-           when .seq?          then e.children.last?.try { |c| operand(c) } || nil_t
-           when .not?          then @table.named!("Bool")
-           when .collection?   then collection(e)
+           when .seq?            then e.children.last?.try { |c| operand(c) } || nil_t
+           when .not?            then @table.named!("Bool")
+           when .collection?     then collection(e)
            when .type_of?
              # `typeof(a, b)` as a value is the type: its metaclass.
              ts = e.children.map { |c| operand(c) }
@@ -780,7 +779,7 @@ module ClearLS::Types
              else
                @table.unknown
              end
-           when .global?       then special_var_type(e)
+           when .global? then special_var_type(e)
            else
              @table.unknown
            end
@@ -809,8 +808,8 @@ module ClearLS::Types
       return @table.unknown unless e.syntax.special_variable?
       name = e.name || return @table.unknown
       t = case name.rchop('?')
-          when "$~" then @table.named?("Regex::MatchData")
-          when "$?" then @table.named?("Process::Status")
+          when "$~"        then @table.named?("Regex::MatchData")
+          when "$?"        then @table.named?("Process::Status")
           when /\A\$\d+\z/ then @table.named?("String")
           end
       t ||= @table.unknown
@@ -891,21 +890,21 @@ module ClearLS::Types
 
     private def literal(e : HIR::Expr) : TyId
       case e.syntax
-      when .integer?        then int_literal(e.text || "")
-      when .float_node?     then (e.text || "").ends_with?("f32") ? @table.named!("Float32") : @table.named!("Float64")
+      when .integer?                                                   then int_literal(e.text || "")
+      when .float_node?                                                then (e.text || "").ends_with?("f32") ? @table.named!("Float32") : @table.named!("Float64")
       when .string_node?, .chained_string?, .command?, .heredoc_start? then @table.named!("String")
-      when .char_node?      then @table.named!("Char")
-      when .symbol_node?    then @table.named!("Symbol")
-      when .true_node?, .false_node? then @table.named!("Bool")
-      when .nil_node?       then @table.named!("Nil")
-      when .regex_node?     then @table.named!("Regex")
+      when .char_node?                                                 then @table.named!("Char")
+      when .symbol_node?                                               then @table.named!("Symbol")
+      when .true_node?, .false_node?                                   then @table.named!("Bool")
+      when .nil_node?                                                  then @table.named!("Nil")
+      when .regex_node?                                                then @table.named!("Regex")
       when .pseudo_constant?
         case e.text
         when "__LINE__", "__END_LINE__" then @table.named!("Int32")
         when "__FILE__", "__DIR__"      then @table.named!("String")
         else                                 @table.unknown
         end
-      else                       @table.unknown
+      else @table.unknown
       end
     end
 
@@ -1220,19 +1219,19 @@ module ClearLS::Types
     def self.value_text_type(value : String, table : TypeTable, ns : Semantics::TypeId) : TyId
       v = value.strip
       case v
-      when /\A-?\d[\d_]*(_?[iu]\d+)?\z/ then table.named!(v =~ /([iu]\d+)\z/ ? ($1.starts_with?('i') ? "Int#{$1[1..]}" : "UInt#{$1[1..]}") : unsuffixed_int_type(v))
+      when /\A-?\d[\d_]*(_?[iu]\d+)?\z/       then table.named!(v =~ /([iu]\d+)\z/ ? ($1.starts_with?('i') ? "Int#{$1[1..]}" : "UInt#{$1[1..]}") : unsuffixed_int_type(v))
       when /\A-?\d[\d_]*\.\d[\d_]*(_?f32)?\z/ then table.named!(v.ends_with?("f32") ? "Float32" : "Float64")
-      when /\A".*"\z/m, /\A%[qQ]?[\(\[\{]/ then table.named!("String")
-      when /\A:[\w?!]+\z/, /\A:"/ then table.named!("Symbol")
-      when /\A'.+'\z/ then table.named!("Char")
-      when "true", "false" then table.named!("Bool")
-      when "nil" then table.named!("Nil")
-      when /\A\/.*\/[imx]*\z/ then table.named!("Regex")
+      when /\A".*"\z/m, /\A%[qQ]?[\(\[\{]/    then table.named!("String")
+      when /\A:[\w?!]+\z/, /\A:"/             then table.named!("Symbol")
+      when /\A'.+'\z/                         then table.named!("Char")
+      when "true", "false"                    then table.named!("Bool")
+      when "nil"                              then table.named!("Nil")
+      when /\A\/.*\/[imx]*\z/                 then table.named!("Regex")
       when /\A((?:::)?[A-Z][\w:]*(?:\([^)]*\))?)\.new\b/
         TypeExprParser.parse($1, table, ns)
-      when /\A\[\] of (.+)\z/ then table.named!("Array", [TypeExprParser.parse($1, table, ns)])
+      when /\A\[\] of (.+)\z/          then table.named!("Array", [TypeExprParser.parse($1, table, ns)])
       when /\A\{\} of (.+?) => (.+)\z/ then table.named!("Hash", [TypeExprParser.parse($1, table, ns), TypeExprParser.parse($2, table, ns)])
-      else table.unknown
+      else                                  table.unknown
       end
     end
 
@@ -1383,11 +1382,11 @@ module ClearLS::Types
     private def self.literal_value?(body : HIR::Body, id : HIR::ExprId) : Bool
       e = body.expr(id)
       case e.kind
-      when .literal?, .nop?        then true
-      when .collection?            then e.children.all? { |c| literal_value?(body, c) } && e.named_args.all? { |(_, v)| literal_value?(body, v) }
-      when .if?, .unless?          then e.children.size == 3 && literal_value?(body, e.children[1]) && literal_value?(body, e.children[2])
-      when .seq?                   then e.children.last?.try { |c| literal_value?(body, c) } || false
-      else                              false
+      when .literal?, .nop? then true
+      when .collection?     then e.children.all? { |c| literal_value?(body, c) } && e.named_args.all? { |(_, v)| literal_value?(body, v) }
+      when .if?, .unless?   then e.children.size == 3 && literal_value?(body, e.children[1]) && literal_value?(body, e.children[2])
+      when .seq?            then e.children.last?.try { |c| literal_value?(body, c) } || false
+      else                       false
       end
     end
 
@@ -1744,7 +1743,6 @@ module ClearLS::Types
       when "typeof", "sizeof", "instance_sizeof", "pointerof"
         return name == "pointerof" ? (args[0]?.try { |a| @table.named?("Pointer", [a]) } || @table.unknown) : (name == "typeof" ? @table.unknown : @table.named!("Int32"))
       end
-
 
       # `Enumerable.element_type(x)` / `Iterator.element_type(x)`: what x
       # yields from `each` (generic arg of Enumerable/Iterator ancestors).

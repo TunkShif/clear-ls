@@ -5,20 +5,20 @@ require "../support/fixtures"
 describe "require completion" do
   shard_yml = "name: app\nversion: 0.1.0\ndependencies:\n  web:\n    github: x/web\n  json:\n    github: x/json\ndevelopment_dependencies:\n  timecop:\n    github: x/timecop\n  missing:\n    github: x/missing\n"
   files = {
-    "shard.yml"                   => shard_yml,
-    "lib/web/shard.yml"           => "name: web\nversion: 1.2.3\ndescription: |\n  A web framework.\n",
-    "lib/web/src/web.cr"          => "# Web things.\n#\n# More text.\nmodule Web; end\nclass Web::App; end\nprivate class Hidden; end\ndef web_helper; end\n",
-    "lib/web/src/web/cli.cr"      => "module Web::CLI; end\n",
-    "lib/web/src/web_cli.cr"      => "",
-    "lib/json/src/json.cr"        => "module MyJSON; end\n", # shadows the stdlib's json
-    "lib/timecop/src/timecop.cr"  => "",
-    "lib/dbx/src/dbx.cr"          => "", # transitive
-    "src/app.cr"                  => "require \"web\"\nrequire \"uri\"\nmodule App; end\n",
-    "src/models/user.cr"          => "",
-    "src/models/post.cr"          => "",
-    "src/empty_dir/.keep"         => "",
-    "src/nested/nested.cr"        => "",
-    "src/nested/part.cr"          => "",
+    "shard.yml"                  => shard_yml,
+    "lib/web/shard.yml"          => "name: web\nversion: 1.2.3\ndescription: |\n  A web framework.\n",
+    "lib/web/src/web.cr"         => "# Web things.\n#\n# More text.\nmodule Web; end\nclass Web::App; end\nprivate class Hidden; end\ndef web_helper; end\n",
+    "lib/web/src/web/cli.cr"     => "module Web::CLI; end\n",
+    "lib/web/src/web_cli.cr"     => "",
+    "lib/json/src/json.cr"       => "module MyJSON; end\n", # shadows the stdlib's json
+    "lib/timecop/src/timecop.cr" => "",
+    "lib/dbx/src/dbx.cr"         => "", # transitive
+    "src/app.cr"                 => "require \"web\"\nrequire \"uri\"\nmodule App; end\n",
+    "src/models/user.cr"         => "",
+    "src/models/post.cr"         => "",
+    "src/empty_dir/.keep"        => "",
+    "src/nested/nested.cr"       => "",
+    "src/nested/part.cr"         => "",
   }
 
   labels = ->(line : String, extra : Hash(String, String)) do
@@ -35,7 +35,7 @@ describe "require completion" do
     l.should contain "app"
     l.should contain "models/"
     l.should contain "nested/"
-    l.should contain "nested" # nested/nested.cr
+    l.should contain "nested"   # nested/nested.cr
     l.should_not contain "main" # the file itself
     l.should_not contain "empty_dir/"
     l.should_not contain "models" # a bare directory doesn't resolve
@@ -54,8 +54,8 @@ describe "require completion" do
   it "offers direct shards by name only", tags: "slow" do
     l = labels.call("require \"‸\n", {} of String => String)
     l.should contain "web"
-    l.should contain "timecop" # development dependency
-    l.should_not contain "dbx" # transitive
+    l.should contain "timecop"     # development dependency
+    l.should_not contain "dbx"     # transitive
     l.should_not contain "missing" # not installed
     l.should_not contain "web_cli"
     l.count("json").should eq 1 # the shard shadows the stdlib name

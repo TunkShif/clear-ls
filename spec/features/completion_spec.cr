@@ -209,7 +209,7 @@ describe "completion order" do
     labels = res["items"].as_a.sort_by(&.["sortText"].as_s).map(&.["label"].as_s)
     own = labels.index!("bump")
     labels.index!("label").should be < labels.index!("to_s")
-    own.should be < labels.index!("to_s")  # Object method
+    own.should be < labels.index!("to_s")                # Object method
     labels.index!("to_s").should be < labels.index!("+") # operator last
     labels.last.should eq "+"
   ensure

@@ -4,9 +4,9 @@ require "../support/prelude"
 describe "code actions" do
   it "applies the compiler's suggestion and adds missing requires" do
     files = {
-      "shard.yml"     => "name: ca\ntargets:\n  ca:\n    main: src/app.cr\n",
-      "src/app.cr"    => "require \"./util\"\nw = Widget.new\nw.rendr\n",
-      "src/util.cr"   => "",
+      "shard.yml"        => "name: ca\ntargets:\n  ca:\n    main: src/app.cr\n",
+      "src/app.cr"       => "require \"./util\"\nw = Widget.new\nw.rendr\n",
+      "src/util.cr"      => "",
       "src/ui/widget.cr" => "class Widget\n  def render; end\nend\n",
     }
     with_client(files) do |c|

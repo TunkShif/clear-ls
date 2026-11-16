@@ -289,10 +289,10 @@ module ClearLS::Semantics
                builtin
              else
                case info.kind
-               when .class? then "Reference"
+               when .class?  then "Reference"
                when .struct? then "Struct"
-               when .enum?  then "Enum"
-               else              nil
+               when .enum?   then "Enum"
+               else               nil
                end
              end
       return nil unless name && info.full_name != name

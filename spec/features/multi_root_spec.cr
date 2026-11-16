@@ -9,12 +9,12 @@ private MULTI_ROOT_STD = {
 # Two projects side by side, each with a `Widget` of its own and its own
 # version of the shard `dep` in `lib/`.
 private TWO = {
-  "app/shard.yml"            => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-  "app/src/app.cr"           => "require \"dep\"\nclass Widget\n  def app_only; end\nend\nWidget.new.app_only\nDep.v1\n",
-  "app/lib/dep/src/dep.cr"   => "module Dep\n  def self.v1; end\nend\n",
-  "tool/shard.yml"           => "name: tool\ntargets:\n  tool:\n    main: src/tool.cr\n",
-  "tool/src/tool.cr"         => "require \"dep\"\nclass Widget\n  def tool_only; end\nend\nWidget.new.tool_only\nDep.v2\n",
-  "tool/lib/dep/src/dep.cr"  => "module Dep\n  def self.v2; end\nend\n",
+  "app/shard.yml"           => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+  "app/src/app.cr"          => "require \"dep\"\nclass Widget\n  def app_only; end\nend\nWidget.new.app_only\nDep.v1\n",
+  "app/lib/dep/src/dep.cr"  => "module Dep\n  def self.v1; end\nend\n",
+  "tool/shard.yml"          => "name: tool\ntargets:\n  tool:\n    main: src/tool.cr\n",
+  "tool/src/tool.cr"        => "require \"dep\"\nclass Widget\n  def tool_only; end\nend\nWidget.new.tool_only\nDep.v2\n",
+  "tool/lib/dep/src/dep.cr" => "module Dep\n  def self.v2; end\nend\n",
 }
 
 private def with_folders(files, folders, stdlib = MULTI_ROOT_STD, compiler = {enabled: false}, &)
@@ -108,10 +108,10 @@ describe "multi-root workspaces" do
 
   it "keeps a nested folder apart from its parent" do
     files = {
-      "shard.yml"         => "name: outer\ntargets:\n  outer:\n    main: src/outer.cr\n",
-      "src/outer.cr"      => "class Thing\nend\nThing.new\n",
-      "sub/shard.yml"     => "name: sub\ntargets:\n  sub:\n    main: src/sub.cr\n",
-      "sub/src/sub.cr"    => "class Thing\n  def sub; end\nend\nThing.new.sub\n",
+      "shard.yml"      => "name: outer\ntargets:\n  outer:\n    main: src/outer.cr\n",
+      "src/outer.cr"   => "class Thing\nend\nThing.new\n",
+      "sub/shard.yml"  => "name: sub\ntargets:\n  sub:\n    main: src/sub.cr\n",
+      "sub/src/sub.cr" => "class Thing\n  def sub; end\nend\nThing.new.sub\n",
     }
     with_folders(files, [".", "sub"]) do |c|
       c.server.indexes.size.should eq 2
@@ -131,7 +131,7 @@ describe "multi-root workspaces" do
   # "dep"` fails or finds the wrong version.
   compiler = {enabled: true, debounceMs: 0}
   broken = TWO.merge({
-    "app/src/app.cr"  => "require \"dep\"\nDep.v1\n1.app_error\n",
+    "app/src/app.cr"   => "require \"dep\"\nDep.v1\n1.app_error\n",
     "tool/src/tool.cr" => "require \"dep\"\nDep.v2\n1.tool_error\n",
   })
 
@@ -159,7 +159,7 @@ describe "multi-root workspaces" do
 
   it "keeps compiler facts in the index of the entry's root", tags: "slow" do
     files = TWO.merge({
-      "app/src/app.cr"  => "require \"dep\"\nDep.v1\nclass Gen\n  {% for n in %w(made_in_app) %}\n    def {{n.id}}; 1; end\n  {% end %}\nend\nGen.new.made_in_app\n",
+      "app/src/app.cr"   => "require \"dep\"\nDep.v1\nclass Gen\n  {% for n in %w(made_in_app) %}\n    def {{n.id}}; 1; end\n  {% end %}\nend\nGen.new.made_in_app\n",
       "tool/src/tool.cr" => "require \"dep\"\nDep.v2\nclass Gen\n  {% for n in %w(made_in_tool) %}\n    def {{n.id}}; 1; end\n  {% end %}\nend\nGen.new.made_in_tool\n",
     })
     with_folders(files, ["app", "tool"], compiler: compiler) do |c|

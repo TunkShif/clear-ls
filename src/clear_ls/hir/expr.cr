@@ -9,13 +9,13 @@ module ClearLS::HIR
   record ScopeId, value : Int32
 
   enum BindingKind
-    Param       # def parameter (incl. splat, double splat)
-    BlockParam  # def `&block` parameter
-    BlockArg    # `|x|` parameter of a block or proc literal
-    Local       # assignment target
-    RescueVar   # `rescue ex`
-    TypeDecl    # `x : T = v`
-    MacroVar    # `{% for x in ... %}` (not yet produced)
+    Param      # def parameter (incl. splat, double splat)
+    BlockParam # def `&block` parameter
+    BlockArg   # `|x|` parameter of a block or proc literal
+    Local      # assignment target
+    RescueVar  # `rescue ex`
+    TypeDecl   # `x : T = v`
+    MacroVar   # `{% for x in ... %}` (not yet produced)
   end
 
   # A named local slot.
@@ -67,34 +67,34 @@ module ClearLS::HIR
   end
 
   enum ExprKind
-    Missing     # ERROR / MISSING node or unsupported construct
-    Nop         # absent optional part (empty `then`/`else`, no `case` subject)
+    Missing # ERROR / MISSING node or unsupported construct
+    Nop     # absent optional part (empty `then`/`else`, no `case` subject)
     Literal
-    LocalRef    # resolved to a binding
+    LocalRef # resolved to a binding
     Self
     InstanceVar
     ClassVar
     Global
-    Const       # constant path (resolution happens in semantics)
+    Const # constant path (resolution happens in semantics)
     Assign
     OpAssign
     MultiAssign
-    Call        # also identifiers that are not locals (`foo` → self.foo)
-    Block       # literal block, `&.foo` (syntax ImplicitObjectCall), or `&proc` pass (syntax BlockArgument)
+    Call  # also identifiers that are not locals (`foo` → self.foo)
+    Block # literal block, `&.foo` (syntax ImplicitObjectCall), or `&proc` pass (syntax BlockArgument)
     ProcLiteral
-    If          # children: cond, then, else (Nop when absent)
+    If # children: cond, then, else (Nop when absent)
     Unless
-    Case        # children: subject (or Nop), then When / else-Seq clauses
-    When        # `when`/`in` clause (syntax tells which): conditions..., body
+    Case # children: subject (or Nop), then When / else-Seq clauses
+    When # `when`/`in` clause (syntax tells which): conditions..., body
     While
     Until
     Return
     Break
     Next
     Yield
-    Begin       # body, Rescue clauses..., else Seq?, ensure Seq? (by syntax)
-    Rescue      # rescue clause: binding = rescue var, type_text, children: [body]
-    Seq         # statement list
+    Begin  # body, Rescue clauses..., else Seq?, ensure Seq? (by syntax)
+    Rescue # rescue clause: binding = rescue var, type_text, children: [body]
+    Seq    # statement list
     And
     Or
     Not

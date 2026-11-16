@@ -157,11 +157,11 @@ end
 describe "ivar definitions and references" do
   it "jumps to the strongest declaration category" do
     with_client(IVAR_APP, PRELUDE_FILES) do |c|
-      defs_of(c, "@name, @count", 1).should eq ["3:11"]        # property name
-      defs_of(c, "@count, @price", 1).should eq ["2:2"]        # @count : Int32
-      defs_of(c, "@price, @seen", 1).should eq ["5:17"]        # initialize(@price)
-      defs_of(c, "@seen\n", 1).should eq ["9:4", "13:4"]       # every assignment
-      defs_of(c, "@count += 1", 1).should eq ["2:2"]           # inherited
+      defs_of(c, "@name, @count", 1).should eq ["3:11"]  # property name
+      defs_of(c, "@count, @price", 1).should eq ["2:2"]  # @count : Int32
+      defs_of(c, "@price, @seen", 1).should eq ["5:17"]  # initialize(@price)
+      defs_of(c, "@seen\n", 1).should eq ["9:4", "13:4"] # every assignment
+      defs_of(c, "@count += 1", 1).should eq ["2:2"]     # inherited
     end
   end
 
@@ -175,8 +175,8 @@ describe "ivar definitions and references" do
 
   it "completes initialize(@x) ivars from other files" do
     files = {
-      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-      "src/app.cr" => "require \"./base\"\nclass Sub < Base\n  def f\n    @\n  end\nend\n",
+      "shard.yml"   => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr"  => "require \"./base\"\nclass Sub < Base\n  def f\n    @\n  end\nend\n",
       "src/base.cr" => "class Base\n  def initialize(@price : Int32)\n  end\nend\n",
     }
     with_client(files, PRELUDE_FILES) do |c|
@@ -204,9 +204,9 @@ describe "workspace rename" do
 
   it "renames an unambiguous method, a type with its reopenings, and ivars" do
     files = {
-      "shard.yml"   => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-      "src/app.cr"  => "require \"./w\"\nw = Widget.new(1)\nw.render\nw.size\n",
-      "src/w.cr"    => "class Widget\n  def initialize(@size : Int32)\n  end\n\n  def render : Int32\n    @size + size\n  end\n\n  def size : Int32\n    @size\n  end\nend\n\nclass Widget\n  def again\n    render\n  end\nend\n",
+      "shard.yml"    => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr"   => "require \"./w\"\nw = Widget.new(1)\nw.render\nw.size\n",
+      "src/w.cr"     => "class Widget\n  def initialize(@size : Int32)\n  end\n\n  def render : Int32\n    @size + size\n  end\n\n  def size : Int32\n    @size\n  end\nend\n\nclass Widget\n  def again\n    render\n  end\nend\n",
       "scripts/x.cr" => "class Widget\n  def render; end\nend\nWidget.new.render\n",
     }
     with_client(files, PRELUDE_FILES) do |c|

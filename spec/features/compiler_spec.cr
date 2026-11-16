@@ -14,8 +14,8 @@ end
 describe "compiler diagnostics" do
   it "publishes errors of shard targets at startup, with codepoint columns", tags: "slow" do
     with_client({
-      "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
-      "src/x.cr"   => "require \"./util\"\nputs twice(2)\n",
+      "shard.yml"   => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+      "src/x.cr"    => "require \"./util\"\nputs twice(2)\n",
       "src/util.cr" => "def twice(n)\n  s = \"😀\"; n.nope\nend\n",
     }, compiler: COMPILER_ON) do |c|
       c.wait_compiler
@@ -79,7 +79,7 @@ describe "compiler diagnostics" do
       "src/x.cr"  => "1.nope\n",
     }, compiler: COMPILER_ON) do |c|
       c.wait_compiler
-      count = ->{ c.notifications("textDocument/publishDiagnostics").count { |n| n["uri"] == c.uri("src/x.cr") } }
+      count = -> { c.notifications("textDocument/publishDiagnostics").count { |n| n["uri"] == c.uri("src/x.cr") } }
       count.call.should eq 1
       # Neovim's `:e`: the client drops the diagnostics on didClose.
       u = c.open("src/x.cr")
@@ -102,9 +102,9 @@ end
 
 describe "clearLs/expandMacro" do
   files = {
-    "shard.yml"     => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
-    "src/x.cr"      => "require \"./model\"\nputs Model.new.size\n",
-    "src/model.cr"  => "macro twice(name)\n  def {{name.id}}; 2; end\nend\n\nclass Model\n  x = \"😀\"; getter size : Int32 = 1\n  twice width\nend\n",
+    "shard.yml"    => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+    "src/x.cr"     => "require \"./model\"\nputs Model.new.size\n",
+    "src/model.cr" => "macro twice(name)\n  def {{name.id}}; 2; end\nend\n\nclass Model\n  x = \"😀\"; getter size : Int32 = 1\n  twice width\nend\n",
   }
 
   it "expands a macro call in a required file", tags: "slow" do

@@ -344,10 +344,10 @@ module ClearLS::IDE
         io << '(' << h.type_params.join(", ") << ')' unless h.type_params.empty?
         io << " < " << h.superclass if h.superclass
         io << " : " << h.base_type if h.base_type
-      when .alias?     then io << "alias " << full_name << " = " << item.detail
-      when .type_def?  then io << "type " << full_name << " = " << item.detail
-      when .constant?  then io << full_name << (item.detail ? " = #{item.detail}" : "")
-      else                  io << full_name
+      when .alias?    then io << "alias " << full_name << " = " << item.detail
+      when .type_def? then io << "type " << full_name << " = " << item.detail
+      when .constant? then io << full_name << (item.detail ? " = #{item.detail}" : "")
+      else                 io << full_name
       end
       io << "\n```"
       if doc

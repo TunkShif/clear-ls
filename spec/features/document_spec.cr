@@ -110,8 +110,8 @@ describe "positions after body edits" do
       c.request("textDocument/definition", {textDocument: {uri: u}, position: {line: 15, character: 7}})
       rebuilds = c.server.index.rebuilds
       # Body-only edit in `bar`: two lines more, declarations unchanged.
-      c.notify("textDocument/didChange", {textDocument: {uri: u, version: 2},
-        contentChanges: [{range: {start: {line: 2, character: 0}, end: {line: 2, character: 0}}, text: "    x = 1\n    y = 2\n"}]})
+      c.notify("textDocument/didChange", {textDocument:   {uri: u, version: 2},
+                                          contentChanges: [{range: {start: {line: 2, character: 0}, end: {line: 2, character: 0}}, text: "    x = 1\n    y = 2\n"}]})
       d = c.request("textDocument/definition", {textDocument: {uri: u}, position: {line: 17, character: 7}})
       d[0]["range"]["start"].should eq JSON.parse(%({"line":7,"character":6}))
       h = c.request("textDocument/hover", {textDocument: {uri: u}, position: {line: 7, character: 7}})

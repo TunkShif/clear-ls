@@ -4,8 +4,8 @@ require "../support/fixtures"
 
 describe "compiler facts" do
   files = {
-    "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
-    "src/x.cr"   => <<-CR,
+    "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+    "src/x.cr"  => <<-CR,
       module Plug
         macro included
           def plugged : String; "yes"; end

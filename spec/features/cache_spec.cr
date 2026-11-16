@@ -11,9 +11,9 @@ ensure
 end
 
 private FILES = {
-  "shard.yml"     => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-  "src/app.cr"    => %(require "./model"\nm = Model.new\nm.name\n),
-  "src/model.cr"  => "class Model\n  def name : String\n    \"m\"\n  end\nend\n",
+  "shard.yml"    => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+  "src/app.cr"   => %(require "./model"\nm = Model.new\nm.name\n),
+  "src/model.cr" => "class Model\n  def name : String\n    \"m\"\n  end\nend\n",
 }
 
 private def with_dirs(&)
@@ -163,8 +163,8 @@ describe "persistent cache" do
 
   it "applies the previous session's compiler facts before the first check", tags: "slow" do
     files = {
-      "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
-      "src/x.cr"   => "class Crate\n  {% for n in %w(width) %}\n    def {{n.id}} : Int32; 1; end\n  {% end %}\nend\nb = Crate.new\nw = b.width\n",
+      "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+      "src/x.cr"  => "class Crate\n  {% for n in %w(width) %}\n    def {{n.id}} : Int32; 1; end\n  {% end %}\nend\nb = Crate.new\nw = b.width\n",
     }
     with_dirs do |root, cache|
       session(root, files, cache, compiler: {enabled: true, debounceMs: 0}) do |c|

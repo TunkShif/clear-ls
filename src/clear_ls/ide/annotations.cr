@@ -56,12 +56,12 @@ module ClearLS::IDE
     # uri/params/serializable.cr; Crystal 1.22). Docs from the
     # `Serializable` modules. Used only when the annotation is declared
     # in the stdlib.
-    private IGNORE = Arg.new("ignore", "Bool", "skip this field in serialization and deserialization (default `false`)")
-    private IGNORE_SER = Arg.new("ignore_serialize", "Bool", "if truthy, skip this field in serialization (default `false`); any Crystal expression, evaluated at runtime")
+    private IGNORE       = Arg.new("ignore", "Bool", "skip this field in serialization and deserialization (default `false`)")
+    private IGNORE_SER   = Arg.new("ignore_serialize", "Bool", "if truthy, skip this field in serialization (default `false`); any Crystal expression, evaluated at runtime")
     private IGNORE_DESER = Arg.new("ignore_deserialize", "Bool", "skip this field in deserialization (default `false`)")
-    private PRESENCE = Arg.new("presence", "Bool", "generate a `@{{key}}_present` instance variable, true when the key was present (even with a `null` value); default `false`")
-    private EMIT_NULL = Arg.new("emit_null", "Bool", "emit `null` for a nilable property (default: nulls are not emitted)")
-    private EMIT_NULLS = Arg.new("emit_nulls", "Bool", "emit `null` for all nilable properties (default: nulls are not emitted)")
+    private PRESENCE     = Arg.new("presence", "Bool", "generate a `@{{key}}_present` instance variable, true when the key was present (even with a `null` value); default `false`")
+    private EMIT_NULL    = Arg.new("emit_null", "Bool", "emit `null` for a nilable property (default: nulls are not emitted)")
+    private EMIT_NULLS   = Arg.new("emit_nulls", "Bool", "emit `null` for all nilable properties (default: nulls are not emitted)")
 
     STDLIB_ARGS = {
       "JSON::Field" => [

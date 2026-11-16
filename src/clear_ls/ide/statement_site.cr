@@ -22,7 +22,7 @@ module ClearLS::IDE
     # body takes defs and macros but no types; a lib body takes neither.
     enum Scope
       TopLevel
-      Type    # class, struct, module body
+      Type # class, struct, module body
       Enum
       Def     # def, macro, fun body
       Dynamic # inside if/while/case/block outside a def

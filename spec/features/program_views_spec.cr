@@ -3,10 +3,10 @@ require "../support/prelude"
 
 describe "workspace scope" do
   files = {
-    "shard.yml"            => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-    "src/app.cr"           => "require \"./item\"\nItem.new\n",
-    "src/item.cr"          => "class Item\nend\n",
-    "scripts/tool.cr"      => "require \"../src/item\"\nclass Helper\nend\nItem.new\n",
+    "shard.yml"                => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+    "src/app.cr"               => "require \"./item\"\nItem.new\n",
+    "src/item.cr"              => "class Item\nend\n",
+    "scripts/tool.cr"          => "require \"../src/item\"\nclass Helper\nend\nItem.new\n",
     "examples/other/shard.yml" => "name: other\n",
     "examples/other/src/o.cr"  => "class Item\nend\nclass Other\nend\nItem.new\n",
   }
@@ -56,14 +56,14 @@ end
 
 describe "spec program views" do
   files = {
-    "shard.yml"                 => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-    "src/app.cr"                => "class App\nend\n",
-    "spec/spec_helper.cr"       => "require \"../src/app\"\nrequire \"./support/fixture\"\n",
-    "spec/support/fixture.cr"   => "class Fixture\nend\n",
-    "spec/a/spec_helper.cr"     => "require \"../spec_helper\"\n",
-    "spec/a/one_spec.cr"        => "require \"./spec_helper\"\nmodule OneSpec\n  class Helper\n  end\nend\nApp.new\n",
-    "spec/two_spec.cr"          => "require \"./spec_helper\"\nOneSpec::Helper.new\nFixture.new\n",
-    "scripts/tool.cr"           => "require \"../src/app\"\nOneSpec::Helper\n",
+    "shard.yml"               => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+    "src/app.cr"              => "class App\nend\n",
+    "spec/spec_helper.cr"     => "require \"../src/app\"\nrequire \"./support/fixture\"\n",
+    "spec/support/fixture.cr" => "class Fixture\nend\n",
+    "spec/a/spec_helper.cr"   => "require \"../spec_helper\"\n",
+    "spec/a/one_spec.cr"      => "require \"./spec_helper\"\nmodule OneSpec\n  class Helper\n  end\nend\nApp.new\n",
+    "spec/two_spec.cr"        => "require \"./spec_helper\"\nOneSpec::Helper.new\nFixture.new\n",
+    "scripts/tool.cr"         => "require \"../src/app\"\nOneSpec::Helper\n",
   }
 
   it "puts specs with one helper into one program" do
