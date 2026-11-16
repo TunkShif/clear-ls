@@ -85,7 +85,21 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions, conte
   cached results (facts, contexts) or are answered later (`LSP::Deferred`).
 - **Compiler facts only fill gaps.** Generated methods and ivar types are
   added when source declarations lack them, labelled `Origin::Compiler`,
-  and dropped for files saved since the check.
+  and dropped for files saved since the check. Two sources: per-check
+  facts (methods under the project root, ivars of every class and
+  struct) and the **stdlib facts** (`Compiler::StdlibExport`: one
+  stdlib-only program per Crystal version and target, run after the
+  first check, filtered by `CompilerFacts.gaps`, kept in the global
+  layer). The index applies the stdlib facts first. A fact at a `{%`
+  matches items up to its `{% end %}`; overloads from one location stay
+  apart (compiler sites never count as declared). When every candidate
+  of a call is a fact, the built-in rules type it first
+  (`Infer#builtin_return`: `1 + x`, `Proc#call`).
+- **`forward_missing_to`** lowers to a `macro method_missing` item with
+  the target in `detail`; `Infer#forwarded` resolves a call on the
+  target when no overload of the receiver fits (`forward_target`:
+  ivar or no-argument method, generic bindings, 3 levels). Enum member
+  predicates are items too (`Lower#enum_predicates`).
 
 ## Internals by area
 
@@ -240,6 +254,10 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - Compiler facts per entry point go to `.clear-ls/cache/facts.pack` after
   every check and are applied on `initialized` (`restore_facts`) before
   the first one; the per-file digests still drop facts of changed files.
+  The stdlib facts pack is read there too; its 4k headers are parsed on
+  an `Isolated` execution context, then given to the indexes
+  (`restore_stdlib_facts`). Export: `export_stdlib_facts` after a
+  completed check, once per key and session.
 - `lsp/warmup.cr`: after indexing, a fiber infers every workspace body
   while the server is idle (300 ms without messages, no job), restarting
   on declaration changes. It fills summaries and `Typing#call_facts`
@@ -332,18 +350,25 @@ the roadmap):
 - Compiler facts from the cache can be stale when the file that caused
   them changed while the server was off (e.g. a subclass that a
   `macro finished` in another file iterates); the first check fixes them.
-- Members whose names are made by macros in the **stdlib** (`{% for %}`
-  loops: `Enum#to_i8`, `primitives.cr` operators, `HTTP::Client.get`,
-  `Log.info`) are in neither path: source indexing cannot read macro
-  output, and the exporter keeps only methods under the project root.
-  Numeric operators are typed by `Infer#primitive_op` only. Enum
-  predicates (`red?`) are typed, but have no item until a check gives
-  the fact. Planned: Phase 20 in the roadmap.
-- `macro method_missing` defs (and `forward_missing_to`) never reach the
-  facts: they expand while bodies are typed, after the exporter's
-  `macro finished` dump.
-- Ivar facts skip generic types and types with no method under the
-  project root (`exporter.cr:70`).
+- Stdlib members made by macros come from the stdlib facts: none before
+  the first check of the first session (then from the global pack), and
+  none with `compiler.enabled` or `compiler.facts` off. A fact has no
+  body: a generated method without a written return type has no type
+  (`"x".colorize.red`). Facts from a loop point to the loop (`{%`) and
+  have no doc.
+- The stdlib export compiles the whole stdlib at once: a stdlib
+  `{% if %}` that depends on another loaded file could give a fact that
+  is wrong for a program that doesn't load that file (not seen yet). A
+  stdlib `macro finished`/`inherited` hook that defines stdlib methods
+  because of project types is in neither kind of facts.
+- A hand-written `macro method_missing` is not followed (its output
+  needs macro evaluation; Marten's `Conf::Env#development?`).
+  `forward_missing_to` with another target form (`@a || @b`, a method
+  with arguments) is not followed either. Forwarding needs an explicit
+  receiver of one named type: not for unions, implicit `self` calls or
+  operator assignments.
+- `allocate` (every class, no location) is not resolved
+  (`spec/compiler/builtins_spec.cr` lists it).
 - One thread: long requests (references, rename, incoming calls) are
   `LSP::Job`s that yield at checkpoints; other requests still run one
   at a time.

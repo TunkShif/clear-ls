@@ -1,0 +1,5 @@
+name: facts
+version: 0.1.0
+targets:
+  facts:
+    main: src/app.cr

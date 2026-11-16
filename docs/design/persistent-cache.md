@@ -173,7 +173,7 @@ Crystal 1.22) showed:
   and which files are required at all (a shard file outside the closure
   has no facts) all change the output.
 
-So facts are **never stored in the global layer**. They are stored in the
+So per-check facts are **never stored in the global layer**. They are stored in the
 project-local layer as the merged snapshot per entry point
 (`Diagnostics#@entry_facts`), keyed by entry, Crystal version, flags and
 build key, together with the per-file digests they already carry
@@ -188,6 +188,26 @@ while the server was not running: such a fact stays until the first
 check finishes. That is acceptable for best-effort semantics, and still
 better than no macro-generated members until the first check (Marten
 models' fields and `JSON::Serializable` methods come from facts).
+
+### The stdlib facts pack (Phase 20)
+
+The exception: a program that requires every top-level stdlib file and
+nothing else (`Exporter.stdlib_program`) has no project code, so its
+facts are the same for every project on one Crystal version and target.
+`Compiler::StdlibExport` compiles it once (temp directory,
+`CRYSTAL_PATH` = the stdlib; the prelude alone if that fails), keeps
+only the facts that source items don't give (`CompilerFacts.gaps`), and
+`Store#write_stdlib_facts` writes them to
+`packs/stdlib-facts-<stdlib key>-<target>.pack` (kind `Facts`, one
+payload `stdlib`, same encoding as `facts.pack` entries:
+`Cache.write_facts`). Key: the stdlib pack key (Crystal version, stdlib
+path digest) plus the target; the build key is checked as for every
+pack. Checks pass no `-D` flags, so none are in the key. Reads touch the
+pack, so eviction treats it like the stdlib pack; `clearLs/clearCache`
+deletes it and writes this session's facts back.
+
+Measured (Linux, Crystal 1.22.2): 1.8 s compile, 327 MB peak in
+`crystal`; 4,113 methods and 2,753 ivars after the filter; 223 KiB.
 
 ## Commands and options
 

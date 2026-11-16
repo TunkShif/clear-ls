@@ -3665,6 +3665,13 @@ Steps (one commit each):
    status.md; `settings-doc` after the `compiler.*` doc text changes.
    Verification on Linux and macOS (the file list can differ by
    target), `make spec`, `make nvim-check`.
+   *Done on Linux:* the docs above, README; new Neovim check `facts`
+   (`tools/fixtures/facts`: enum predicates and `forward_missing_to`
+   before any check, then `to_i8`, `1 + 2`, `HTTP::Client.get` after
+   the export, ~5.7 s after start). `make spec` 451 examples, `make
+   nvim-check` all 13 checks pass. **macOS not verified** (no machine
+   in this session): the stdlib file list and `lib_c/<target>` facts
+   differ by target.
 
 Known limitations (documented in step 8, not fixed):
 

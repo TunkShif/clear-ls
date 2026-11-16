@@ -157,6 +157,17 @@ changing it. Grammar quirks are in
 - `VFS#id_for` costs ~9 µs (URI normalisation): cache it in loops.
 - The real compiler rejects some fixtures that the fake spec prelude
   accepts (a class named `Box` collides with stdlib `Box(T)`).
+- **Stdlib facts (Phase 20).** `require` takes no absolute path: the
+  stdlib program requires by name, with `CRYSTAL_PATH` set to the stdlib
+  in a temp directory (a project `lib/json` would shadow `json`). Crystal
+  types ivars with the same guessing rules clear-ls copies: a fact only
+  helps where the copy is weaker. The compiler locates defs in a
+  `{% begin %}` at its `{%`, enum predicates at the member's name, and
+  lists inherited ivars on every subclass and `lib` funs as both
+  instance and class methods. Facts of an operator have no body: with
+  an unknown argument every overload fits (`Infer#builtin_return`).
+- `contain "a : Int32"` also matches `a : Int32 | Float64`: end type
+  assertions on hovers with `\n`.
 - `FeatureClient` defaults to `compiler: {enabled: false}`. `request` waits
   for deferred responses, and `cleanup` sends `shutdown`, which removes the
   exporter temp file.

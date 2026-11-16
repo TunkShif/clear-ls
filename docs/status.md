@@ -68,7 +68,7 @@ stops mid-phase). History and per-phase details are in
   (one cached stdlib export: `Enum#to_i8`, numeric operators,
   `HTTP::Client.get`, `Log.info`; overloads from one macro location;
   ivar facts for every type; enum predicates as items;
-  `forward_missing_to` resolved from source; steps 1–7 done, 0.19.10;
+  `forward_missing_to` resolved from source; steps 1–8 done on Linux, 0.19.10; macOS verification open, then 0.20.0;
   [roadmap.md](roadmap.md#phase-20--macro-generated-members-and-stdlib-compiler-facts));
   then Phase 21 — `{% if %}`
   inside method bodies; then Phase 22 — constant hover (type + value),
