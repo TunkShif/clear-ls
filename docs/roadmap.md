@@ -3554,9 +3554,8 @@ Steps (one commit each):
      and is compiled in a temp directory with `CRYSTAL_PATH` set to the
      stdlib only: no project `lib/` can shadow a stdlib name.
    - **Enum predicates have a location:** the member's name
-     (`WinError` 2,090, `Syscall::Code` 361). They come with the export
-     until step 5 makes them items at the same place; then the gap
-     filter drops them.
+     (`WinError` 2,090, `Syscall::Code` 361). Step 5 made them items at
+     the same place, so the gap filter drops them.
    - `lib` funs are printed (as instance and class methods); the filter
      drops them like source defs.
    - The filter parses and lowers ~270 files (1.6 s): it runs on an
@@ -3624,6 +3623,15 @@ Steps (one commit each):
    enum value lists `red?`; `@[Flags]` has `none?`, not `all?`; a
    plain enum with `All` has `all?`; hover and definition go to the
    member; with facts, no duplicate items.
+   *Done (0.19.9):* `Items::Lower#enum_predicates` (`@[Flags]` read
+   from the annotation siblings before the enum node); the enum branch
+   of `Infer#generated_method` is gone. The compiler's facts (at the
+   member's name, see step 3) now count as declared, so the stdlib
+   export no longer carries the ~2,700 predicates. Types diff against
+   0.19.8 (stdlib, clear-ls, Marten, Athena framework / validator): no
+   change but one union order. Export after the filter: 4,113 methods
+   (2,699 `primitives.cr`; `Errno` predicates stay: its members come
+   from a macro).
 6. **`forward_missing_to`** (decision 10). Specs: forward to an ivar
    (declared and param-typed), to a generic getter (`Proxy(T)`),
    through a subclass; the name exists on the wrapper but no overload

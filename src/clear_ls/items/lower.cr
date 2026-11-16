@@ -287,7 +287,37 @@ module ClearLS::Items
       if body = node.field(Syntax::Field::Body)
         lower_body(body, result.children, result)
       end
+      enum_predicates(node, result) if kind.enum?
       result
+    end
+
+    # The predicates the compiler defines on an enum: `red?` per member
+    # (`member.underscore`), located at the member's name (where the
+    # compiler reports them). `@[Flags]` adds `none?` (at the enum's name)
+    # and has no `all?`.
+    private def enum_predicates(node : Syntax::Node, enum_item : Item) : Nil
+      flags = false
+      prev = node.prev_sibling
+      while prev && (prev.kind.annotation_node? || prev.kind.comment?)
+        flags = true if prev.kind.annotation_node? && annotation_text(prev).strip == "Flags"
+        prev = prev.prev_sibling
+      end
+      names = Set(String).new
+      preds = [] of Item
+      enum_item.children.each do |m|
+        next unless m.kind.constant? && m.origin.source?
+        name = m.name.underscore + "?"
+        next if flags && name == "all?"
+        next unless names.add?(name)
+        preds << predicate(name, m.name_range, m.conditions)
+      end
+      preds << predicate("none?", enum_item.name_range, enum_item.conditions) if flags && names.add?("none?")
+      enum_item.children.concat(preds)
+    end
+
+    private def predicate(name : String, at : TextRange, conditions : Array(Cond)) : Item
+      sig = Signature.new([] of Param, "Bool", [] of String, nil, false, false, nil)
+      Item.new(ItemKind::Def, name, at, at, origin: Origin::Macro, conditions: conditions.dup, signature: sig)
     end
 
     # -- defs, macros, funs --------------------------------------------------

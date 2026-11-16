@@ -130,8 +130,32 @@ describe Lower do
     find(t, "Cb").kind.should eq ItemKind::Alias
     color = find(t, "Color")
     color.header.not_nil!.base_type.should eq "UInt8"
-    color.children.map(&.name).should eq ["Red", "Green"]
+    color.children.map(&.name).should eq ["Red", "Green", "red?", "green?"]
     find(t, "@x").kind.should eq ItemKind::InstanceVar
+  end
+
+  it "adds the enum member predicates the compiler defines" do
+    t = items_of(<<-CR)
+      @[Flags]
+      # perms
+      enum Perm
+        Read
+        All
+      end
+
+      enum Color
+        HTTPServer = 3
+        All
+      end
+      CR
+    preds = ->(name : String) { find(t, name).children.select(&.kind.def?) }
+    # At the member's name, like the compiler's location; `Bool`.
+    red = preds.call("Color").first
+    {red.name, red.origin, red.signature.not_nil!.return_type}.should eq({"http_server?", Origin::Macro, "Bool"})
+    red.name_range.should eq find(t, "HTTPServer").name_range
+    preds.call("Color").map(&.name).should eq ["http_server?", "all?"]
+    # `@[Flags]`: `none?`, never `all?`.
+    preds.call("Perm").map(&.name).should eq ["read?", "none?"]
   end
 
   it "lowers lib declarations" do

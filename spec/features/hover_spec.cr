@@ -260,7 +260,7 @@ describe "hover coverage gaps" do
       c.hover("src/g.cr", "second =", open: true).not_nil!.should contain("second : String")
       c.hover("src/g.cr", "call(1)", open: true).not_nil!.should contain("call : Int32")
       c.hover("src/g.cr", "w =", open: true).not_nil!.should contain("w : Int32")
-      c.hover("src/g.cr", "red?", open: true).not_nil!.should contain("red? : Bool")
+      c.hover("src/g.cr", "red?", open: true).not_nil!.should contain("red?() : Bool")
       c.hover("src/g.cr", "q =", open: true).not_nil!.should contain("q : Bool")
       c.hover("src/g.cr", "1_u8", open: true).not_nil!.should contain("UInt8")
       c.hover("src/g.cr", "name:", open: true).not_nil!.should contain("name : String")

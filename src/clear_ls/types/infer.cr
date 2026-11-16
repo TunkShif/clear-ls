@@ -1991,8 +1991,8 @@ module ClearLS::Types
       @table.metaclass(@table.union([a.args[0], b.args[0]]))
     end
 
-    # Methods the compiler defines without source: `Proc#call`, enum
-    # member predicates (`Color::Red` → `#red?`).
+    # Methods the compiler defines without source: `Proc#call`, `#arity`.
+    # (Enum member predicates are items: `Items::Lower#enum_predicates`.)
     private def generated_method(recv : TyId, name : String, args : Array(TyId)) : TyId?
       t = @table[recv]
       if t.kind.proc? && name == "call"
@@ -2000,15 +2000,6 @@ module ClearLS::Types
       end
       if t.kind.proc? && name == "arity"
         return @table.named!("Int32")
-      end
-      if t.kind.named? && name.ends_with?('?') && args.empty?
-        info = map[t.def_id.not_nil!]
-        if info.kind.enum?
-          member = name.rchop('?')
-          if info.members.any? { |k, sites| k.underscore == member && sites.any?(&.item.kind.constant?) }
-            return @table.named!("Bool")
-          end
-        end
       end
       nil
     end
@@ -2784,8 +2775,8 @@ module ClearLS::Types
       @table.unknown?(t) ? nil : t
     end
 
-    # Type from the built-in rules (number operators, enum predicates,
-    # `Proc#call`) when the call has no candidate from source. Compiler
+    # Type from the built-in rules (number operators, `Proc#call`) when
+    # the call has no candidate from source. Compiler
     # facts (the stdlib export) give these methods as candidates with no
     # body and often no return type: the rules still type them (`1 + x`
     # with `x` unknown is Int32, not the union of every overload's
