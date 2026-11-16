@@ -9,7 +9,7 @@ module ClearLS::Cache
 
   # Bumped when the pack layout or any payload encoding changes (also bump
   # the patch version, docs/development.md#versions).
-  SCHEMA = 2_u32
+  SCHEMA = 3_u32
 
   MAGIC = "CLSC".to_slice
 
@@ -33,6 +33,7 @@ module ClearLS::Cache
     Stdlib
     Shard
     Local
+    Facts # the stdlib's compiler facts (global layer)
   end
 
   # One file in a pack: how to validate it and its payload.

@@ -158,3 +158,25 @@ describe Cache::Store do
     end
   end
 end
+
+describe "Cache::Store stdlib facts" do
+  it "stores the stdlib's facts per target in the global layer" do
+    with_setup do |base, stdlib, cache|
+      store = Cache::Store.new(cache, stdlib, "9.9.9", File.join(base, "a"))
+      linux = "x86_64-unknown-linux-gnu"
+      store.read_stdlib_facts(linux).should be_nil
+      m = [Compiler::Exporter::MethodFact.new("Int32", false, "public", "#{stdlib}/object.cr", 2, 3, "+(other : Int8) : Int32")]
+      iv = [Compiler::Exporter::IvarFact.new("Object", "@x", "Int32")]
+      facts = Workspace::CompilerFacts.new(m, iv, {"#{stdlib}/object.cr" => 7_u64})
+      store.write_stdlib_facts(linux, facts)
+      store.stdlib_facts_key(linux).not_nil!.should start_with "stdlib-facts-9.9.9-"
+      # Another project on the same stdlib reads them; another target doesn't.
+      other = Cache::Store.new(cache, stdlib, "9.9.9", File.join(base, "b"))
+      other.read_stdlib_facts(linux).should eq facts
+      other.read_stdlib_facts("aarch64-apple-darwin").should be_nil
+      other.pack_keys.should contain other.stdlib_facts_key(linux)
+      # Another Crystal version is another key.
+      Cache::Store.new(cache, stdlib, "9.9.10", File.join(base, "a")).read_stdlib_facts(linux).should be_nil
+    end
+  end
+end

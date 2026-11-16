@@ -3546,6 +3546,36 @@ Steps (one commit each):
    `Enum#to_i8` and `Int32#+` overloads come from the stdlib pack,
    and none with `compiler.enabled: false`. Measure the pack size,
    memory and the first `apply`.
+   *Done (0.19.7, cache `SCHEMA` 3):* `Compiler::StdlibExport`,
+   `CompilerFacts.gaps`, `Store#read/write_stdlib_facts` (pack
+   `stdlib-facts-<stdlib key>-<target>`, kind `Facts`), probe
+   `bin/probes/stdlib_facts`. Findings:
+   - `require` takes no absolute path, so the program requires by name
+     and is compiled in a temp directory with `CRYSTAL_PATH` set to the
+     stdlib only: no project `lib/` can shadow a stdlib name.
+   - **Enum predicates have a location:** the member's name
+     (`WinError` 2,090, `Syscall::Code` 361). They come with the export
+     until step 5 makes them items at the same place; then the gap
+     filter drops them.
+   - `lib` funs are printed (as instance and class methods); the filter
+     drops them like source defs.
+   - The filter parses and lowers ~270 files (1.6 s): it runs on an
+     `Isolated` execution context, not the request thread.
+   - No `-D` flags are part of the key: checks pass none.
+   - Without the global cache (`cache.enabled: false`) the export runs
+     once per session and is kept in memory.
+
+   Measured (Linux, Crystal 1.22.2, 105 top-level files, 101 required):
+
+   | | every file | prelude only |
+   |---|---|---|
+   | compile | 1.8 s, peak 327 MB (`crystal`) | 0.9 s |
+   | method facts | 19,235 | 12,809 |
+   | after the gap filter | 7,650 (2,701 `primitives.cr`, ~2,700 enum predicates) | 6,490 |
+   | ivar facts | 2,753 | |
+   | pack | 412 KiB | |
+
+   The first `apply` is measured in step 4.
 4. **Apply and inference.** `Index` applies the stdlib facts before
    the entry facts. `Int32#+` now has fact candidates, so
    `primitive_op` no longer runs for it; it stays as the fallback

@@ -134,6 +134,46 @@ describe "compiler facts" do
     end
   end
 
+  it "exports the stdlib's facts once, after the first check", tags: "slow" do
+    app = {
+      "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+      "src/x.cr"  => "enum Color\n  Red\nend\n\nputs Color::Red.to_i8\n",
+    }
+    cache_dir = File.tempname("clear-ls-cache")
+    session = ->(compiler : NamedTuple(enabled: Bool, debounceMs: Int32)) do
+      FeatureClient.new(app, compiler: compiler, cache: {enabled: true, dir: cache_dir}, real_stdlib: true)
+    end
+    c = session.call({enabled: true, debounceMs: 0})
+    c.server.index.stdlib_facts.empty?.should be_true
+    c.open("src/x.cr")
+    c.wait_compiler
+    deadline = Time.instant + 120.seconds
+    while c.server.index.stdlib_facts.empty?
+      raise "no stdlib facts" if Time.instant > deadline
+      sleep 50.milliseconds
+    end
+    facts = c.server.index.stdlib_facts
+    # `Enum#to_i8` comes from a `{% for %}` in enum.cr; `Int32#+` has one
+    # overload per primitive type, all at one location.
+    facts.methods.count { |m| m.owner == "Enum" && m.header.starts_with?("to_i8(") }.should eq 1
+    facts.methods.count { |m| m.owner == "Int32" && m.header.starts_with?("+(other : ") }.should be > 5
+    # Written source is not repeated: `Int32#abs` is a plain def.
+    facts.methods.none? { |m| m.owner == "Int" && m.header.starts_with?("abs(") }.should be_true
+    Dir.children(File.join(cache_dir, "packs")).count(&.starts_with?("stdlib-facts-")).should eq 1
+    c.cleanup
+
+    # The next session reads the pack before any check (the check waits).
+    c = session.call({enabled: true, debounceMs: 600_000})
+    c.server.index.stdlib_facts.should eq facts
+    c.cleanup
+    # Compiler off: no compiler-derived data, even with a pack.
+    c = session.call({enabled: false, debounceMs: 0})
+    c.server.index.stdlib_facts.empty?.should be_true
+    c.cleanup
+  ensure
+    FileUtils.rm_rf(cache_dir) if cache_dir
+  end
+
   it "asks the client to refresh inlay hints and tokens when facts change", tags: "slow" do
     caps = {inlayHint: {refreshSupport: true}, semanticTokens: {refreshSupport: true}}
     with_client(files, PRELUDE_FILES, compiler: COMPILER_ON, workspace_caps: caps) do |c|

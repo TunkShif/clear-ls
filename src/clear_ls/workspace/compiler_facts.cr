@@ -32,6 +32,36 @@ module ClearLS::Workspace
       new(methods, ivars, digests)
     end
 
+    # The method facts that source items don't already give: the
+    # `declared?` rule, applied to the item tree of each fact's own file
+    # (no DefMap: the stdlib export covers files no project loads), plus
+    # `lib` funs (`apply` skips them).
+    # *text* reads a file; facts of unreadable files are dropped.
+    def self.gaps(methods : Array(ClearLS::Compiler::Exporter::MethodFact), text : String -> String?) : Array(ClearLS::Compiler::Exporter::MethodFact)
+      files = {} of String => {LineIndex, Array(Items::Item)}?
+      methods.select do |f|
+        index, items = files.fetch(f.file) { files[f.file] = file_items(f.file, text) } || next false
+        offset = index.offset(LineCol.new((f.line - 1).to_u32, (f.column - 1).to_u32), PositionEncoding::UTF32)
+        name = f.header[/\A[^(\s]+/]? || next false
+        names = f.class_level && name == "new" ? {"new", "initialize"} : {name, name}
+        items.none? do |it|
+          next false unless names.includes?(it.name) && it.range.start <= offset < Math.max(it.range.end, it.range.start + 1)
+          # A `lib`'s funs are listed as both instance and class methods.
+          it.kind.fun? || (it.kind.def? && (it.name == "initialize" || it.signature.try(&.receiver).nil? != f.class_level))
+        end
+      end
+    end
+
+    private def self.file_items(path : String, text : String -> String?) : {LineIndex, Array(Items::Item)}?
+      t = text.call(path) || return nil
+      items = [] of Items::Item
+      Items::Lower.lower(Syntax::Parser.new.parse(t)).items.each do |it|
+        items << it
+        it.each_descendant { |d| items << d }
+      end
+      {LineIndex.new(t), items}
+    end
+
     def empty? : Bool
       @methods.empty? && @ivars.empty?
     end

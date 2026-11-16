@@ -1,5 +1,6 @@
 require "yaml"
 require "./pack"
+require "./facts"
 
 module ClearLS::Cache
   # The global cache layer: item trees of the stdlib and of shards in
@@ -18,6 +19,10 @@ module ClearLS::Cache
   # Packs are read before indexing starts; `#lookup` is then read-only
   # and safe to call from index workers. `#record` and `#flush` run on the
   # indexing fiber.
+  #
+  # Also the stdlib's compiler facts (`stdlib-facts-<stdlib key>-<target>`,
+  # `Compiler::StdlibExport`): an exception to "facts stay in the local
+  # layer", because that program has no project code.
   class Store
     # Days without use after which a pack is deleted by `#flush`.
     EVICT_AFTER = 30.days
@@ -88,9 +93,48 @@ module ClearLS::Cache
       {} of String => String
     end
 
-    # Pack keys of this project's stdlib and shards.
+    # Pack keys of this project's stdlib and shards (and of its stdlib
+    # facts when read or written).
     def pack_keys : Array(String)
-      @areas.map(&.key)
+      @areas.map(&.key) + @facts_keys.to_a
+    end
+
+    @facts_keys = Set(String).new
+
+    # Key of the stdlib facts pack for *target*; nil without a stdlib.
+    def stdlib_facts_key(target : String) : String?
+      @areas.find(&.kind.stdlib?).try { |a| "#{a.key.sub("stdlib-", "stdlib-facts-")}-#{target}" }
+    end
+
+    # The stdlib's compiler facts for *target*, if a pack has them.
+    def read_stdlib_facts(target : String) : Workspace::CompilerFacts?
+      key = stdlib_facts_key(target) || return nil
+      path = pack_path(key)
+      return nil unless File.file?(path)
+      pack = Pack.read(path)
+      unless pack.build_key == Cache.build_key && pack.key == key && pack.kind.facts?
+        Log.info { "cache: #{key} written by #{pack.build_key}, ignored" }
+        return nil
+      end
+      facts = pack.payload("stdlib").try { |r| Cache.read_facts(r) } || return nil
+      @facts_keys << key
+      File.touch(path) rescue nil
+      facts
+    rescue ex : FormatError
+      Log.warn { "cache: #{path}: #{ex.message}, ignored" }
+      nil
+    end
+
+    # Stores the stdlib's facts for *target* (atomically). Errors are
+    # logged.
+    def write_stdlib_facts(target : String, facts : Workspace::CompilerFacts) : Nil
+      key = stdlib_facts_key(target) || return
+      w = Writer.new(PackKind::Facts, key)
+      w.add(FileMeta.new("stdlib", 0_i64, 0_i64, 0_u64)) { |p| Cache.write_facts(p, facts) }
+      w.write(pack_path(key))
+      @facts_keys << key
+    rescue ex
+      Log.warn { "cache: cannot write #{key}: #{ex.message}" }
     end
 
     # True when *path* belongs to the global layer.

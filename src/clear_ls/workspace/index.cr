@@ -79,6 +79,10 @@ module ClearLS::Workspace
     def initialize(@project : Project, @vfs : VFS)
     end
 
+    # The stdlib's compiler facts (`Compiler::StdlibExport`), shared by
+    # the indexes of one stdlib and target.
+    property stdlib_facts = CompilerFacts.new
+
     # The project view's DefMap.
     def def_map : Semantics::DefMap
       map_of(@project_view)

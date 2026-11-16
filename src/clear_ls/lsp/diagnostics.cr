@@ -109,6 +109,7 @@ module ClearLS::LSP
 
     private def stop_compiler : Nil
       @checker.try(&.stop)
+      @stdlib_exports.each_value(&.cancel)
       @exporter_files.each_value { |f| File.delete?(f) }
       @exporter_files.clear
     end
@@ -127,6 +128,55 @@ module ClearLS::LSP
     # Facts per entry point; merged into the index of the entry's root.
     @entry_facts = {} of String => Workspace::CompilerFacts
 
+    # -- stdlib facts (Compiler::StdlibExport) --
+
+    # Exports run this session and their facts, by `#stdlib_facts_key`.
+    @stdlib_exports = {} of String => Compiler::StdlibExport
+    @stdlib_facts = {} of String => Workspace::CompilerFacts
+
+    # Same as the global pack key; without a cache, the stdlib and target.
+    private def stdlib_facts_key(idx : Workspace::Index) : String?
+      std = idx.project.stdlib_dir || return nil
+      target = idx.project.target_triple
+      idx.store.try(&.stdlib_facts_key(target)) || "#{std} #{target}"
+    end
+
+    # Starts the stdlib export of every root whose stdlib has no facts
+    # yet (once per key and session: a failed export is retried on the
+    # next start). Called after a check completes.
+    private def export_stdlib_facts : Nil
+      @indexes.each do |idx|
+        key = stdlib_facts_key(idx) || next
+        next if @stdlib_facts.has_key?(key) || @stdlib_exports.has_key?(key)
+        export = @stdlib_exports[key] = Compiler::StdlibExport.new(toolchain_in(idx.project.root).crystal, idx.project.stdlib_dir.not_nil!)
+        target = idx.project.target_triple
+        spawn(name: "clear-ls-stdlib-facts") do
+          facts = export.run || next
+          @stdlib_facts[key] = facts
+          written = false
+          @indexes.each do |i|
+            next unless stdlib_facts_key(i) == key
+            if !written && (store = i.store)
+              store.write_stdlib_facts(target, facts)
+              written = true
+            end
+            i.stdlib_facts = facts
+          end
+        rescue ex
+          Log.error(exception: ex) { "stdlib facts export failed" }
+        end
+      end
+    end
+
+    # Cached stdlib facts of *idx* (this session's, else the global
+    # pack's).
+    private def restore_stdlib_facts(idx : Workspace::Index) : Nil
+      key = stdlib_facts_key(idx) || return
+      facts = @stdlib_facts[key]? || idx.store.try(&.read_stdlib_facts(idx.project.target_triple)) || return
+      @stdlib_facts[key] = facts
+      idx.stdlib_facts = facts
+    end
+
     # Takes the facts from one check. A section that the compile did not
     # reach (an error stopped it first) keeps the entry's previous facts.
     private def import_facts(entry : String, result : Compiler::Job::Result) : Nil
@@ -138,6 +188,7 @@ module ClearLS::LSP
       idx = facts_index(entry)
       idx.try(&.local).try(&.write_facts(entry_facts_of(idx)))
       apply_entry_facts
+      export_stdlib_facts if result.completed?
     end
 
     # The index an entry point's facts belong to.
@@ -161,6 +212,7 @@ module ClearLS::LSP
       return unless compiler_enabled? && @settings.bool("compiler.facts")
       restored = false
       (only ? [only] : @indexes).each do |idx|
+        restore_stdlib_facts(idx)
         saved = idx.local.try(&.read_facts) || next
         saved.each { |e, f| (@entry_facts[e] = f) if facts_index(e).same?(idx) }
         restored = true unless saved.empty?

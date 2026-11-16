@@ -1,6 +1,5 @@
 require "file_utils"
-require "./pack"
-require "../workspace/compiler_facts"
+require "./facts"
 
 module ClearLS::Cache
   # The project-local layer, `<root>/.clear-ls/cache/`: item trees and word
@@ -180,15 +179,7 @@ module ClearLS::Cache
       pack = read(facts_path) || return result
       pack.files.each_key do |entry|
         r = pack.payload(entry) || next
-        methods = Array(Compiler::Exporter::MethodFact).new(r.u32) do
-          Compiler::Exporter::MethodFact.new(r.str!, r.bool, r.str!, r.str!, r.u32.to_i32, r.u32.to_i32, r.str!)
-        end
-        ivars = Array(Compiler::Exporter::IvarFact).new(r.u32) do
-          Compiler::Exporter::IvarFact.new(r.str!, r.str!, r.str!)
-        end
-        digests = {} of String => UInt64
-        r.u32.times { digests[r.str!] = r.u64 }
-        result[entry] = Workspace::CompilerFacts.new(methods, ivars, digests)
+        result[entry] = Cache.read_facts(r)
       end
       result
     rescue FormatError
@@ -198,17 +189,7 @@ module ClearLS::Cache
     def write_facts(facts : Hash(String, Workspace::CompilerFacts)) : Nil
       w = Writer.new(PackKind::Local, @key)
       facts.each do |entry, f|
-        w.add(FileMeta.new(entry, 0_i64, 0_i64, 0_u64)) do |p|
-          p.u32(f.methods.size.to_u32)
-          f.methods.each do |m|
-            p.str(m.owner); p.bool(m.class_level); p.str(m.visibility); p.str(m.file)
-            p.u32(m.line.to_u32); p.u32(m.column.to_u32); p.str(m.header)
-          end
-          p.u32(f.ivars.size.to_u32)
-          f.ivars.each { |v| p.str(v.owner); p.str(v.name); p.str(v.type) }
-          p.u32(f.digests.size.to_u32)
-          f.digests.each { |path, d| p.str(path); p.u64(d) }
-        end
+        w.add(FileMeta.new(entry, 0_i64, 0_i64, 0_u64)) { |p| Cache.write_facts(p, f) }
       end
       ensure_dir
       w.write(facts_path)

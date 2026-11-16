@@ -203,6 +203,55 @@ describe ClearLS::Workspace::CompilerFacts do
   end
 end
 
+describe "ClearLS::Workspace::CompilerFacts.gaps" do
+  it "keeps only methods that no source item gives" do
+    text = <<-CR
+      class Foo
+        getter a : Int32
+        {% for n in %w(b c) %}
+          def {{n.id}}; end
+        {% end %}
+        def initialize(@x : Int32); end
+        def self.d; end
+      end
+      lib L
+        fun f(x : Int32) : Int32
+      end
+      CR
+    fact = ->(owner : String, cls : Bool, line : Int32, col : Int32, header : String) do
+      Exporter::MethodFact.new(owner, cls, "public", "/s/a.cr", line, col, header)
+    end
+    facts = [
+      fact.call("Foo", false, 2, 3, "a() : Int32"),        # getter
+      fact.call("Foo", false, 3, 3, "b()"),                # {% for %}
+      fact.call("Foo", false, 3, 3, "c()"),                # {% for %}
+      fact.call("Foo", true, 6, 3, "new(x : Int32)"),      # from initialize
+      fact.call("Foo", true, 7, 3, "d()"),                 # written
+      fact.call("Foo", false, 7, 3, "d()"),                # instance d: not written
+      fact.call("L", true, 10, 3, "f(x : Int32) : Int32"), # lib fun
+      fact.call("Foo", false, 2, 3, "z()"),                # other file: unreadable
+    ]
+    facts[-1] = facts[-1].copy_with(file: "/s/missing.cr")
+    gaps = ClearLS::Workspace::CompilerFacts.gaps(facts, ->(p : String) { p == "/s/a.cr" ? text.as(String?) : nil })
+    gaps.map { |f| {f.class_level, f.header} }.should eq [{false, "b()"}, {false, "c()"}, {false, "d()"}]
+  end
+end
+
+describe "Exporter.stdlib_program" do
+  it "requires every top-level stdlib file except those that don't compile alone" do
+    dir = File.tempname("clear-ls-stdlib")
+    Dir.mkdir_p(File.join(dir, "json"))
+    {"prelude", "json", "llvm", "empty", "docs_main", "xml"}.each { |n| File.write(File.join(dir, "#{n}.cr"), "") }
+    Exporter.stdlib_files(dir).should eq ["json", "xml"]
+    src = Exporter.stdlib_program(dir)
+    src.should start_with %(require "json"\nrequire "xml"\n)
+    src.should contain %(__cl_root = "")
+    Exporter.stdlib_program(dir, prelude_only: true).should_not contain %(require ")
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+end
+
 describe "ClearLS::Workspace::CompilerFacts digests" do
   it "skips files changed since the facts were taken" do
     text = "class Foo\n  {% for n in %w(b) %}\n    def {{n.id}}; end\n  {% end %}\nend\n"

@@ -544,6 +544,10 @@ module ClearLS::LSP
         write_all_facts
         apply_entry_facts
       end
+      @indexes.each do |idx|
+        facts = @stdlib_facts[stdlib_facts_key(idx)]? || next
+        idx.store.try(&.write_stdlib_facts(idx.project.target_triple, facts))
+      end
       {cleared: true, files: @indexes.sum(&.size)}
     end
 
