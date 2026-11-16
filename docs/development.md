@@ -15,8 +15,8 @@ make release           # optimised binary; use it in the editor and for timings
 ```
 
 The first build after `make distclean` clones Tree-sitter v0.26.9 and
-clear-ls's tree-sitter-crystal (`GRAMMAR_REPO` at `GRAMMAR_REV`; for now
-the local clone `../tree-sitter-crystal`) into `vendor/` (gitignored) and
+clear-ls's tree-sitter-crystal (`GRAMMAR_REPO` at `GRAMMAR_REV`: the fork
+`TunkShif/tree-sitter-crystal` on GitHub) into `vendor/` (gitignored) and
 installs the shard into `lib/`. After a `GRAMMAR_REV` bump, `make
 grammar-update`; grammar workflow in
 [tree-sitter-grammar-notes.md](tree-sitter-grammar-notes.md#changing-the-grammar).

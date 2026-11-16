@@ -2791,6 +2791,14 @@ were rewritten when the fork was published (`origin` =
 notes below use the new hashes. The grammar is still developed in the
 local clone only.
 
+*Fork consolidated (after step 7, 0.19.4):* the fork's `main` gained the
+steps 5–7 commits (`1b49dff`…`16dacc8`) squashed into one, `32319fe
+feat: splats, params, commas, macro fixes` (tree identical to
+`16dacc8`). `GRAMMAR_REPO` is now the fork's URL and `GRAMMAR_REV`
+`32319fe`; the local clone is only an override for unpushed grammar
+work (notes, "Changing the grammar"). The hashes in steps 5–7 name the
+clone's pre-squash commits.
+
 **Decisions:**
 
 1. **Form: a fork, pinned by commit.** clear-ls commits on top of

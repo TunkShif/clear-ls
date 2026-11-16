@@ -178,8 +178,8 @@ make release
 ```
 
 This fetches pinned versions of the Tree-sitter runtime and clear-ls's own
-`tree-sitter-crystal` grammar (`GRAMMAR_REPO`/`GRAMMAR_REV` in the Makefile;
-for now a local clone at `../tree-sitter-crystal`), builds them as static
+`tree-sitter-crystal` grammar (`GRAMMAR_REPO`/`GRAMMAR_REV` in the Makefile:
+the fork `TunkShif/tree-sitter-crystal`), builds them as static
 libraries, and builds an optimized `bin/clear-ls`. Building needs a C
 compiler, not Node or the tree-sitter CLI. Put the binary on your `PATH`:
 

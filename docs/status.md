@@ -75,9 +75,9 @@ stops mid-phase). History and per-phase details are in
   generic args from class-method calls, named args to `@ivar` params
   ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
 - **Branch:** `dev/next` (Phase 19 work after the earlier phases were
-  merged into `main`), not merged into `main`. The grammar is developed
-  in the local clone `../tree-sitter-crystal` (branch `clear-ls`; its
-  `origin` is the fork, not pushed to); `GRAMMAR_REV` pins it.
+  merged into `main`), not merged into `main`. The grammar is the fork
+  `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
+  commits consolidated); `GRAMMAR_REPO`/`GRAMMAR_REV` pin it (0.19.4).
 
 ## Resume
 

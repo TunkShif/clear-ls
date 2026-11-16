@@ -4,8 +4,10 @@ Grammar: clear-ls's own `tree-sitter-crystal`: upstream
 [crystal-lang-tools/tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal)
 `50ca9e6` plus the commits on branch `clear-ls`, pinned in the Makefile
 (`GRAMMAR_REPO`, `GRAMMAR_REV`). Tree-sitter CLI and runtime 0.26.9.
-Until the remote fork exists, `GRAMMAR_REPO` is the local clone
-`../tree-sitter-crystal`.
+`GRAMMAR_REPO` is the fork,
+[TunkShif/tree-sitter-crystal](https://github.com/TunkShif/tree-sitter-crystal)
+(`main`: upstream plus clear-ls's commits; the Phase 19 commits were
+consolidated there as `32319fe`).
 
 ## Changing the grammar
 
@@ -14,7 +16,8 @@ neither: `src/parser.c` is committed in the grammar repository).
 
 1. `tools/grammar/coverage.sh save` (baseline of failing stdlib and
    external files; external = `lib/` and `tools/external.sh` projects).
-2. In `../tree-sitter-crystal` (branch `clear-ls`): edit `grammar.js`
+2. In a clone of the fork (`../tree-sitter-crystal`, a branch off
+   `origin/main`): edit `grammar.js`
    (or `src/scanner.c`), add a corpus case under `test/corpus/`, then
    `tree-sitter generate` (~35 s) and `tree-sitter test` (all pass);
    commit grammar, generated `src/` and the test together. The CLI caches
@@ -22,7 +25,11 @@ neither: `src/parser.c` is committed in the grammar repository).
    grammar name, not path: pass `-r` (the make targets do) when switching
    checkouts.
 3. Here: `GRAMMAR_REV` to the new commit, `make grammar-update` (fetches
-   it into `vendor/`, rebuilds the archive), `make` relinks.
+   it into `vendor/`, rebuilds the archive), `make` relinks. Before the
+   commit is on the fork, build against the clone with
+   `make grammar-update GRAMMAR_REPO=$PWD/../tree-sitter-crystal` (and
+   the same override for `make`); the committed pin always names a
+   commit on the fork, so a fresh clone builds without the local one.
 4. `make syntax-gen`; review the `kinds.cr` diff (a renamed or removed
    `Kind`/`Field` is fixed in clear-ls in the same commit).
 5. `tools/grammar/coverage.sh check`: no file lost (exit 1 otherwise);
