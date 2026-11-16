@@ -3519,6 +3519,27 @@ Steps (one commit each):
    `@g : Gen(Int32)`; a generic `Gen(T)` with `@x : T` from a param
    gets a fact whose type resolves to the type param (if not, ivars
    whose type names a type param are skipped). Patch bump.
+   *Done (0.19.6, cache `SCHEMA` 2):* the compiler prints generic
+   ivars with type params (`Gen @items Array(T)`), and they bind per
+   instance. A prelude-only program prints 1,223 ivar lines. Found and
+   fixed in the same step:
+   - The plan's `UsesGen` example is typed by clear-ls's own `T.new`
+     rule, and `@g = make_gen` does not compile: Crystal types ivars
+     with the same guessing rules that clear-ls copies. Facts help
+     where the copy is weaker (tuple, range, array and hash literals,
+     `[x]` in a generic type).
+   - A type-level `@x = v` was a Source declaration, so the compiler's
+     type was skipped and `@r = 1..2` stayed unknown. `Item#initializer?`
+     marks it; `apply` treats it like an assignment in a def, and
+     `Infer.ivar_type` prefers the compiler's type over the value guess.
+   - The compiler lists inherited ivars on each subclass; `apply` skips
+     a fact when an ancestor has the same ivar fact.
+   - `lib` structs and unions are `struct?` in macros; their fields
+     are not ivars and are skipped.
+   - Rename refused every ivar with a compiler site ("comes from an
+     accessor macro"), so ivars typed by facts could not be renamed
+     after a check. Now it refuses for accessor-macro ivars and for
+     ivars that only the compiler knows.
 3. **Stdlib export** (decisions 1–4). `Exporter.stdlib_source`, the
    file list, the global pack, the run after the first check, the
    settings. Specs: pack write/read and key; real-compiler spec that

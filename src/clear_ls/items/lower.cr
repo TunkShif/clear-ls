@@ -228,7 +228,7 @@ module ClearLS::Items
         lhs = node.field(Syntax::Field::Lhs)
         if lhs && owner && (lhs.kind.instance_var? || lhs.kind.class_var?)
           k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
-          dest << item(k, lhs.text, node, lhs, vis, detail: node.field_text(Syntax::Field::Rhs))
+          dest << item(k, lhs.text, node, lhs, vis, detail: node.field_text(Syntax::Field::Rhs), initializer: true)
         end
       when .include?, .extend?
         if target = node.named_children.find { |c| !c.kind.error? && !c.kind.comment? }
@@ -584,9 +584,9 @@ module ClearLS::Items
 
     # -- helpers -------------------------------------------------------------
 
-    private def item(kind, name, node, name_node, vis, *, detail = nil) : Item
+    private def item(kind, name, node, name_node, vis, *, detail = nil, initializer = false) : Item
       Item.new(kind, name, node.range, name_node.range, visibility: vis,
-        doc: doc_for(node), conditions: @conds.dup, detail: detail)
+        doc: doc_for(node), conditions: @conds.dup, detail: detail, initializer: initializer)
     end
 
     # Doc comment: consecutive `#` lines directly above the declaration (or

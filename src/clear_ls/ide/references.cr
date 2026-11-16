@@ -436,8 +436,13 @@ module ClearLS::IDE
       map = ctx.typing.def_map
       owner = map.lookup_path("::" + target.owner_name) || return nil
       sites = map[owner].members[target.name]? || return nil
-      return nil unless sites.any? { |s| s.item.origin.macro? || s.item.origin.compiler? }
-      "`#{target.name}` comes from an accessor macro; rename the accessor instead"
+      if sites.any?(&.item.origin.macro?)
+        "`#{target.name}` comes from an accessor macro; rename the accessor instead"
+      elsif sites.all?(&.item.origin.compiler?)
+        # Compiler facts also type ivars written in source; only an ivar
+        # known from them alone was made by a macro.
+        "`#{target.name}` is defined by a macro"
+      end
     end
 
     private def target_sites(target : RefTarget) : Array(Semantics::Site)

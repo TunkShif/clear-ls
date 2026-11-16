@@ -169,6 +169,25 @@ describe ClearLS::Workspace::CompilerFacts do
     foo.members["@z"].first.item.detail.should eq "String"
   end
 
+  it "types ivars set in the type body, not those declared or inherited" do
+    text = "class Foo\n  @a : Int32\n  @b = 1..2\nend\nclass Sub < Foo\nend\nlib L\n  struct S\n    x : Int32\n  end\nend\n"
+    map = ClearLS::Semantics::DefMap.new
+    file = ClearLS::FileId.new(0)
+    map.add_file(file, ClearLS::Items::Lower.lower(ClearLS::Syntax::Parser.new.parse(text)))
+    facts = ClearLS::Workspace::CompilerFacts.new([] of Exporter::MethodFact, [
+      Exporter::IvarFact.new("Foo", "@a", "Int32"),
+      Exporter::IvarFact.new("Foo", "@b", "Range(Int32, Int32)"),
+      Exporter::IvarFact.new("Sub", "@b", "Range(Int32, Int32)"),
+      Exporter::IvarFact.new("L::S", "@x", "Int32"),
+    ])
+    facts.apply(map, ->(_p : String) { file }, ->(_p : String) { text.as(String?) }).should eq 1
+    foo = map[map.lookup_path("Foo").not_nil!]
+    foo.members["@a"].size.should eq 1
+    foo.members["@b"].map(&.item.origin).should eq [ClearLS::Items::Origin::Source, ClearLS::Items::Origin::Compiler]
+    foo.members["@b"][0].item.initializer?.should be_true
+    map[map.lookup_path("Sub").not_nil!].members["@b"]?.should be_nil
+  end
+
   it "keeps overloads that share one location" do
     text = "class Foo\n  {% for t in [Int32, String] %}\n    def add(x : {{t}}); end\n  {% end %}\nend\n"
     map = ClearLS::Semantics::DefMap.new

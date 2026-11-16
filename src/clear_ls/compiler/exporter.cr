@@ -16,8 +16,10 @@ module ClearLS::Compiler
   # tag: macro variables do not survive between tags of a def body, and
   # referring to a type by name would fail for private types.
   #
-  # Only methods and ivars of types with code under *root* (workspace and
-  # shards) are printed; the stdlib is indexed from source.
+  # Only methods located under *root* (workspace and shards) are printed;
+  # the stdlib is indexed from source. Ivars are printed for every class
+  # and struct (generic ones in terms of their type parameters, `@x : T`):
+  # a type with no method of its own can have undeclared ivars too.
   module Exporter
     PREFIX = "clear-ls:"
 
@@ -57,7 +59,6 @@ module ClearLS::Compiler
 
         def __clear_ls_facts
           \\{%
-            __cl_root = #{root.inspect}
             __cl_types = [] of TypeNode
             __cl_queue = @top_level.constants.map { |c| @top_level.constant(c) }.select(&.is_a?(TypeNode))
             __cl_queue.each do |t|
@@ -67,7 +68,7 @@ module ClearLS::Compiler
               end
             end
             __cl_types.each do |t|
-              if (t.class? || t.struct?) && t.type_vars.empty? && t.methods.any? { |m| m.filename && m.filename.starts_with?(__cl_root) }
+              if t.class? || t.struct?
                 t.instance_vars.each { |v| puts "#{PREFIX}I\\t\#{t.name(generic_args: false).id}\\t@\#{v.name}\\t\#{v.type}" }
               end
             end

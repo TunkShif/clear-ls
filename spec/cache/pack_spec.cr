@@ -60,6 +60,7 @@ SAMPLE = <<-CR
       getter x : Int32 = 1
       property! y : String?
       record Point, a : Int32, b = 2
+      @w = 1..2
 
       def initialize(@z : Int32 = 3); end
 

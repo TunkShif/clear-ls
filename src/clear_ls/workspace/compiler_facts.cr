@@ -61,11 +61,19 @@ module ClearLS::Workspace
         map.add_synthetic(owner, file, item)
         added += 1
       end
+      # The compiler lists inherited ivars on each subclass too.
+      ivar_owners = Hash(String, Set(Semantics::TypeId)).new { |h, k| h[k] = Set(Semantics::TypeId).new }
+      @ivars.each { |f| owner_type(map, f.owner).try { |o| ivar_owners[f.name] << o } }
       @ivars.each do |f|
         owner = owner_type(map, f.owner) || next
-        # Declared ivars win; ivars typed only from `@x = v` assignments in
-        # defs (`Origin::Assigned`) take the compiler's type instead.
-        next if map.ancestors(owner).any? { |a| map[a].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && !s.item.origin.assigned_or_param? } }
+        # `lib` structs and unions are also `struct?` in macros; their
+        # fields are indexed from source.
+        next unless map[owner].kind.class? || map[owner].kind.struct?
+        next if map.ancestors(owner).any? { |a| a != owner && ivar_owners[f.name].includes?(a) }
+        # Declared ivars win; ivars typed only from `@x = v` assignments
+        # (in defs, `Origin::Assigned`, or in the type body) take the
+        # compiler's type too.
+        next if map.ancestors(owner).any? { |a| map[a].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && !s.item.origin.assigned_or_param? && !s.item.initializer? } }
         info = map[owner]
         site = info.sites.first? || next
         next if visible && !visible.includes?(site.file)

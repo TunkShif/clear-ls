@@ -72,6 +72,68 @@ describe "compiler facts" do
     end
   end
 
+  it "types ivars of generic types and of types with no method", tags: "slow" do
+    gen = {
+      "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+      "src/x.cr"  => <<-CR,
+        class Gen(T)
+          def initialize(x : T)
+            @items = [x]
+          end
+
+          def first
+            @items
+          end
+        end
+
+        class UsesGen
+          @t = {1, "a"}
+          @r = 1..2
+        end
+
+        class UsesGen
+          def t
+            @t
+          end
+
+          def r
+            @r
+          end
+        end
+
+        class Sub < UsesGen
+        end
+
+        s = Gen(String).new("a").first
+        t = UsesGen.new.t
+        r = Sub.new.r
+        CR
+    }
+    hovers = ->(c : FeatureClient, u : String) do
+      {"s = Gen", "t = UsesGen", "r = Sub"}.map do |at|
+        c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", at)})["contents"]["value"].as_s
+      end
+    end
+    with_client(gen, PRELUDE_FILES, compiler: COMPILER_ON) do |c|
+      u = c.open("src/x.cr")
+      c.wait_compiler
+      ivars = c.server.index.facts.ivars
+      ivars.should contain ClearLS::Compiler::Exporter::IvarFact.new("Gen", "@items", "Array(T)")
+      ivars.should contain ClearLS::Compiler::Exporter::IvarFact.new("UsesGen", "@t", "Tuple(Int32, String)")
+      # `@items : Array(T)` is bound per instance.
+      s, t, r = hovers.call(c, u)
+      s.should contain "Array(String)"
+      t.should contain "{Int32, String}"
+      r.should contain "Range(Int32, Int32)"
+      # The subclass's inherited `@r` fact adds nothing.
+      map = c.server.index.def_map
+      map[map.lookup_path("Sub").not_nil!].members["@r"]?.should be_nil
+      # Typed by the compiler, still written in source: renameable.
+      r = c.request("textDocument/rename", {textDocument: {uri: u}, position: c.pos("src/x.cr", "@r = "), newName: "@range"})
+      r["changes"].as_h.values.sum(&.as_a.size).should eq 2
+    end
+  end
+
   it "asks the client to refresh inlay hints and tokens when facts change", tags: "slow" do
     caps = {inlayHint: {refreshSupport: true}, semanticTokens: {refreshSupport: true}}
     with_client(files, PRELUDE_FILES, compiler: COMPILER_ON, workspace_caps: caps) do |c|

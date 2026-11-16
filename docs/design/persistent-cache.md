@@ -127,7 +127,7 @@ strings    string table: count, then length-prefixed UTF-8 (names, restrictions,
 directory  per file: relative path, size u64, mtime i64, content hash u64,
            payload offset u32, length u32
 payloads   per file: ItemTree — items (kind, visibility, origin, name, ranges,
-           doc, detail, annotations, Cond tree, header, signature, includes,
+           doc, detail, initializer flag, annotations, Cond tree, header, signature, includes,
            extends, children), requires as written (+ conditions), mixins,
            recovered flag; local layer adds resolved requires and the word set
 trailer    checksum u64 of everything above

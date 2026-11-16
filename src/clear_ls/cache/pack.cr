@@ -9,7 +9,7 @@ module ClearLS::Cache
 
   # Bumped when the pack layout or any payload encoding changes (also bump
   # the patch version, docs/development.md#versions).
-  SCHEMA = 1_u32
+  SCHEMA = 2_u32
 
   MAGIC = "CLSC".to_slice
 
@@ -223,6 +223,7 @@ module ClearLS::Cache
         u8(0)
       end
       str(i.detail)
+      bool(i.initializer?)
       strs(i.includes)
       strs(i.extends)
       u32(i.children.size.to_u32)
@@ -389,9 +390,10 @@ module ClearLS::Cache
                     Items::Signature.new(params, str, strs, str, bool, bool, str)
                   end
       detail = str
+      initializer = bool
       item = Items::Item.new(kind, name, range, name_range, visibility: visibility, origin: origin,
         doc: doc, annotations: annotations, conditions: conditions, header: header,
-        signature: signature, detail: detail)
+        signature: signature, detail: detail, initializer: initializer)
       item.includes.concat(strs)
       item.extends.concat(strs)
       u32.times { item.children << self.item }

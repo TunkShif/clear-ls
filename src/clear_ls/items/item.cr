@@ -150,6 +150,9 @@ module ClearLS::Items
     getter signature : Signature?
     # For constants, aliases, typedefs, ivars, fields: value or type text.
     getter detail : String?
+    # An ivar/cvar from `@x = v` in a type body: `detail` is the value
+    # text, not a type (`@x : T` declares the type).
+    getter? initializer : Bool
     getter children = [] of Item
     # `include`/`extend` directives directly in this namespace, as written.
     getter includes = [] of String
@@ -157,7 +160,8 @@ module ClearLS::Items
 
     def initialize(@kind, @name, @range, @name_range, *, @visibility = Visibility::Public,
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
-                   @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil)
+                   @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil,
+                   @initializer = false)
     end
 
     # Pre-order traversal of all nested items (iterative: yielding blocks
@@ -196,7 +200,7 @@ module ClearLS::Items
       if s = signature
         io << s.receiver << s.is_abstract << s.real_name
       end
-      io << '\0' << detail << '\0' << includes.join(',') << '\0' << extends.join(',') << '\0'
+      io << '\0' << detail << '\0' << initializer? << '\0' << includes.join(',') << '\0' << extends.join(',') << '\0'
       io << '['
       children.each(&.fingerprint(io))
       io << ']'
