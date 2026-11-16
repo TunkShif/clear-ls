@@ -3393,8 +3393,14 @@ Other gaps found at the same time:
   compiler. `allocate` (every metaclass, no location) is missing.
 - **`macro method_missing`** expands while bodies are typed, after the
   exporter's `macro finished` dump: its defs never reach the facts.
-  Its common form `forward_missing_to` (3 stdlib uses, 12 in `lib/`
-  and `tools/external`) could be resolved from source.
+  Its common form `forward_missing_to` could be resolved from source.
+  Uses (recounted at step 1): stdlib 0 outside `compiler/`, `lib/` 0,
+  Athena 8 (6 to an `@ivar`, 2 to a getter: `inner`,
+  `self.instance`), Marten 1 (`SafeString`). Athena's `Request` and
+  `Response::Headers` are on common paths (`request.path`,
+  `response.headers[...]`), and an unknown type there leaves the rest
+  of the chain unknown. One hand-written `macro method_missing`:
+  Marten's `Conf::Env` (`Marten.env.development?`).
 
 **Measured** (exporter output with and without the root filter;
 "real gaps" leaves out members that a written `def`, a `getter` /
@@ -3475,6 +3481,32 @@ one Crystal version, target and flag set, so the export runs once.
    no file, and compares the list with a recorded one; each entry
    either resolves in clear-ls or is a listed gap. A new builtin in a
    later Crystal fails the spec. `allocate` is a listed gap.
+10. **`forward_missing_to` from source; other `method_missing` not**
+    (decided after step 1). `forward_missing_to x` always expands to
+    `x.{{call}}`: the result does not depend on the call, so one fixed
+    rule replaces macro evaluation. A hand-written `macro
+    method_missing` decides per call with arbitrary macro code
+    (Marten's `Env`: `{% if call.name.ends_with?('?') %}`), which
+    needs a macro interpreter; clear-ls has none, and the compiler
+    expands it per call after the facts are printed.
+    - **Trigger:** the compiler forwards when *no overload fits*, not
+      only when the name is missing (probed: `W` with
+      `size(x : Int32)` and `forward_missing_to @s`, `W.new("abc").size`
+      prints 3). Methods that fit on the wrapper or its ancestors
+      (`to_s`, `==`, `hash` from `Object`) are not forwarded.
+    - **Targets:** `@x` (declared, or typed by an
+      `initialize(@x : T)` param) and a method with no arguments
+      (`inner`, `self.instance`, a getter), with the owner's generic
+      bindings (`Proxy(T)` with `getter inner : T` gives `T`). A
+      union or nilable target resolves on each member, like any call
+      on a union. Inherited by subclasses. A depth guard stops a type
+      that forwards back to itself.
+    - **Where:** `Items::Lower` records the target on the type (patch
+      bump); `Infer#method_groups_all` looks up on the target when no
+      group fits; completion lists the target's members after the
+      type's own, at a lower rank, and `member_has?` follows the
+      forward. Hover, definition, signature help and references work
+      through call resolution.
 
 Steps (one commit each):
 
@@ -3504,20 +3536,32 @@ Steps (one commit each):
    enum value lists `red?`; `@[Flags]` has `none?`, not `all?`; a
    plain enum with `All` has `all?`; hover and definition go to the
    member; with facts, no duplicate items.
-6. **Builtins spec** (decision 9).
-7. **Docs.** architecture.md (compiler facts, known limitations),
+6. **`forward_missing_to`** (decision 10). Specs: forward to an ivar
+   (declared and param-typed), to a generic getter (`Proxy(T)`),
+   through a subclass; the name exists on the wrapper but no overload
+   fits → forwarded; `to_s` not forwarded; a forward cycle ends;
+   completion lists the target's members after the type's own. Probe
+   on Athena: hover on `request.path`. If the generic binding is hard,
+   `@ivar` targets first (7 of the 9 uses). Patch bump.
+7. **Builtins spec** (decision 9).
+8. **Docs.** architecture.md (compiler facts, known limitations),
    persistent-cache.md (§Compiler facts: the stdlib pack), gotchas.md,
    status.md; `settings-doc` after the `compiler.*` doc text changes.
    Verification on Linux and macOS (the file list can differ by
    target), `make spec`, `make nvim-check`.
 
-Optional, decided at the start of the phase: **`forward_missing_to`**.
-`Lower` records the target; a member lookup that finds nothing looks
-it up on the target's type (inference and completion).
+Known limitations (documented in step 8, not fixed):
 
-Known limitations (documented in step 7, not fixed):
-
-- `macro method_missing` output (expands while bodies are typed).
+- **Hand-written `macro method_missing`** (decision 10): its calls stay
+  unresolved (no type, hover or completion), e.g.
+  `Marten.env.development?`. Found: 1 (Marten `Conf::Env`).
+- **`forward_missing_to` with a complex target** (`@a || @b`, a method
+  that takes arguments): unresolved. Found: 0.
+- **Completion through a forward** lists every member of the target;
+  a few may not compile through the wrapper. Ranked after the type's
+  own members.
+- **References and rename** of a target's method include calls
+  through the wrapper (correct, but it may surprise users).
 - **Changed macro output.** The export compiles the whole stdlib at
   once. A stdlib `{% if %}` that depends on another loaded file can
   give a fact that is wrong for a program that does not load that
