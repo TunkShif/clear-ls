@@ -449,6 +449,13 @@ module ClearLS::Items
         end
       elsif method == "record" && (name_node = args.first?) && name_node.kind.constant?
         lower_record(node, name_node, args[1..], dest, vis)
+      elsif method == "forward_missing_to" && owner && args.size == 1
+        # What the macro defines: `macro method_missing(call)` that
+        # repeats the call on the target. `detail` is the target text
+        # (`@x`, `x`, `self.x`); a hand-written `method_missing` has none.
+        name_node = node.field(Syntax::Field::Method) || node
+        dest << Item.new(ItemKind::Macro, "method_missing", node.range, name_node.range, visibility: vis,
+          origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, detail: args[0].text)
       end
     end
 

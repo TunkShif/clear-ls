@@ -280,14 +280,20 @@ module ClearLS::IDE
       patched, at = patch(text, start, offset, PLACEHOLDER)
       call_node, state = patched_node(patched, at)
       return [] of CompletionItem unless call_node && state
-      recv_t = if recv_node = call_node.field(Syntax::Field::Receiver)
-                 receiver_type(state, recv_node)
-               elsif call_node.kind.implicit_object_call?
-                 # `&.|` / `when .|`: the block argument or case subject.
-                 implicit_receiver_type(state, call_node)
-               end
-      return [] of CompletionItem unless recv_t
+      recv = if recv_node = call_node.field(Syntax::Field::Receiver)
+               receiver_type(state, recv_node)
+             elsif call_node.kind.implicit_object_call?
+               # `&.|` / `when .|`: the block argument or case subject.
+               implicit_receiver_type(state, call_node)
+             end
+      return [] of CompletionItem unless recv
+      recv_t, inf = recv
       items = method_items(recv_t, prefix)
+      # `forward_missing_to`: the target's methods, after the type's own.
+      if fwd = inf.forward_target(recv_t)
+        own = items.map(&.label).to_set
+        method_items(fwd, prefix).each { |i| items << i.copy_with(sort_text: "3#{i.sort_text}") unless own.includes?(i.label) }
+      end
       # The `.` before the word, and whether this is `&.` (short block).
       dot = start - 1
       short_block = dot > 0 && text.byte_at(dot - 1) == '&'.ord
@@ -352,23 +358,23 @@ module ClearLS::IDE
       end
     end
 
-    private def implicit_receiver_type(state : FileState, call : Syntax::Node) : Types::TyId?
+    private def implicit_receiver_type(state : FileState, call : Syntax::Node) : {Types::TyId, Types::Infer}?
       bodies = Bodies.new(state)
       _, inf = @typing.infer_at(state, bodies, call.start_byte, cache: false) || return nil
       body = bodies.at(call.start_byte) || return nil
       expr = body.exprs.find { |e| e.range == call.range && e.kind.call? } || return nil
       t = inf.implicit_receiver_type(expr.id) || return nil
-      @typing.table.unknown?(t) ? nil : t
+      @typing.table.unknown?(t) ? nil : {t, inf}
     end
 
     # Type of the receiver expression in the patched copy.
-    private def receiver_type(state : FileState, recv : Syntax::Node) : Types::TyId?
+    private def receiver_type(state : FileState, recv : Syntax::Node) : {Types::TyId, Types::Infer}?
       bodies = Bodies.new(state)
       _, inf = @typing.infer_at(state, bodies, recv.start_byte, cache: false) || return nil
       body = bodies.at(recv.start_byte) || return nil
       expr = body.exprs.find { |e| e.range == recv.range && !e.kind.seq? } || return nil
       t = inf.type_of(expr.id)
-      @typing.table.unknown?(t) ? nil : t
+      @typing.table.unknown?(t) ? nil : {t, inf}
     end
 
     def method_items(recv_t : Types::TyId, prefix : String) : Array(CompletionItem)
@@ -490,7 +496,8 @@ module ClearLS::IDE
     GENERIC_OWNERS = %w(Object Reference Value Struct Class Comparable Kernel)
 
     # Sort tier: 0 the receiver's methods, 1 methods from universal base
-    # types, 2 operators (`==`, `+`, `[]`, ...).
+    # types, 2 operators (`==`, `+`, `[]`, ...); 3 is added in front for
+    # the methods of a `forward_missing_to` target.
     # Does a value of type *member* respond to *name* (own or inherited
     # def/macro, or a class-side one for metaclasses)?
     private def member_has?(member : Types::TyId, name : String) : Bool

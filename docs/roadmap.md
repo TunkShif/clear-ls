@@ -3639,6 +3639,19 @@ Steps (one commit each):
    completion lists the target's members after the type's own. Probe
    on Athena: hover on `request.path`. If the generic binding is hard,
    `@ivar` targets first (7 of the 9 uses). Patch bump.
+   *Done (0.19.10):* `Lower` turns `forward_missing_to x` into what the
+   macro defines, a `macro method_missing` item (origin `Macro`,
+   `detail` = target text); a hand-written one is a `Source` item and
+   is not followed. `Infer#forwarded` (in `resolve_call`, so hover,
+   definition and signature help follow) and `Infer#forward_target`
+   (ivar with the receiver's generic bindings, or a no-argument call);
+   completion adds the target's methods with sort tier 3. Chains are
+   followed up to 3 wrappers. Every target form of the 9 uses works,
+   generic getters (`Proxy(T)`) included. Types diff against 0.19.9:
+   no regressions; Athena `http` +10 (`request.headers`,
+   `request.query_params`, `headers["range"]?`). LSP probe on Athena:
+   hover on `request.path` gives `HTTP::Request#path() : String`,
+   definition goes to the stdlib's `http/request.cr`.
 7. **Builtins spec** (decision 9).
 8. **Docs.** architecture.md (compiler facts, known limitations),
    persistent-cache.md (§Compiler facts: the stdlib pack), gotchas.md,
@@ -3658,6 +3671,10 @@ Known limitations (documented in step 8, not fixed):
   own members.
 - **References and rename** of a target's method include calls
   through the wrapper (correct, but it may surprise users).
+- Found while implementing: calls are forwarded only with an explicit
+  receiver of one named type. Not forwarded: a union receiver (also in
+  completion, `member_has?`), calls without a receiver inside the
+  wrapper, and operator assignments (`w += 1`).
 - **Changed macro output.** The export compiles the whole stdlib at
   once. A stdlib `{% if %}` that depends on another loaded file can
   give a fact that is wrong for a program that does not load that

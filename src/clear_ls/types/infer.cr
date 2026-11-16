@@ -2233,7 +2233,44 @@ module ClearLS::Types
         top = top_level_sites(name)
         groups = [{@table.unknown, top}] unless top.empty?
       end
-      resolver.resolve(groups, call_site(call))
+      site = call_site(call)
+      res = resolver.resolve(groups, site)
+      recv_t ? forwarded(res, recv_t, name, site) : res
+    end
+
+    FORWARD_DEPTH = 3
+
+    # `forward_missing_to target`: when no overload of the receiver's
+    # type fits, the compiler repeats the call on the target (even if the
+    # name exists: `W#size(Int32)` doesn't stop `w.size`). Followed
+    # through up to FORWARD_DEPTH wrappers. A hand-written
+    # `macro method_missing` is not followed (it needs macro evaluation).
+    private def forwarded(res : CallResolution, recv : TyId, name : String, site : CallSite) : CallResolution
+      FORWARD_DEPTH.times do
+        return res unless res.candidates.empty?
+        recv = forward_target(recv) || return res
+        fwd = resolver.resolve(method_groups(recv, name), site)
+        res = fwd unless fwd.candidates.empty? && fwd.family.empty?
+      end
+      res
+    end
+
+    # Type of the `forward_missing_to` target of *recv* (a named type),
+    # with the receiver's generic arguments: an ivar, or a method with
+    # no arguments (`inner`, `self.instance`).
+    def forward_target(recv : TyId) : TyId?
+      t = @table[recv]
+      return nil unless t.kind.named?
+      def_id = t.def_id.not_nil!
+      mm = map.lookup_member(def_id, "method_missing").find(&.item.kind.macro?) || return nil
+      return nil unless mm.item.origin.macro?
+      target = mm.item.detail || return nil
+      ty = if target.matches?(/\A@\w+\z/)
+             Subst.apply(@table, Infer.ivar_type(map, @table, def_id, target, false, @ctx), generic_bindings(def_id, t.args))
+           elsif m = target.match(/\A(?:self\.)?([a-z_]\w*[?!]?)\z/)
+             call_return(recv, m[1], [] of TyId, nil)
+           end
+      ty unless ty.nil? || @table.unknown?(ty) || ty == recv
     end
 
     # Call shape with argument types from this inference.
