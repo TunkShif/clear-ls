@@ -162,8 +162,14 @@ describe "compiler facts" do
     Dir.children(File.join(cache_dir, "packs")).count(&.starts_with?("stdlib-facts-")).should eq 1
     c.cleanup
 
-    # The next session reads the pack before any check (the check waits).
+    # The next session reads the pack before any check (the check waits),
+    # and applies it once its headers are parsed.
     c = session.call({enabled: true, debounceMs: 600_000})
+    deadline = Time.instant + 30.seconds
+    while c.server.index.stdlib_facts.empty?
+      raise "stdlib facts not restored" if Time.instant > deadline
+      sleep 20.milliseconds
+    end
     c.server.index.stdlib_facts.should eq facts
     c.cleanup
     # Compiler off: no compiler-derived data, even with a pack.

@@ -133,6 +133,8 @@ module ClearLS::LSP
     # Exports run this session and their facts, by `#stdlib_facts_key`.
     @stdlib_exports = {} of String => Compiler::StdlibExport
     @stdlib_facts = {} of String => Workspace::CompilerFacts
+    # Keys whose pack is being read (headers parsed off the request thread).
+    @stdlib_restoring = Set(String).new
 
     # Same as the global pack key; without a cache, the stdlib and target.
     private def stdlib_facts_key(idx : Workspace::Index) : String?
@@ -147,7 +149,7 @@ module ClearLS::LSP
     private def export_stdlib_facts : Nil
       @indexes.each do |idx|
         key = stdlib_facts_key(idx) || next
-        next if @stdlib_facts.has_key?(key) || @stdlib_exports.has_key?(key)
+        next if @stdlib_facts.has_key?(key) || @stdlib_exports.has_key?(key) || @stdlib_restoring.includes?(key)
         export = @stdlib_exports[key] = Compiler::StdlibExport.new(toolchain_in(idx.project.root).crystal, idx.project.stdlib_dir.not_nil!)
         target = idx.project.target_triple
         spawn(name: "clear-ls-stdlib-facts") do
@@ -168,13 +170,26 @@ module ClearLS::LSP
       end
     end
 
-    # Cached stdlib facts of *idx* (this session's, else the global
-    # pack's).
+    # Cached stdlib facts of *idx*: this session's, else the global
+    # pack's, whose headers are parsed on a thread of its own first (the
+    # index applies them when they arrive).
     private def restore_stdlib_facts(idx : Workspace::Index) : Nil
       key = stdlib_facts_key(idx) || return
-      facts = @stdlib_facts[key]? || idx.store.try(&.read_stdlib_facts(idx.project.target_triple)) || return
-      @stdlib_facts[key] = facts
-      idx.stdlib_facts = facts
+      if facts = @stdlib_facts[key]?
+        idx.stdlib_facts = facts
+        return
+      end
+      return if @stdlib_exports.has_key?(key) || @stdlib_restoring.includes?(key)
+      facts = idx.store.try(&.read_stdlib_facts(idx.project.target_triple)) || return
+      @stdlib_restoring << key
+      spawn(name: "clear-ls-stdlib-facts") do
+        done = Channel(Nil).new(1)
+        Fiber::ExecutionContext::Isolated.new("clear-ls-stdlib-facts") { facts.prepare; done.send(nil) }
+        done.receive
+        @stdlib_restoring.delete(key)
+        @stdlib_facts[key] = facts
+        @indexes.each { |i| i.stdlib_facts = facts if stdlib_facts_key(i) == key }
+      end
     end
 
     # Takes the facts from one check. A section that the compile did not

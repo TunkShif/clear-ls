@@ -4,6 +4,9 @@
 #
 #   bin/probes/types_dump ROOT PREFIX > out.txt
 #
+# With STDLIB_FACTS=1, the stdlib's compiler facts are exported first and
+# applied (Phase 20).
+#
 # Build the old revision in a `git worktree`, never with
 # `git checkout REV -- src` (it overwrites uncommitted work).
 require "../../src/clear_ls"
@@ -13,6 +16,12 @@ vfs = ClearLS::VFS.new
 idx = ClearLS::Workspace::Index.new(proj, vfs)
 ::Log.setup(:error)
 idx.load
+if ENV["STDLIB_FACTS"]?
+  export = ClearLS::Compiler::StdlibExport.new(ENV["CRYSTAL"]? || "crystal", proj.stdlib_dir.not_nil!)
+  idx.stdlib_facts = export.run || abort "stdlib facts export failed"
+  t = Time.measure { idx.def_map }
+  STDERR.puts "stdlib facts: #{idx.stdlib_facts.methods.size} methods, #{idx.fact_members} members applied, first DefMap #{t.total_milliseconds.round} ms"
+end
 # One Typing per program view (a stdlib file outside the project's
 # require closure is a program of its own).
 typings = {} of UInt64 => ClearLS::IDE::Typing

@@ -80,8 +80,15 @@ module ClearLS::Workspace
     end
 
     # The stdlib's compiler facts (`Compiler::StdlibExport`), shared by
-    # the indexes of one stdlib and target.
-    property stdlib_facts = CompilerFacts.new
+    # the indexes of one stdlib and target. Applied before the entry
+    # facts.
+    getter stdlib_facts = CompilerFacts.new
+
+    def stdlib_facts=(facts : CompilerFacts) : Nil
+      return if facts == @stdlib_facts
+      @stdlib_facts = facts
+      invalidate_maps
+    end
 
     # The project view's DefMap.
     def def_map : Semantics::DefMap
@@ -277,9 +284,11 @@ module ClearLS::Workspace
         map = Semantics::DefMap.new(@project.flags)
         visible = files_of(view)
         @entries.each { |id, e| map.add_file(id, e.items) if visible.includes?(id) }
-        unless @facts.empty?
+        unless @facts.empty? && @stdlib_facts.empty?
           elapsed = Time.measure do
-            @fact_members = @facts.apply(map, ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }, ->saved_text(String), visible)
+            file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
+            @fact_members = @stdlib_facts.apply(map, file_id, ->saved_text(String), visible) +
+                            @facts.apply(map, file_id, ->saved_text(String), visible)
           end
           Log.debug { "applied compiler facts: #{@fact_members} members in #{elapsed.total_milliseconds.round(1)}ms" }
         end

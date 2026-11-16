@@ -3583,6 +3583,43 @@ Steps (one commit each):
    Marten and Athena, `book_diff.py`: no regressions allowed. LSP
    probe: hover and completion on `Color::Red.to_i8`, `1 + 2`,
    `HTTP::Client.get`, `Log.info`, `"x".colorize.red`.
+   *Done (0.19.8):* the plan's "`primitive_op` no longer runs" was
+   wrong: with an unknown argument every `Int32#-` fact fits, and
+   `n -= x` became `Int32 | Float32 | Float64` (38 locals in the
+   stdlib). `Infer#builtin_return`: when every candidate is a compiler
+   fact, the built-in rules (`primitive_op`, `generated_method`) answer
+   first; facts still give hover, completion and definition. Also
+   fixed after the first types diff:
+   - Defs in a `{% begin %}` (`File.open`, Phase 19) are located by the
+     compiler at the `{%`; their facts were added next to the source
+     items, and `File.open(...)` became unknown. A fact at a `{%` now
+     matches items up to the matching `{% end %}` (`gaps` and
+     `declared?`; block ends cached per `LineIndex`).
+   - Ivars typed by a restricted `initialize(@x : T)` or
+     `&@blk : T -> U` param took a second type from the facts
+     (`Proc(T, U)` next to `T -> U`): the param wins now.
+   - The headers of 7.5k facts take ~150 ms to parse: parsed on an
+     `Isolated` context before the facts reach the index (export and
+     pack restore), not on the first request.
+   - Hover says "reported by the compiler" (stdlib facts don't come
+     from a check).
+
+   Types diff (same binary, `STDLIB_FACTS=1` on `types_dump`):
+
+   | | regressed | improved | changed |
+   |---|---|---|---|
+   | stdlib | 0 | 210 | 38 (dwarf `read` → `Bytes`, `Pointer(T)` bound, union order) |
+   | clear-ls | 0 | 12 | 2 (union order) |
+   | Marten | 0 | 0 | 6 (union order; `count += <unknown>` adds `Float32 \| Float64` to an existing `Int64 \| Big*` union) |
+   | Athena framework / validator | 0 | 0 / 2 | 0 / 1 (union order) |
+
+   `book_diff.py`: no mismatch, same output with and without. Apply
+   cost (`bin/probes/stdlib_facts --apply`): Marten +10 MB GC heap
+   (68 → 78 MB), DefMap rebuild 49 ms vs 41 ms without, first build
+   +150 ms (headers, off the request thread now). LSP probe: `to_i8`
+   → `Int8`, `1 + 2` → `Int32`, `HTTP::Client.get` → `Response`,
+   `Log.info` overloads, `red?` → `Bool`; `"x".colorize.red` has hover
+   but no type (the fact has no return type, known limitation).
 5. **Enum predicates as items** (decision 7). Specs: completion on an
    enum value lists `red?`; `@[Flags]` has `none?`, not `all?`; a
    plain enum with `All` has `all?`; hover and definition go to the
@@ -3623,6 +3660,12 @@ Known limitations (documented in step 8, not fixed):
   project types.
 - Facts from a loop point to the loop line (column of `{%`) and have
   no doc comments.
+- **Facts have no body:** a generated method without a written return
+  type has no type (`Colorize::Object#red`, enum predicates outside
+  the built-in rule).
+- A call whose candidates mix source defs and facts with an unknown
+  argument joins every return type (Marten `count += x` with `big`
+  loaded).
 
 Out of scope: macro-generated types, constants and aliases (facts
 carry methods and ivars only); project macros that define methods are

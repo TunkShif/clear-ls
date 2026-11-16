@@ -237,6 +237,30 @@ describe "ClearLS::Workspace::CompilerFacts.gaps" do
   end
 end
 
+describe "ClearLS::Workspace::CompilerFacts macro blocks and params" do
+  it "treats defs inside a {% begin %} as declared at its {%" do
+    text = "class File\n  {% begin %}\n    def self.open(x : Int32) : Int32\n    end\n  {% end %}\nend\n"
+    facts = [Exporter::MethodFact.new("File", true, "public", "/s/f.cr", 2, 3, "open(x : Int32) : Int32")]
+    ClearLS::Workspace::CompilerFacts.gaps(facts, ->(_p : String) { text.as(String?) }).should be_empty
+    map = ClearLS::Semantics::DefMap.new
+    file = ClearLS::FileId.new(0)
+    map.add_file(file, ClearLS::Items::Lower.lower(ClearLS::Syntax::Parser.new.parse(text)))
+    ClearLS::Workspace::CompilerFacts.new(facts).apply(map, ->(_p : String) { file }, ->(_p : String) { text.as(String?) }).should eq 0
+  end
+
+  it "keeps ivar types from restricted initialize params, block params too" do
+    text = "class It(T, U)\n  def initialize(@p : T, &@blk : T -> U)\n  end\nend\n"
+    map = ClearLS::Semantics::DefMap.new
+    file = ClearLS::FileId.new(0)
+    map.add_file(file, ClearLS::Items::Lower.lower(ClearLS::Syntax::Parser.new.parse(text)))
+    facts = ClearLS::Workspace::CompilerFacts.new([] of Exporter::MethodFact, [
+      Exporter::IvarFact.new("It", "@p", "T"),
+      Exporter::IvarFact.new("It", "@blk", "Proc(T, U)"),
+    ])
+    facts.apply(map, ->(_p : String) { file }, ->(_p : String) { text.as(String?) }).should eq 0
+  end
+end
+
 describe "Exporter.stdlib_program" do
   it "requires every top-level stdlib file except those that don't compile alone" do
     dir = File.tempname("clear-ls-stdlib")

@@ -1,10 +1,12 @@
 # Runs the stdlib export (Phase 20) and prints its size: facts before and
-# after the gap filter, by file, and the encoded pack size.
+# after the gap filter, by file, and the encoded pack size. With --apply
+# ROOT: the GC heap and time of ROOT's index with and without them.
 #
-#   bin/probes/stdlib_facts [STDLIB_DIR] [--prelude]
+#   bin/probes/stdlib_facts [STDLIB_DIR] [--prelude] [--apply ROOT]
 require "../../src/clear_ls"
 include ClearLS
 
+apply_root = ARGV.index("--apply").try { |i| ARGV.delete_at(i); ARGV.delete_at(i) }
 stdlib = ARGV.find { |a| !a.starts_with?("--") } || Workspace::Project.detect(Dir.current).stdlib_dir || abort "no stdlib"
 crystal = ENV["CRYSTAL"]? || "crystal"
 
@@ -38,3 +40,25 @@ path = File.tempname("stdlib-facts", ".pack")
 w.write(path)
 puts "export: #{t.total_seconds.round(2)} s, #{facts.methods.size} methods, #{facts.ivars.size} ivars, pack #{File.size(path) // 1024} KiB"
 File.delete(path)
+
+if root = apply_root
+  heap = -> { GC.collect; GC.stats.heap_size // 1048576 - GC.stats.free_bytes // 1048576 }
+  project = Workspace::Project.detect(root)
+  idx = Workspace::Index.new(project, VFS.new)
+  idx.load
+  idx.def_map
+  before = heap.call
+  t = Time.measure do
+    idx.stdlib_facts = facts
+    idx.def_map
+  end
+  after = heap.call
+  # A rebuild (as after a declaration edit): headers are parsed once per
+  # facts object.
+  idx.facts = Workspace::CompilerFacts.new([Compiler::Exporter::MethodFact.new("", false, "public", "/none.cr", 1, 1, "x()")])
+  t2 = Time.measure { idx.def_map }
+  idx.facts = Workspace::CompilerFacts.new
+  idx.stdlib_facts = Workspace::CompilerFacts.new
+  t3 = Time.measure { idx.def_map }
+  puts "apply on #{root}: #{idx.fact_members} members; first DefMap #{t.total_milliseconds.round} ms, rebuild #{t2.total_milliseconds.round} ms (#{t3.total_milliseconds.round} ms without facts); heap #{before} -> #{after} MB"
+end

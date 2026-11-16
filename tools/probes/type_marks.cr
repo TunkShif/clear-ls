@@ -2,7 +2,8 @@
 # printed like the compiler prints types (`@LINE Type`), for diffing with
 # the output of the `__t` macro in tools/fixtures/book/src/h.cr:
 #
-#   bin/probes/type_marks ROOT FILE...
+#   bin/probes/type_marks ROOT FILE...       (STDLIB_FACTS=1: with the
+#                                            stdlib's compiler facts)
 #   crystal build --no-codegen FILE    # prints the compiler's `@LINE Type`
 #
 # Unknown prints `?`. One line per marker (the compiler prints one per
@@ -16,6 +17,10 @@ vfs = VFS.new
 idx = Workspace::Index.new(proj, vfs)
 ::Log.setup(:error)
 idx.load
+# STDLIB_FACTS=1: with the stdlib's compiler facts (Phase 20).
+if ENV["STDLIB_FACTS"]?
+  idx.stdlib_facts = Compiler::StdlibExport.new(ENV["CRYSTAL"]? || "crystal", proj.stdlib_dir.not_nil!).run || abort "stdlib facts export failed"
+end
 # One Typing per program view (a stdlib file outside the project's
 # require closure is a program of its own).
 typings = {} of UInt64 => IDE::Typing

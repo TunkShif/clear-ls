@@ -1801,11 +1801,8 @@ module ClearLS::Types
         end
       end
       @resolutions[e.id] = res
-      if res.candidates.empty? && (prim = primitive_op(receiver_type, name, args))
-        return prim
-      end
-      if res.candidates.empty? && (gen = generated_method(receiver_type, name, args))
-        return gen
+      if b = builtin_return(res, receiver_type, name, args)
+        return b
       end
       if (u = type_union_op(receiver_type, name, args))
         return u
@@ -2779,8 +2776,23 @@ module ClearLS::Types
     private def call_return(recv : TyId, name : String, args : Array(TyId), block_ret : TyId?) : TyId?
       return nil if @table.unknown?(recv)
       site = CallSite.new(args.map { |a| CallArg.new(a) }, [] of {String, CallArg}, false, false)
-      t = return_type_of(resolver.resolve(method_groups(recv, name), site), block_ret)
+      res = resolver.resolve(method_groups(recv, name), site)
+      if b = builtin_return(res, recv, name, args)
+        return b
+      end
+      t = return_type_of(res, block_ret)
       @table.unknown?(t) ? nil : t
+    end
+
+    # Type from the built-in rules (number operators, enum predicates,
+    # `Proc#call`) when the call has no candidate from source. Compiler
+    # facts (the stdlib export) give these methods as candidates with no
+    # body and often no return type: the rules still type them (`1 + x`
+    # with `x` unknown is Int32, not the union of every overload's
+    # return).
+    private def builtin_return(res : CallResolution, recv : TyId, name : String, args : Array(TyId)) : TyId?
+      return nil unless res.candidates.all?(&.match.site.item.origin.compiler?)
+      primitive_op(recv, name, args) || generated_method(recv, name, args)
     end
 
     private def element_type(t : TyId) : TyId

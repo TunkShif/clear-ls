@@ -42,14 +42,44 @@ module ClearLS::Workspace
       methods.select do |f|
         index, items = files.fetch(f.file) { files[f.file] = file_items(f.file, text) } || next false
         offset = index.offset(LineCol.new((f.line - 1).to_u32, (f.column - 1).to_u32), PositionEncoding::UTF32)
+        block_end = macro_block_end(index.text, offset)
         name = f.header[/\A[^(\s]+/]? || next false
         names = f.class_level && name == "new" ? {"new", "initialize"} : {name, name}
         items.none? do |it|
-          next false unless names.includes?(it.name) && it.range.start <= offset < Math.max(it.range.end, it.range.start + 1)
+          next false unless names.includes?(it.name) && at?(it, offset, block_end)
           # A `lib`'s funs are listed as both instance and class methods.
           it.kind.fun? || (it.kind.def? && (it.name == "initialize" || it.signature.try(&.receiver).nil? != f.class_level))
         end
       end
+    end
+
+    # The item is around *offset*, or inside the macro block starting
+    # there (ending at *block_end*).
+    protected def self.at?(item : Items::Item, offset : UInt32, block_end : UInt32?) : Bool
+      return true if item.range.start <= offset < Math.max(item.range.end, item.range.start + 1)
+      !block_end.nil? && offset <= item.range.start < block_end
+    end
+
+    # End of the `{% begin/if/unless/for %} ... {% end %}` block whose
+    # `{%` is at *offset*: the compiler locates the methods a block
+    # defines at its `{%` (`File.open` in a `{% begin %}`), while source
+    # items start at the `def` inside. Nil when no block starts there.
+    protected def self.macro_block_end(text : String, offset : UInt32) : UInt32?
+      return nil unless text.byte_slice?(offset, 2) == "{%"
+      depth = 0
+      pos = offset.to_i32
+      while (open = text.byte_index("{%", pos)) && (close = text.byte_index("%}", open + 2))
+        word = text.byte_slice(open + 2, close - open - 2).lstrip[/\A[a-z]+/]?
+        case word
+        when "begin", "if", "unless", "for" then depth += 1
+        when "end"
+          depth -= 1
+          return (close + 2).to_u32 if depth == 0
+        end
+        return nil if depth == 0 # a statement tag: no block
+        pos = close + 2
+      end
+      nil
     end
 
     private def self.file_items(path : String, text : String -> String?) : {LineIndex, Array(Items::Item)}?
@@ -87,7 +117,7 @@ module ClearLS::Workspace
         next if visible && !visible.includes?(file)
         offset = index.offset(LineCol.new((f.line - 1).to_u32, (f.column - 1).to_u32), PositionEncoding::UTF32)
         item = method_item(parsed, f, index, offset)
-        next if declared?(map, owner, file, item, offset)
+        next if declared?(map, owner, file, item, offset, f.file, index)
         map.add_synthetic(owner, file, item)
         added += 1
       end
@@ -100,10 +130,13 @@ module ClearLS::Workspace
         # fields are indexed from source.
         next unless map[owner].kind.class? || map[owner].kind.struct?
         next if map.ancestors(owner).any? { |a| a != owner && ivar_owners[f.name].includes?(a) }
-        # Declared ivars win; ivars typed only from `@x = v` assignments
-        # (in defs, `Origin::Assigned`, or in the type body) take the
-        # compiler's type too.
-        next if map.ancestors(owner).any? { |a| map[a].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && !s.item.origin.assigned_or_param? && !s.item.initializer? } }
+        # Declared ivars win (`@x : T`, accessor macros, a restricted
+        # `initialize(@x : T)` param); ivars typed only from `@x = v`
+        # assignments (in defs, `Origin::Assigned`, or in the type body)
+        # take the compiler's type too.
+        next if map.ancestors(owner).any? { |a| map[a].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && typed_in_source?(s.item) } }
+        # `&@block : T -> U` makes no ivar item.
+        next if map.ancestors(owner).any? { |a| map[a].members["initialize"]?.try &.any? { |s| s.item.signature.try &.params.any? { |p| p.name == f.name && p.restriction } } }
         info = map[owner]
         site = info.sites.first? || next
         next if visible && !visible.includes?(site.file)
@@ -113,6 +146,11 @@ module ClearLS::Workspace
         added += 1
       end
       added
+    end
+
+    private def typed_in_source?(item : Items::Item) : Bool
+      return item.detail.try(&.starts_with?(": ")) || false if item.origin.param?
+      !item.origin.assigned? && !item.origin.compiler? && !item.initializer?
     end
 
     private def line_index(path : String, text : String -> String?) : LineIndex?
@@ -138,9 +176,19 @@ module ClearLS::Workspace
     # Line index per fact file, keyed by modification time (nil: the text
     # no longer matches the facts).
     @lines = {} of String => {Time?, LineIndex?}
+    # `.macro_block_end` by file and offset, for one `LineIndex` of it:
+    # thousands of facts share one block (`primitives.cr`).
+    @block_ends = {} of String => {LineIndex, Hash(UInt32, UInt32?)}
 
     private def parse_headers : Array(Items::Item?)
       @headers ||= parse_headers_uncached
+    end
+
+    # Parses the headers now (~150 ms for the stdlib's 7.5k): call it off
+    # the request thread before handing the facts to an index.
+    def prepare : self
+      parse_headers
+      self
     end
 
     private def parse_headers_uncached : Array(Items::Item?)
@@ -177,12 +225,15 @@ module ClearLS::Workspace
     # the `initialize` a generated `new` comes from. Compiler sites don't
     # count: overloads from one `{% for %}` share a location (exact
     # duplicate facts are removed before `apply`).
-    private def declared?(map : Semantics::DefMap, owner : Semantics::TypeId, file : FileId, item : Items::Item, offset : UInt32) : Bool
+    private def declared?(map : Semantics::DefMap, owner : Semantics::TypeId, file : FileId, item : Items::Item, offset : UInt32, path : String, index : LineIndex) : Bool
       class_level = !item.signature.try(&.receiver).nil?
       names = [Semantics::DefMap.member_key(item.name, class_level)]
       names << "initialize" if class_level && item.name == "new"
+      cached = @block_ends[path]?
+      ends = cached && cached[0].same?(index) ? cached[1] : (@block_ends[path] = {index, {} of UInt32 => UInt32?})[1]
+      block_end = ends.fetch(offset) { ends[offset] = CompilerFacts.macro_block_end(index.text, offset) }
       names.any? do |key|
-        map[owner].members[key]?.try &.any? { |s| !s.item.origin.compiler? && s.file == file && s.item.range.start <= offset < Math.max(s.item.range.end, s.item.range.start + 1) }
+        map[owner].members[key]?.try &.any? { |s| !s.item.origin.compiler? && s.file == file && CompilerFacts.at?(s.item, offset, block_end) }
       end
     end
 

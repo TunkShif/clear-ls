@@ -46,7 +46,7 @@ module ClearLS::Compiler
       methods = parsed.methods || return nil
       ivars = parsed.ivars || return nil
       gaps = Workspace::CompilerFacts.gaps(methods, ->(path : String) { File.read(path) if File.file?(path) })
-      Workspace::CompilerFacts.snapshot(gaps, ivars)
+      Workspace::CompilerFacts.snapshot(gaps, ivars).prepare
     rescue ex
       Log.error(exception: ex) { "stdlib facts: cannot read the export" }
       nil
