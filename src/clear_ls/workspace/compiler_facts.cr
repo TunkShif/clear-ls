@@ -136,13 +136,15 @@ module ClearLS::Workspace
 
     # Already known from source: a member of the same name declared around
     # the location (a source def, or a known macro's synthesised def), or
-    # the `initialize` a generated `new` comes from.
+    # the `initialize` a generated `new` comes from. Compiler sites don't
+    # count: overloads from one `{% for %}` share a location (exact
+    # duplicate facts are removed before `apply`).
     private def declared?(map : Semantics::DefMap, owner : Semantics::TypeId, file : FileId, item : Items::Item, offset : UInt32) : Bool
       class_level = !item.signature.try(&.receiver).nil?
       names = [Semantics::DefMap.member_key(item.name, class_level)]
       names << "initialize" if class_level && item.name == "new"
       names.any? do |key|
-        map[owner].members[key]?.try &.any? { |s| s.file == file && s.item.range.start <= offset < Math.max(s.item.range.end, s.item.range.start + 1) }
+        map[owner].members[key]?.try &.any? { |s| !s.item.origin.compiler? && s.file == file && s.item.range.start <= offset < Math.max(s.item.range.end, s.item.range.start + 1) }
       end
     end
 

@@ -168,6 +168,20 @@ describe ClearLS::Workspace::CompilerFacts do
     foo.members["c"].size.should eq 1
     foo.members["@z"].first.item.detail.should eq "String"
   end
+
+  it "keeps overloads that share one location" do
+    text = "class Foo\n  {% for t in [Int32, String] %}\n    def add(x : {{t}}); end\n  {% end %}\nend\n"
+    map = ClearLS::Semantics::DefMap.new
+    file = ClearLS::FileId.new(0)
+    map.add_file(file, ClearLS::Items::Lower.lower(ClearLS::Syntax::Parser.new.parse(text)))
+    facts = ClearLS::Workspace::CompilerFacts.new([
+      Exporter::MethodFact.new("Foo", false, "public", "/w/a.cr", 2, 3, "add(x : Int32)"),
+      Exporter::MethodFact.new("Foo", false, "public", "/w/a.cr", 2, 3, "add(x : String)"),
+    ], [] of Exporter::IvarFact)
+    facts.apply(map, ->(_p : String) { file }, ->(_p : String) { text.as(String?) }).should eq 2
+    adds = map[map.lookup_path("Foo").not_nil!].members["add"]
+    adds.compact_map(&.item.signature.try(&.params.first.restriction)).should eq ["Int32", "String"]
+  end
 end
 
 describe "ClearLS::Workspace::CompilerFacts digests" do

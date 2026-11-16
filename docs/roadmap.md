@@ -3481,7 +3481,8 @@ Steps (one commit each):
 1. **Overloads from one location** (decision 6). Spec: a project
    class with `{% for t in [Int32, String] %} def add(x : {{t}})`
    gives two `add` overloads (completion `+1 overloads`, signature
-   help). Patch bump.
+   help). Patch bump. *Done (0.19.5):* signature help also removed
+   duplicates by location; it now compares declarations.
 2. **Ivar facts** (decision 8). Specs: `UsesGen` above gets
    `@g : Gen(Int32)`; a generic `Gen(T)` with `@x : T` from a param
    gets a fact whose type resolves to the type param (if not, ivars

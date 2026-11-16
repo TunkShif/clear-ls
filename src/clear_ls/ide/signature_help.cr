@@ -33,7 +33,7 @@ module ClearLS::IDE
       res = inf.resolutions[call.id]? || inf.resolve_call(call)
       viable = res.matches
       rest = res.family.reject { |m| viable.any? { |v| same_site?(v, m) } }
-      ordered = (viable + rest).uniq { |m| {m.site.file, m.site.item.range.start} }.first(MAX_SIGNATURES)
+      ordered = (viable + rest).uniq { |m| {m.site.file, m.site.item.object_id} }.first(MAX_SIGNATURES)
       return nil if ordered.empty?
       sigs = ordered.map { |m| signature_info(m, ctx) }
       SignatureHelpResult.new(sigs, 0)
@@ -48,8 +48,10 @@ module ClearLS::IDE
       res.candidates.empty? ? res.family : res.matches
     end
 
+    # Same declaration. Not by location: overloads from one `{% for %}`
+    # share it.
     private def same_site?(a : Types::MethodMatch, b : Types::MethodMatch) : Bool
-      a.site.file == b.site.file && a.site.item.range == b.site.item.range
+      a.site.file == b.site.file && a.site.item.same?(b.site.item)
     end
 
     # Parses the patched buffer and finds the call whose `(` is ctx's.

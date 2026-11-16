@@ -26,12 +26,17 @@ describe "compiler facts" do
         def label_size
           @label.size
         end
+
+        {% for t in [Int32, String] %}
+          def add(x : {{t}}) : Nil; end
+        {% end %}
       end
 
       b = Crate.new
       w = b.width
       p = b.plugged
       puts w, p, b.label_size
+      b.add(1)
       CR
   }
 
@@ -59,6 +64,11 @@ describe "compiler facts" do
       # Generated method: definition goes to the generating code.
       defn = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/x.cr", "b.width", 2)})
       defn[0]["range"]["start"].should eq JSON.parse(%({"line":8,"character":2})) # the {% for %}
+      # Overloads from one `{% for %}` location stay apart.
+      add = c.completion_items("src/x.cr", c.pos("src/x.cr", "b.add", 2)).find! { |i| i["label"] == "add" }
+      add["detail"].as_s.should contain "(+1 overloads)"
+      sig = c.request("textDocument/signatureHelp", {textDocument: {uri: u}, position: c.pos("src/x.cr", "b.add(1)", 6)})
+      sig["signatures"].as_a.map(&.["label"].as_s).sort!.should eq ["add(x : Int32) : Nil", "add(x : String) : Nil"]
     end
   end
 
