@@ -3653,6 +3653,13 @@ Steps (one commit each):
    hover on `request.path` gives `HTTP::Request#path() : String`,
    definition goes to the stdlib's `http/request.cr`.
 7. **Builtins spec** (decision 9).
+   *Done:* `spec/compiler/builtins_spec.cr` (`Exporter.source(nil,
+   fileless: true)`). Crystal 1.22.2 defines three shapes with no
+   location: `self.allocate()` on every class and struct (319 in a
+   prelude program; the listed gap), and per enum `self.new(value :
+   <base>)` and `value()` (51 each; typed by `Infer` rules). Enum
+   predicates and `Proc#call` have locations, so they are not in the
+   list.
 8. **Docs.** architecture.md (compiler facts, known limitations),
    persistent-cache.md (§Compiler facts: the stdlib pack), gotchas.md,
    status.md; `settings-doc` after the `compiler.*` doc text changes.
