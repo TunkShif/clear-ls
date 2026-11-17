@@ -1,0 +1,5 @@
+name: constants
+version: 0.1.0
+targets:
+  constants:
+    main: src/app.cr

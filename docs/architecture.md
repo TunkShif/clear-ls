@@ -299,6 +299,25 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - `DefMap#lookup_path_raw` follows an alias in the middle of a path
   (`ADI::Register`), as the compiler does.
 
+### Constants, docs, generic class methods (Phase 22)
+
+- `TypeInfo#const_hover` (first in the hover chain): `NAME : T` from
+  `Infer#constant_type`, the value's first line, the doc.
+  `Types::CompilerConstants`: the 15 constants of
+  `compiler/crystal/program.cr`, used by `Infer#const_type` after the
+  source lookup, `Analysis#compiler_constant_at` and
+  `Completion#type_items`; a source declaration wins.
+- `Infer#open_owner_params`: a class method called on a bare generic
+  (`Array.new(3) { "x" }`) binds the owner's params from the
+  arguments (`arg_bindings`, through a generic ancestor with
+  `as_ancestor`) and the block's value (`free_var_bindings`); with an
+  argument of unknown type they stay unknown (`close_owner_params`).
+  `Param#call_name` drops `@`/`@@` (named args to `@x` params).
+- Docs: `:ditto:` in `Items::Lower#doc_for` (the last doc of any def,
+  macro, fun, constant or `$var`, as `check_ditto`); `IDE::Docs.for`
+  for everything shown (`:nodoc:`, `:showdoc:`, `:inherit:`, a
+  doc-less def from the previous overload or the ancestor).
+
 ### C bindings (Phase 18)
 
 - `Project.with_target_path` / `lib_c_target`: `lib_c/<arch>-<os>` on

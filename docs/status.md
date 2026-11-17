@@ -76,11 +76,13 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 22 (steps 1–5 of 6 done, 0.21.6) — constant hover (type + value),
-  compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
-  generic args from class-method calls, named args to `@ivar` params
-  ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
-- **Branch:** `dev/next` (Phase 19–21 work after the earlier phases were
+- **Next:** Phase 22 macOS verification, then 0.22.0 (steps 1–6 done
+  on Linux, 0.21.6: constant hover with type and value, compiler
+  constants, owner type params from class-method calls, named args to
+  `@ivar` params, doc directives;
+  [roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods-done)).
+  No phase planned after it yet.
+- **Branch:** `dev/next` (Phase 19–22 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
   commits consolidated); `GRAMMAR_REPO`/`GRAMMAR_REV` pin it (0.19.4).
@@ -107,6 +109,9 @@ Then read [architecture.md](architecture.md) for the code map and
 Known gaps relevant to the next phases (full lists under each phase in the
 roadmap and in [architecture.md](architecture.md#known-limitations)):
 
+- A block on a union receiver takes the block arguments of the union's
+  first member (found in Phase 22 step 1; Marten `template/context.cr`,
+  `v` changes between runs with the union order).
 - Language parity: `tools/book_diff.py` must stay free of mismatches;
   new deviations need a `# cls:` marker and a book-gaps.md entry.
 - Diagnostics describe saved files only (compiler limitation).

@@ -3976,7 +3976,7 @@ Not done: a proc typedef (`type Cb = Int32 -> Void`) converts to
 typed by the proc type kind, not the `Proc` struct's methods. No such
 typedef in the stdlib, Marten or Athena.
 
-### Phase 22 — constant hover, compiler constants, doc directives, generic class methods
+### Phase 22 — constant hover, compiler constants, doc directives, generic class methods (done)
 
 Found in use after Phase 19 step 3 (0.18.1, `dev/next` at `332963d`).
 Planned after Phase 21. Probed with `tools/lsp_client.py` on a loose
@@ -4250,6 +4250,16 @@ Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
    the build key already changes with the commit.
 6. **Verification and docs.** The LSP probe and Neovim check below,
    architecture.md, status.md; Linux and macOS. 0.22.0.
+   *Done on Linux (0.21.6):* Neovim check `constants`
+   (`tools/fixtures/constants`): `ARGV : Array(String)`, `STDIN`,
+   `PROGRAM_NAME`, `ARGC_UNSAFE`, `Crystal::VERSION`, `words :
+   Array(String)`, `box : P1(Int32)`, the `sprintf` pair with the same
+   doc; `make nvim-check` 15 checks pass, completion times unchanged
+   (`Docs.for` per item). `make spec` 475 examples. Types diff of the
+   phase against 0.21.1: no regressions; stdlib 2 improved, 4 changed
+   (`Range(Int32, Int32)`), clear-ls 2 (`Array(String)`), Marten 2
+   (`lines`; plus union orders). `book_diff.py` unchanged (543/565, 22
+   accepted). **macOS not verified.**
 Verification: specs per step; the table above as a fixture (each row
 matches the compiler or stays a listed gap); LSP probe on `ARGV`,
 `STDIN`, `PROGRAM_NAME`, `ARGC_UNSAFE`, `Crystal::VERSION`, the

@@ -51,7 +51,10 @@ guessing from names. Wrong answers do more damage than missing ones.
 
 - **Hover**: the inferred types of locals, resolved method signatures, and
   inferred return types of methods that don't declare one. On a saved file,
-  hover adds local types confirmed by the compiler.
+  hover adds local types confirmed by the compiler. Constants show their
+  type, then their value (`ARGV : Array(String)`). Docs follow the
+  `crystal docs` rules: `:ditto:`, `:inherit:`, `:nodoc:`, and an
+  undocumented override shows its ancestor's doc.
 - **Inlay hints**: types of locals, block parameters and inferred return
   types. Each kind can be turned on or off, and types written as an `alias`
   are shown by the alias's name.
@@ -71,7 +74,9 @@ guessing from names. Wrong answers do more damage than missing ones.
   `lib_c/<arch>-<os>`, as in the compiler.
 - **Compiler built-ins**: hover on `sizeof`, `pointerof`, `typeof` & co.,
   `x.is_a?`, `as`, `nil?`, and on `Void` / `NoReturn`, with the docs of the
-  stdlib's `docs_pseudo_methods.cr`; types print as `Pointer(Void)`.
+  stdlib's `docs_pseudo_methods.cr`; types print as `Pointer(Void)`. The
+  constants the compiler defines (`Crystal::VERSION`, `ARGC_UNSAFE`) have
+  a type, a hover and completion.
 - **Semantic tokens** for parameters, locals, instance variables, types and
   declarations.
 
