@@ -358,7 +358,7 @@ the roadmap):
   have no doc.
 - A `lib` typedef (`type SemT = Int`) has only the members that facts
   give it (the target's macro-made methods, e.g. `+`), not the
-  target's source defs (`abs`).
+  target's source defs (`null?` on `type IconvT = Void*`).
 - The stdlib export compiles the whole stdlib at once: a stdlib
   `{% if %}` that depends on another loaded file could give a fact that
   is wrong for a program that doesn't load that file (not seen yet). A

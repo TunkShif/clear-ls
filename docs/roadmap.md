@@ -3684,8 +3684,8 @@ Steps (one commit each):
    | export, pack | 3.7 s, 223 KiB | 2.2 s, 223 KiB |
    | Marten files, first DefMap with facts | 1,997, 48 ms | 1,981, 42 ms |
 
-   The +239 on macOS is `LibC::SemT`: `type SemT = Int` on darwin (a
-   union on Linux). A lib typedef has every method of its target in
+   The +239 on macOS is `LibC::SemT`: `type SemT = Int` on darwin
+   (`UInt64[4]` on Linux). A lib typedef has every method of its target in
    macros, so the compiler lists the 239 `Int32` operators again on
    `SemT` (Linux: `Pointer#hash` on 13 pointer typedefs such as
    `LibC::IconvT`). They are kept: the compiler accepts them
@@ -3720,8 +3720,9 @@ Known limitations (documented in step 8, not fixed):
   no doc comments.
 - Found on macOS: **a `lib` typedef has no members of its target**
   (older than Phase 20). `type SemT = Int` gets the target's
-  macro-made methods as facts (`sem + sem`), but not its source defs
-  (`sem.abs` is unknown); the compiler has both.
+  macro-made methods as facts (`sem + sem`), but not its source defs:
+  `ptr.null?` on `type IconvT = Void*` is unknown; the compiler finds
+  both on the target (with `self` = the typedef).
 - **Facts have no body:** a generated method without a written return
   type has no type (`Colorize::Object#red`, enum predicates outside
   the built-in rule).
