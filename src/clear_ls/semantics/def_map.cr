@@ -136,6 +136,12 @@ module ClearLS::Semantics
           info.type_params.concat(h.type_params) if info.type_params.empty?
           h.superclass.try { |s| info.superclass_refs << {s, site} }
         end
+        # A `lib` typedef acts as a subtype of its target: calls find the
+        # target's methods (with `self` = the typedef), and it matches
+        # the target's restrictions.
+        if item.kind.type_def? && (d = item.detail)
+          info.superclass_refs << {DefMap.typedef_target(d), site}
+        end
         item.includes.each { |i| info.include_refs << {i, site} }
         item.extends.each { |e| info.extend_refs << {e, site} }
         item.children.each { |child| add_item(file, child, target) }
@@ -423,6 +429,51 @@ module ClearLS::Semantics
         end
       end
       result
+    end
+
+    # The target of `type T = ...` in a `lib` in Crystal form: `X*` →
+    # `Pointer(X)`, `X[N]` → `StaticArray(X, N)`, `A, B -> C` →
+    # `Proc(A, B, C)`; a name stays as written.
+    def self.typedef_target(text : String) : String
+      t = text.strip
+      while t.starts_with?('(') && t.ends_with?(')') && closing_paren(t, 0) == t.size - 1
+        t = t[1...-1].strip
+      end
+      if arrow = top_level_index(t, "->")
+        args = t[0...arrow].split(',').map(&.strip).reject(&.empty?).map { |a| typedef_target(a) }
+        ret = t[arrow + 2..].strip
+        args << (ret.empty? ? "Void" : typedef_target(ret))
+        "Proc(#{args.join(", ")})"
+      elsif t.ends_with?('*')
+        "Pointer(#{typedef_target(t[0...-1])})"
+      elsif (m = t.match(/\A(.+)\[([^\[\]]+)\]\z/))
+        "StaticArray(#{typedef_target(m[1])}, #{m[2].strip})"
+      else
+        t
+      end
+    end
+
+    private def self.closing_paren(text : String, open : Int32) : Int32?
+      depth = 0
+      text.each_char_with_index do |c, i|
+        next if i < open
+        depth += 1 if c == '('
+        depth -= 1 if c == ')'
+        return i if depth == 0
+      end
+      nil
+    end
+
+    private def self.top_level_index(text : String, needle : String) : Int32?
+      depth = 0
+      text.each_char_with_index do |c, i|
+        case c
+        when '(' then depth += 1
+        when ')' then depth -= 1
+        else          return i if depth == 0 && text[i..].starts_with?(needle)
+        end
+      end
+      nil
     end
 
     # Removes generic arguments: `Array(Int32)` → `Array`, `Foo::Bar(T)::Baz`

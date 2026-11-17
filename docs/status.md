@@ -67,14 +67,16 @@ stops mid-phase). History and per-phase details are in
 - **Also done:** hover/definition/highlight/tokens on type parameters
   and `forall` variables
   ([roadmap.md](roadmap.md#hover-and-definition-on-type-parameters-done)).
+- **Also done:** fix round after Phase 21 — `lib` typedefs act as
+  subtypes of their target: `ptr.null?` on `type IconvT = Void*`,
+  `s + 1` on `type SemT = Int` (0.21.1;
+  [roadmap.md](roadmap.md#fix-round-after-phase-21-lib-typedefs-use-their-targets-members-done)).
 - **Also done:** declarations in `{% begin %}` and macro-split
   signatures: `File.read`/`write`/`new`, `spawn`, `Socket.tcp` have
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** a fix round: `lib` typedefs use their target's members
-  (`ptr.null?` on `type IconvT = Void*`,
-  [roadmap.md](roadmap.md#fix-round-after-phase-21-lib-typedefs-use-their-targets-members)); then Phase 22 — constant hover (type + value),
+- **Next:** Phase 22 — constant hover (type + value),
   compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
   generic args from class-method calls, named args to `@ivar` params
   ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).

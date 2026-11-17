@@ -389,9 +389,10 @@ the roadmap):
   body: a generated method without a written return type has no type
   (`"x".colorize.red`). Facts from a loop point to the loop (`{%`) and
   have no doc.
-- A `lib` typedef (`type SemT = Int`) has only the members that facts
-  give it (the target's macro-made methods, e.g. `+`), not the
-  target's source defs (`null?` on `type IconvT = Void*`).
+- A proc typedef (`type Cb = Int32 -> Void`) has the `Proc` struct's
+  methods, but `cb.call` has no type. Other typedefs act as subtypes
+  of their target (`DefMap.typedef_target`); completion also lists
+  target methods that fail through the typedef (`abs`).
 - The stdlib export compiles the whole stdlib at once: a stdlib
   `{% if %}` that depends on another loaded file could give a fact that
   is wrong for a program that doesn't load that file (not seen yet). A

@@ -2171,7 +2171,13 @@ module ClearLS::Types
     private def number_name(t : TyId) : String?
       ty = @table[t]
       return nil unless ty.kind.named?
-      n = map[ty.def_id.not_nil!].full_name
+      id = ty.def_id.not_nil!
+      # A typedef (`type SemT = Int`) is a number of its target's kind.
+      4.times do
+        break unless map[id].kind.type_def?
+        id = map.superclass(id) || return nil
+      end
+      n = map[id].full_name
       INT_TYPES.includes?(n) || FLOAT_TYPES.includes?(n) ? n : nil
     end
 

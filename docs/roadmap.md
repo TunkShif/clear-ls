@@ -3719,7 +3719,8 @@ Known limitations (documented in step 8, not fixed):
 - Facts from a loop point to the loop line (column of `{%`) and have
   no doc comments.
 - Found on macOS: **a `lib` typedef has no members of its target**
-  (older than Phase 20; planned: "Fix round after Phase 21" below). `type SemT = Int` gets the target's
+  (older than Phase 20; fixed in 0.21.1: "Fix round after Phase 21"
+  below). `type SemT = Int` gets the target's
   macro-made methods as facts (`sem + sem`), but not its source defs:
   `ptr.null?` on `type IconvT = Void*` is unknown; the compiler finds
   both on the target (with `self` = the typedef).
@@ -3906,7 +3907,7 @@ Steps (one commit each):
    before check" read the log once without waiting: `none` on the
    0.19.10 run, `3 methods` (the saved facts) now, on both systems.
 
-### Fix round after Phase 21: lib typedefs use their target's members
+### Fix round after Phase 21: lib typedefs use their target's members (done)
 
 Planned after Phase 21 (found in the Phase 20 macOS verification,
 0.20.0). Writing C bindings is a common use, and a handle such as
@@ -3955,6 +3956,25 @@ bump.
 Known after the fix: completion lists target methods that fail
 through the typedef (`abs`, `to_s`): the compiler reports that only
 at the call.
+
+*Done (0.21.1):* `DefMap#add_item` adds the converted target
+(`DefMap.typedef_target`) as the typedef's superclass ref. One more
+place needed it: `Infer#number_name` (the built-in number rules, which
+type the macro-made `primitives.cr` operators without stdlib facts)
+reads the target's name, so `s + 1 : LibX::Sem` and `s.to_i64 : Int64`
+without facts. `CompilerFacts#apply` skips facts owned by a typedef.
+Specs: `spec/features/typedefs_spec.cr` (every shape but `->`; the
+fact skip, and a target's fact reaching the typedef). Neovim `ffi`:
+`h.null?` on `type Handle = Void*`, definition in `pointer.cr`. Types
+diff against 0.21.0 (stdlib with and without the facts, clear-ls,
+Marten, Athena framework / validator / http / routing): no
+regressions; clear-ls +1 (`fid` on `LibTreeSitter::TSFieldId` in
+`node.cr`); Marten 2 union orders. `book_diff.py` unchanged (543/565,
+22 accepted).
+Not done: a proc typedef (`type Cb = Int32 -> Void`) converts to
+`Proc(Int32, Void)`, but `cb.call(1)` has no type: proc calls are
+typed by the proc type kind, not the `Proc` struct's methods. No such
+typedef in the stdlib, Marten or Athena.
 
 ### Phase 22 — constant hover, compiler constants, doc directives, generic class methods
 

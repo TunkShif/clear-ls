@@ -34,6 +34,10 @@ print("hover errno (8):    " .. hover(8, 4))
 print("definition cos (17):    " .. jump(vim.lsp.buf.definition, 17, 14))
 print("definition strlen (18): " .. jump(vim.lsp.buf.definition, 18, 17))
 print("references y (12):      " .. jump(vim.lsp.buf.references, 12, 4, true))
+-- A typedef has its target's methods (`type Handle = Void*`).
+print("hover empty (31):   " .. hover(31, 3))
+print("hover null? (31):   " .. hover(31, 12))
+print("definition null? (31):  " .. jump(vim.lsp.buf.definition, 31, 12))
 
 local last = vim.api.nvim_buf_line_count(0)
 local function ask(text)

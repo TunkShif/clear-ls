@@ -22,4 +22,13 @@ def run
   LibDemo.printf("%d", len)
 end
 
+lib LibH
+  type Handle = Void*
+end
+
+def handle
+  h = uninitialized LibH::Handle
+  empty = h.null?
+end
+
 x = 1

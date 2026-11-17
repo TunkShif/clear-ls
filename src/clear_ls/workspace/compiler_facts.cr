@@ -112,6 +112,9 @@ module ClearLS::Workspace
         parsed = signatures[i]? || next
         owner = owner_type(map, f.owner) || next
         next if map[owner].kind.lib? # `fun`s are indexed from source
+        # A typedef has its target's methods through `ancestors`; the
+        # compiler lists them again on it (`LibC::SemT = Int` on darwin).
+        next if map[owner].kind.type_def?
         file, index = files.fetch(f.file) { files[f.file] = {file_id.call(f.file), line_index(f.file, text)} }
         index || next
         next if visible && !visible.includes?(file)
