@@ -1,12 +1,14 @@
 # Runs the stdlib export (Phase 20) and prints its size: facts before and
 # after the gap filter, by file, and the encoded pack size. With --apply
-# ROOT: the GC heap and time of ROOT's index with and without them.
+# ROOT: the GC heap and time of ROOT's index with and without them. With
+# --dump FILE: the gaps, one sorted line each (to diff two targets).
 #
-#   bin/probes/stdlib_facts [STDLIB_DIR] [--prelude] [--apply ROOT]
+#   bin/probes/stdlib_facts [STDLIB_DIR] [--prelude] [--apply ROOT] [--dump FILE]
 require "../../src/clear_ls"
 include ClearLS
 
 apply_root = ARGV.index("--apply").try { |i| ARGV.delete_at(i); ARGV.delete_at(i) }
+dump_path = ARGV.index("--dump").try { |i| ARGV.delete_at(i); ARGV.delete_at(i) }
 stdlib = ARGV.find { |a| !a.starts_with?("--") } || Workspace::Project.detect(Dir.current).stdlib_dir || abort "no stdlib"
 crystal = ENV["CRYSTAL"]? || "crystal"
 
@@ -28,6 +30,9 @@ t = Time.measure { gaps = Workspace::CompilerFacts.gaps(methods, ->(p : String) 
 puts "gaps: #{gaps.size} (filter #{t.total_milliseconds.round} ms)"
 gaps.group_by { |m| m.file.lchop(stdlib).lchop('/') }.to_a.sort_by! { |(_, v)| -v.size }.first(15).each do |f, v|
   puts "  #{v.size.to_s.rjust(5)} #{f}"
+end
+if dump_path
+  File.write(dump_path, gaps.map { |m| "#{m.file.lchop(stdlib).lchop('/')}:#{m.line} #{m.owner}#{m.class_level ? "." : "#"}#{m.header}" }.sort!.join('\n') + '\n')
 end
 
 export = Compiler::StdlibExport.new(crystal, stdlib)
