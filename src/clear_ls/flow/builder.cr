@@ -25,9 +25,14 @@ module ClearLS::Flow
   #   paths only (exceptional and jump paths skip it).
   # - code after `return`/`break`/`next` lands in a block without
   #   predecessors whose `fallback` is the block it followed.
+  # - `{% if %}`: the branch the compiler expands for *flags* (its
+  #   condition is true) is ordinary code; the others land in blocks
+  #   without predecessors whose `fallback` is the block before the
+  #   `{% if %}`: analysed from that state, they don't flow on. With an
+  #   unknown condition no branch flows, and the `{% if %}` has no value.
   class Builder
-    def self.build(body : HIR::Body) : CFG
-      new(body).run
+    def self.build(body : HIR::Body, flags : Set(String)? = nil) : CFG
+      new(body, flags).run
     end
 
     # Targets for jumps inside a loop or closure body.
@@ -45,7 +50,7 @@ module ClearLS::Flow
     @returns = [] of Source
     @cur = CFG::ENTRY
 
-    def initialize(@body : HIR::Body)
+    def initialize(@body : HIR::Body, @flags : Set(String)? = nil)
       @blocks << Block.new(CFG::ENTRY)
       @blocks << Block.new(CFG::EXIT)
       @blocks[1].terminator = Terminator::Exit
@@ -119,6 +124,8 @@ module ClearLS::Flow
       when .if?, .unless?
         return lower_generic(e) unless e.children.size == 3
         lower_if(e)
+      when .macro_if?
+        lower_macro_if(e)
       when .case?
         lower_case(e)
       when .while?, .until?
@@ -220,6 +227,32 @@ module ClearLS::Flow
       @cur = join
       add_source(e.id, Source.new(then_end, then_b))
       add_source(e.id, Source.new(else_end, else_b))
+      eval(e.id)
+    end
+
+    private def lower_macro_if(e : HIR::Expr) : Nil
+      flags = @flags
+      active = flags && e.children.find { |b| @body.expr(b).cond.try(&.eval(flags)) == true }
+      # *before* ends here, so its end state is the state at the `{% if %}`.
+      before = @cur
+      start = new_block
+      goto(start)
+      @cur = start
+      active.try { |b| lower(b) }
+      active_end = @cur
+      e.children.each do |b|
+        next if b == active
+        @cur = new_block
+        block(@cur).fallback = before
+        lower(b)
+      end
+      @cur = active_end
+      if active
+        after = new_block
+        goto(after)
+        @cur = after
+        add_source(e.id, Source.new(active_end, active))
+      end
       eval(e.id)
     end
 

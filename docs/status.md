@@ -71,7 +71,7 @@ stops mid-phase). History and per-phase details are in
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
 - **Next:** Phase 21 — `{% if %}` branches as code in method bodies
   and declarations: hover, definition, completion, locals and types
-  inside plain branches (step 1 of 4 done, 0.20.1;
+  inside plain branches (steps 1–2 of 4 done, 0.20.2;
   [roadmap.md](roadmap.md#phase-21--if--branches-in-method-bodies-and-declarations));
   then a fix round: `lib` typedefs use their target's members
   (`ptr.null?` on `type IconvT = Void*`,

@@ -1,5 +1,6 @@
 require "../base/text_range"
 require "../syntax/kinds"
+require "../items/cond"
 
 module ClearLS::HIR
   # Indexes into a `Body`'s arenas. Valid only for the body (and revision)
@@ -84,8 +85,9 @@ module ClearLS::HIR
     ProcLiteral
     If # children: cond, then, else (Nop when absent)
     Unless
-    Case # children: subject (or Nop), then When / else-Seq clauses
-    When # `when`/`in` clause (syntax tells which): conditions..., body
+    MacroIf # `{% if/unless %}` chain: one child per branch (Seq when the branch is code, else Missing/Nop), each with its `cond`
+    Case    # children: subject (or Nop), then When / else-Seq clauses
+    When    # `when`/`in` clause (syntax tells which): conditions..., body
     While
     Until
     Return
@@ -137,10 +139,13 @@ module ClearLS::HIR
     # Second type for `{} of K => V`; for a range with one bound, which
     # bound it is ("begin" / "end").
     getter type_text2 : String?
+    # A `MacroIf` branch: when the compiler expands it (earlier branches'
+    # conditions false, its own true).
+    getter cond : Items::Cond?
 
     def initialize(@id, @kind, @range, @scope, *, @syntax = Syntax::Kind::Unknown, @name = nil, @name_range = nil,
                    @binding = nil, @receiver = nil, @children = [] of ExprId, @named_args = [] of {String, ExprId},
-                   @block = nil, @text = nil, @type_text = nil, @type_text2 = nil)
+                   @block = nil, @text = nil, @type_text = nil, @type_text2 = nil, @cond = nil)
     end
 
     # Call with no receiver, arguments, or block: `foo`. Ambiguous between a

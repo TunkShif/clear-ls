@@ -24,7 +24,9 @@ module ClearLS::HIR
       io << "  " * depth << e.kind.to_s.downcase
       io << ' ' << e.name if e.name
       io << " →binding#" << e.binding.not_nil!.value if e.binding
-      io << " @" << index.point(e.range.start) << '\n'
+      io << " @" << index.point(e.range.start)
+      io << " if " << e.cond if e.cond
+      io << '\n'
       e.receiver.try { |r| io << "  " * (depth + 1) << "receiver:\n"; expr(body, r, index, depth + 2, io) }
       e.children.each { |c| expr(body, c, index, depth + 1, io) }
       e.named_args.each { |(n, v)| io << "  " * (depth + 1) << n << ":\n"; expr(body, v, index, depth + 2, io) }

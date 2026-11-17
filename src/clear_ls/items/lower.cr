@@ -106,11 +106,11 @@ module ClearLS::Items
         return nil unless expr
         return true if skip_file_call?(expr)
         if (expr.kind.modifier_if? || expr.kind.modifier_unless?) && (t = expr.field(Syntax::Field::Then)) && skip_file_call?(t)
-          c = expr.field(Syntax::Field::Cond).try { |n| parse_cond(n) } || Cond::Unknown.new("?")
+          c = expr.field(Syntax::Field::Cond).try { |n| Cond.parse(n) } || Cond::Unknown.new("?")
           return expr.kind.modifier_unless? ? Cond::Not.new(c) : c
         end
       when .macro_if?, .macro_unless?
-        c = node.field(Syntax::Field::Cond).try { |n| parse_cond(n) } || Cond::Unknown.new("?")
+        c = node.field(Syntax::Field::Cond).try { |n| Cond.parse(n) } || Cond::Unknown.new("?")
         c = Cond::Not.new(c) if node.kind.macro_unless?
         if node.field(Syntax::Field::Then).try { |b| skips?(b) }
           return c
@@ -504,7 +504,7 @@ module ClearLS::Items
     # -- macro conditionals ----------------------------------------------------
 
     private def lower_macro_if(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
-      cond = node.field(Syntax::Field::Cond).try { |c| parse_cond(c) } || Cond::Unknown.new("?")
+      cond = node.field(Syntax::Field::Cond).try { |c| Cond.parse(c) } || Cond::Unknown.new("?")
       cond = Cond::Not.new(cond) if node.kind.macro_unless?
       with_cond(cond) do
         node.field(Syntax::Field::Then).try { |b| lower_macro_body(b, dest, owner, vis) }
@@ -568,31 +568,6 @@ module ClearLS::Items
       yield
     ensure
       @conds.pop
-    end
-
-    private def parse_cond(node : Syntax::Node) : Cond
-      case node.kind
-      when .and?
-        l, r = node.named_children.reject(&.kind.operator?)
-        Cond::And.new(parse_cond(l), parse_cond(r))
-      when .or?
-        l, r = node.named_children.reject(&.kind.operator?)
-        Cond::Or.new(parse_cond(l), parse_cond(r))
-      when .not?
-        inner = node.named_children.reject(&.kind.operator?).first?
-        inner ? Cond::Not.new(parse_cond(inner)) : Cond::Unknown.new(node.text)
-      when .expressions?
-        node.named_child_count == 1 ? parse_cond(node.named_child(0).not_nil!) : Cond::Unknown.new(node.text)
-      when .call?
-        if node.field_text(Syntax::Field::Method) == "flag?" && node.field(Syntax::Field::Receiver).nil? &&
-           (arg = node.field(Syntax::Field::Arguments).try(&.named_child(0)))
-          Cond::Flag.new(arg.text.lchop(':').strip('"'))
-        else
-          Cond::Unknown.new(node.text)
-        end
-      else
-        Cond::Unknown.new(node.text)
-      end
     end
 
     # -- error recovery ---------------------------------------------------------

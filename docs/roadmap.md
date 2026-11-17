@@ -3841,6 +3841,28 @@ Steps (one commit each):
    flows; `x = {% if flag?(:linux) %} 1 {% else %} "a" {% end %}` is
    `Int32` on Linux; `return` inside the active branch ends the def.
    Patch bump.
+   *Done (0.20.2):* `Items::Cond.parse` (was `Items::Lower#parse_cond`);
+   each branch's `cond` is its own condition and the negated earlier
+   ones; `dump-hir` prints it, `dump-cfg` uses the host's flags.
+   Specs: `spec/hir/lower_body_spec.cr`, `spec/types/infer_spec.cr`.
+   Found and fixed in the same step: a local's type over the whole def
+   (`Infer#binding_type`: hover without an expression type, the types
+   dump) joined every assignment, unreachable ones too. Inactive
+   branches made that common: 5 stdlib locals became unknown, e.g.
+   `ret` in `pthread_condition_variable.cr`, assigned from the darwin
+   branch's `LibC.pthread_cond_timedwait_relative_np` (no such fun on
+   Linux). Now an unreachable assignment counts only for a local with
+   no reachable one (the same for code after a jump).
+   Types diff against 0.20.1, Linux: stdlib with the stdlib facts 0
+   regressions, 14 improvements, 5 changes (3 union orders; `table` in
+   `dwarf/backtraces.cr` is nilable, correct: `memory_map` returns from
+   the active branch, and the caller checks `return unless table`);
+   without the facts 1 regression (`count` in
+   `ExecutionContext.default_workers_count`: `effective_cpu_count` now
+   returns from its `{% unless flag?(:interpreted) %}` branch, whose
+   `Syscall.sched_getaffinity` is made by a macro; typed with the
+   facts). clear-ls `src`, Athena framework / validator / http /
+   routing: no change; Marten: 5 union orders.
 3. **IDE features over branches.** Hover, definition, references and
    rename of locals and calls, highlight, completion, signature help,
    inlay hints, semantic tokens and document symbols inside branches

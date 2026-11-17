@@ -255,3 +255,31 @@ describe "HIR::LowerBody call arguments" do
     body.expr(each.block.not_nil!).syntax.should eq Syntax::Kind::ImplicitObjectCall
   end
 end
+
+describe "HIR::LowerBody {% if %} chains" do
+  it "lowers plain branches as code in the enclosing scope, each with its condition" do
+    body, src = body_of(<<-CR)
+      def m
+        {% if flag?(:a) %}
+          x = 1
+        {% elsif flag?(:b) %}
+          x = 2
+        {% else %}
+          x = {{ v }}
+        {% end %}
+        {% unless flag?(:c) %}{% end %}
+        x
+      end
+      CR
+    ifs = body.exprs.select(&.kind.macro_if?)
+    ifs.size.should eq 2
+    branches = ifs[0].children.map { |c| body.expr(c) }
+    branches.map(&.kind).should eq [HIR::ExprKind::Seq, HIR::ExprKind::Seq, HIR::ExprKind::Missing]
+    branches.map(&.cond.to_s).should eq ["flag?(:a)", "(!flag?(:a) && flag?(:b))", "(!flag?(:a) && !flag?(:b))"]
+    body.expr(ifs[1].children[0]).cond.to_s.should eq "!flag?(:c)"
+    body.expr(ifs[1].children[0]).kind.should eq HIR::ExprKind::Nop
+    # One `x` for both code branches and the read after the chain.
+    body.bindings.map(&.name).should eq ["x"]
+    refs(body.bindings[0], src).should eq ["d3", "w5", "r10"]
+  end
+end

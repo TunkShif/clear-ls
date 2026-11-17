@@ -90,12 +90,14 @@ module ClearLS::Types
       @binding_types = {} of HIR::BindingId => TyId
     end
 
+    @dead_binding_types = {} of HIR::BindingId => TyId
+
     def map : Semantics::DefMap
       @table.def_map
     end
 
     def run : self
-      @cfg = Flow::Builder.build(@body)
+      @cfg = Flow::Builder.build(@body, map.flags)
       @body.exprs.each do |e|
         e.receiver.try { |r| @parent[r] = e.id }
         e.children.each { |c| @parent[c] = e.id }
@@ -212,9 +214,11 @@ module ClearLS::Types
     private def final_binding_types : Nil
       seeded = @binding_types.select { |b, _| k = @body.binding(b).kind; k.param? || k.block_param? }
       @binding_types = seeded
+      @dead_binding_types.clear
       @collecting = true
       cfg.blocks.each do |b|
         entry = @in[b.id.value]? || next
+        @collecting_live = @reached.includes?(b.id.value)
         replay(b, entry) { false }
       end
     ensure
@@ -222,6 +226,8 @@ module ClearLS::Types
     end
 
     @collecting = false
+    # Whether the block `final_binding_types` replays is reachable.
+    @collecting_live = true
 
     # Tuple values of `return a, b` (the jump itself has type NoReturn).
     @jump_values = {} of HIR::ExprId => TyId
@@ -277,7 +283,7 @@ module ClearLS::Types
 
     # Join of every type assigned to *b* in this body.
     def binding_type(b : HIR::BindingId) : TyId
-      @binding_types[b]? || @table.unknown
+      @binding_types[b]? || @dead_binding_types[b]? || @table.unknown
     end
 
     # -- program points -----------------------------------------------------------
@@ -419,8 +425,12 @@ module ClearLS::Types
       end
       @env[b] = ty
       return if @replaying && !@collecting
-      prev = @binding_types[b]?
-      @binding_types[b] = prev ? join(prev, ty) : ty
+      # Unreachable code (after a jump, an inactive `{% if %}` branch)
+      # types a local only where it has no reachable assignment.
+      live = @collecting ? @collecting_live : @main_pass
+      types = live ? @binding_types : @dead_binding_types
+      prev = types[b]?
+      types[b] = prev ? join(prev, ty) : ty
     end
 
     private def join(a : TyId, b : TyId) : TyId
@@ -730,7 +740,7 @@ module ClearLS::Types
            when .op_assign?    then visit_op_assign(e)
            when .type_decl?    then visit_type_decl(e)
            when .call?         then visit_call(e)
-           when .if?, .unless?, .case?, .begin?, .and?, .or?
+           when .if?, .unless?, .macro_if?, .case?, .begin?, .and?, .or?
              merge_type(id)
            when .while?, .until? then merge_type(id)
            when .seq?            then e.children.last?.try { |c| operand(c) } || nil_t

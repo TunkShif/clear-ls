@@ -150,9 +150,10 @@ module ClearLS::HIR
       when .error?, .unknown?
         # Keep going inside recovered regions so locals still resolve.
         lower_children(node, ExprKind::Missing)
-      when .macro_if?, .macro_unless?, .macro_for?, .macro_expression?, .macro_statement?,
-           .macro_verbatim?, .macro_begin?
-        # Macro bodies are opaque text; their locals are not modelled yet.
+      when .macro_if?, .macro_unless?
+        lower_macro_if(node)
+      when .macro_for?, .macro_expression?, .macro_statement?, .macro_verbatim?, .macro_begin?
+        # Their output needs macro evaluation.
         add(ExprKind::Missing, node.range, syntax: node.kind)
       when .comment?, .heredoc_body?
         add(ExprKind::Other, node.range)
@@ -220,6 +221,45 @@ module ClearLS::HIR
           kids << lower(c)
         end
       end
+    end
+
+    # A `{% if/unless/elsif/else %}` chain: each plain branch lowers from
+    # its own parse (`Tree#macro_branch`) in the enclosing scope, so a
+    # name assigned in two branches is one local. Each branch carries the
+    # condition under which the compiler expands it.
+    private def lower_macro_if(node : Syntax::Node) : ExprId
+      kids = [] of ExprId
+      earlier = [] of Items::Cond # negated conditions of earlier branches
+      cur = node.as(Syntax::Node?)
+      while n = cur
+        c = n.field(Syntax::Field::Cond).try { |x| Items::Cond.parse(x) } || Items::Cond::Unknown.new("?")
+        c = Items::Cond::Not.new(c) if n.kind.macro_unless?
+        kids << lower_branch(n.field(Syntax::Field::Then), all_of(earlier + [c]), n)
+        earlier << Items::Cond::Not.new(c)
+        alt = n.field(Syntax::Field::Else)
+        cur = nil
+        if alt && alt.kind.macro_elsif?
+          cur = alt
+        elsif alt
+          kids << lower_branch(alt.field(Syntax::Field::Body), all_of(earlier), alt)
+        end
+      end
+      add(ExprKind::MacroIf, node.range, syntax: node.kind, children: kids)
+    end
+
+    private def lower_branch(body : Syntax::Node?, cond : Items::Cond, owner : Syntax::Node) : ExprId
+      return add(ExprKind::Nop, TextRange.empty(owner.end_byte), cond: cond) unless body
+      if tree = body.tree.macro_branch(body)
+        kids = tree.root.named_children.reject(&.kind.comment?).map { |c| lower(c) }
+        return add(ExprKind::Seq, body.range, children: kids, cond: cond)
+      end
+      # Whitespace only, or `{{ }}` / `{% for %}` / `{% %}` inside.
+      kind = body.named_children.empty? ? ExprKind::Nop : ExprKind::Missing
+      add(kind, body.range, syntax: body.kind, cond: cond)
+    end
+
+    private def all_of(conds : Array(Items::Cond)) : Items::Cond
+      conds.reduce { |a, b| Items::Cond::And.new(a, b) }
     end
 
     private def lower_children(node : Syntax::Node, kind : ExprKind) : ExprId

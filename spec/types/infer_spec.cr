@@ -14,9 +14,9 @@ def def_node_in(trees : Hash(Int32, Syntax::Tree), site : Semantics::Site) : Syn
   nil
 end
 
-private def infer(src : String, line_of_def = 0) : {Types::Infer, HIR::Body, String, Types::TypeTable}
+private def infer(src : String, line_of_def = 0, flags = Set(String).new) : {Types::Infer, HIR::Body, String, Types::TypeTable}
   parser = Syntax::Parser.new
-  map = Semantics::DefMap.new
+  map = Semantics::DefMap.new(flags)
   map.add_file(FileId.new(0), Items::Lower.lower(parser.parse(PRELUDE)))
   tree = parser.parse(src)
   map.add_file(FileId.new(1), Items::Lower.lower(tree))
@@ -1063,5 +1063,87 @@ describe "Types::Infer collection contracts" do
     type_of_local(r, "y").should eq "String"
     type_of_local(r, "z").should eq "String"
     type_of_local(r, "s").should eq "String"
+  end
+end
+
+describe "Types::Infer over {% if %} branches" do
+  linux = Set{"linux", "unix"}
+
+  it "flows through the branch the compiler expands; the others start from the state at the {% if %}" do
+    r = infer(<<-CR, flags: linux)
+      def f
+        x = nil
+        {% if flag?(:linux) %}
+          x = 1
+        {% else %}
+          inside = x
+          x = "a"
+        {% end %}
+        after = x
+      end
+      CR
+    type_of_local(r, "after").should eq "Int32"
+    type_of_local(r, "inside").should eq "Nil"
+    type_of_expr(r, %(x = "a")).should eq "String"
+    # The local's type over the def leaves the inactive branch out.
+    type_of_local(r, "x").should eq "Int32?"
+  end
+
+  it "types a local of an inactive branch inside it only" do
+    r = infer(<<-CR, flags: linux)
+      def f
+        {% if flag?(:win32) %}
+          h = 1
+          hh = h
+        {% end %}
+        after = h
+      end
+      CR
+    type_of_local(r, "hh").should eq "Int32"
+    # The compiler sees no local `h` here (a call); clear-ls has one
+    # binding for every branch, with no type on this path.
+    type_of_local(r, "after").should eq "?"
+  end
+
+  it "lets no branch flow on with a condition other than flag?" do
+    r = infer(<<-CR, flags: linux)
+      def f
+        x = 1
+        {% if @type == Bool %}
+          x = "a"
+        {% end %}
+        after = x
+      end
+      CR
+    type_of_local(r, "after").should eq "Int32"
+    type_of_expr(r, %(x = "a")).should eq "String"
+  end
+
+  it "has the active branch's value" do
+    r = infer(<<-CR, flags: linux)
+      def f
+        v = {% if flag?(:linux) %} 1 {% else %} "a" {% end %}
+        w = {% if @type == Bool %} 1 {% end %}
+      end
+      CR
+    type_of_local(r, "v").should eq "Int32"
+    type_of_local(r, "w").should eq "?"
+  end
+
+  it "returns from the active branch only" do
+    r = infer(<<-CR, flags: linux)
+      def f
+        {% if flag?(:linux) %}
+          return 1
+        {% elsif flag?(:darwin) %}
+          return "a"
+        {% end %}
+        {% unless flag?(:win32) %}
+          return 2
+        {% end %}
+        :never
+      end
+      CR
+    r[3].to_s(r[0].return_type).should eq "Int32"
   end
 end

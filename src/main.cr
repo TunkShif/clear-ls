@@ -118,7 +118,7 @@ module ClearLS::CLI
         raise UsageError.new("#{command}: #{file} has #{tree.line_index.line_count} lines, got #{line + 1}")
       end
       offset = tree.line_index.line_range(line.to_u32).start
-      node = tree.root.descendant(offset, offset)
+      node = tree.node_at(offset, offset)
       while node && !(node.kind.method_def? || node.kind.abstract_method_def?)
         node = node.parent
       end
@@ -127,7 +127,7 @@ module ClearLS::CLI
       if command == "dump-hir"
         HIR::Dump.dump(body, tree.line_index, STDOUT)
       else
-        Flow::Builder.build(body).dump(body, text, STDOUT)
+        Flow::Builder.build(body, Workspace::Project.detect(File.dirname(File.expand_path(file))).flags).dump(body, text, STDOUT)
       end
       0
     when "cache"
