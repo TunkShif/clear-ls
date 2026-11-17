@@ -69,8 +69,10 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 21 — `{% if %}` inside method bodies
-  ([roadmap.md](roadmap.md#phase-21--if--inside-method-bodies));
+- **Next:** Phase 21 — `{% if %}` branches as code in method bodies
+  and declarations: hover, definition, completion, locals and types
+  inside plain branches (steps 1–4 planned, none done;
+  [roadmap.md](roadmap.md#phase-21--if--branches-in-method-bodies-and-declarations));
   then a fix round: `lib` typedefs use their target's members
   (`ptr.null?` on `type IconvT = Void*`,
   [roadmap.md](roadmap.md#fix-round-after-phase-21-lib-typedefs-use-their-targets-members)); then Phase 22 — constant hover (type + value),

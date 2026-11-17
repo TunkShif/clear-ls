@@ -3734,41 +3734,53 @@ Out of scope: macro-generated types, constants and aliases (facts
 carry methods and ivars only); project macros that define methods are
 already covered by per-check facts.
 
-### Phase 21 — `{% if %}` inside method bodies
+### Phase 21 — `{% if %}` branches in method bodies and declarations
 
-Planned for later (decided after Phase 18's review; order relative to
-Phase 19 open). Not specific to C bindings.
+Planned after Phase 20 (decided after Phase 18's review). Not specific
+to C bindings. Released as 0.21.
 
-**Today (0.17.2):** declaration-level `{% if/unless %}` branches are
-reparsed and lowered under their condition (`Items::Lower`; `{% begin
-%}` and a `{% if %}` inside a signature are not: see "Declarations in
-`{% begin %}` and macro-split signatures" above, which comes first), but in a
-method body every macro node is one opaque `Missing` expression
-(`HIR::LowerBody`): no locals, calls, hover or definition inside, e.g.
-`LibC.free(ptr)` in `Syntax.free_native`. Compiler facts don't help:
-they report methods and ivars, not calls in bodies.
+**Today (0.20.0):** declaration-level `{% if/unless %}` branches are
+reparsed and lowered under their condition (`Items::Lower#lower_macro_body`),
+so their defs, funs and constants are items. In a method body every
+macro node is one opaque `Missing` expression (`HIR::LowerBody`): no
+locals, calls, hover or definition inside, e.g. `LibC.free(ptr)` in
+`Syntax.free_native`. Compiler facts don't help: they report methods
+and ivars, not calls in bodies.
 
-**Measured** (method bodies, not `macro` defs; stdlib without
-`compiler/` and `spec/`, clear-ls `src`, Marten, Athena components):
+Found while planning: **declaration-level branches are opaque to IDE
+features too.** Every feature finds its CST node with
+`state.tree.root.descendant(...)` (31 call sites), which ends at the
+branch's `macro_content`. So inside a `def` in a class-level
+`{% if flag?(:linux) %}` there is no hover, definition, completion or
+local (probed: the def's return type is known, `Foo.new.bar : Int32`,
+because the item comes from the reparsed tree).
 
-| | stdlib | clear-ls | Marten | Athena |
-|---|---|---|---|---|
-| `{% if/unless %}` | 371 | 5 | 2 | 46 |
-| branches plain Crystal text | 310 | 4 | 2 | 35 |
-| … that parse alone | 310 | 4 | 2 | 35 |
-| `flag?`-only condition | 185 | 3 | 1 | 2 |
-| a branch with `{{ }}` | 9 | 0 | 0 | 7 |
-| a branch with `{% for %}` / `{% %}` / nested `{% if %}` | 52 | 1 | 0 | 4 |
-| `{% for %}` in a body | 50 | 1 | 4 | 6 |
-| `{{ }}` directly in body code | 114 | 0 | 2 | 12 |
+**Measured** (`bin/probes/macro_branches`, 0.20.0; `{% if %}` inside
+`macro` defs left out; stdlib without `compiler/` and `spec/`):
+
+| | stdlib body | stdlib decl | clear-ls `src` body / decl | Marten `src` body / decl | Athena `src` body / decl |
+|---|---|---|---|---|---|
+| `{% if/unless %}` | 430 | 479 | 6 / 1 | 29 / 0 | 94 / 7 |
+| `flag?`-only condition | 194 | 311 | 4 / 1 | 1 / 0 | 2 / 5 |
+| branches | 768 | 737 | 15 / 2 | 36 / 0 | 146 / 13 |
+| … plain Crystal text | 660 | 611 | 14 / 2 | 10 / 0 | 73 / 12 |
+| … that parse alone | 659 | 511 | 14 / 2 | 10 / 0 | 73 / 12 |
+| … with `{{ }}` | 38 | 37 | 0 / 0 | 23 / 0 | 53 / 0 |
+| … with other macro nodes | 70 | 89 | 1 / 0 | 3 / 0 | 20 / 1 |
+| defs in plain branches | 0 | 122 | 0 / 2 | 0 / 0 | 0 / 11 |
+
+(The 0.17.2 table counted `{% if %}` nodes, 371 in stdlib bodies; this
+one counts branches, and nested `{% if %}` nodes on their own.)
 
 **Scope (level A):** branches of `{% if/unless/elsif/else %}` made of
-`macro_content` only. Out of scope: a branch holding `{{ }}`, `{% for %}`
-or a `{% %}` statement (stays opaque, as today); `{% for %}` and `{{ }}`
-in bodies (their output needs macro evaluation with type information:
-compiler territory). Placeholder substitution for `{{ }}` was rejected:
-an interpolation can be a name, a type, a statement or part of an
-identifier, so any placeholder is a guess.
+`macro_content` only, in method bodies and at declaration level. Out of
+scope: a branch holding `{{ }}`, `{% for %}` or a `{% %}` statement
+(stays opaque, as today; a nested plain `{% if %}` inside it is still
+reached on its own); `{% for %}` and `{{ }}` in bodies (their output
+needs macro evaluation with type information: compiler territory).
+Placeholder substitution for `{{ }}` was rejected: an interpolation can
+be a name, a type, a statement or part of an identifier, so any
+placeholder is a guess.
 
 **Design decisions:**
 
@@ -3783,11 +3795,55 @@ identifier, so any placeholder is a guess.
    branch is analysed as an alternative and none flows into what follows.
 3. Locals: one binding per name across branches; its type after the
    `{% if %}` is the active branch's (flag case) or unchanged (other).
+4. **One branch tree per branch, shared** (decided while planning):
+   `Syntax::Tree` reparses a plain branch on first use and keeps it
+   (`Tree#macro_branch`), so body lowering, IDE lookups and
+   `Items::Lower` see the same nodes. A branch tree knows its host
+   node: `Node#parent` at the branch root returns the host in the outer
+   tree, so the existing parent walks (`Bodies#owner_node`: innermost
+   `method_def`) cross into the outer tree unchanged.
+5. **`Tree#node_at`** replaces the 31 `tree.root.descendant(...)`
+   lookups: when the node found is a plain branch's `macro_content`,
+   it descends into the branch tree. Whole-tree walks (semantic tokens,
+   document symbols, folding) enter branches explicitly.
+6. HIR: a new `ExprKind::MacroIf` whose children are one `Seq` per
+   branch (`Missing` for a branch out of scope), with each branch's
+   `Items::Cond`. Branches lower in the enclosing scope (decision 3).
+   Its value is the active branch's (flag case), else unknown. The CFG
+   builder gets the target flags (`DefMap#flags`): the active branch is
+   lowered in the flow; the others go to blocks without predecessors
+   whose `fallback` is the block before the `{% if %}` (as code after
+   `return`), so they are analysed from the state at the `{% if %}` and
+   don't flow on.
 
-Steps (to split before starting): HIR branch node and lowering; CFG and
-inference rules above; IDE features over the new nodes; verification
-(types dump over the stdlib: ~310 sites change, no regressions allowed;
-hover probe on `grammar.cr`'s `free_native`).
+Steps (one commit each):
+
+1. **Branch trees and `node_at`** (decisions 4, 5). `Tree#macro_branch`,
+   host links, `Tree#node_at`; the 31 call sites use it;
+   `Items::Lower#lower_macro_body` takes single-piece branches from the
+   tree. `tools/probes/macro_branches.cr` (the table above). Specs:
+   `node_at` inside a body branch and a declaration branch, outside
+   unchanged; hover, definition and completion inside a def in a
+   class-level `{% if flag?(:linux) %}` and in an inactive
+   `{% if flag?(:win32) %}`. Patch bump.
+2. **HIR and CFG** (decisions 3, 6). `MacroIf` lowering, the builder
+   rules, the value. Specs: a local assigned in the active branch is
+   typed after the `{% end %}`; one assigned only in an inactive branch
+   is typed inside it and not after; with a non-flag condition nothing
+   flows; `x = {% if flag?(:linux) %} 1 {% else %} "a" {% end %}` is
+   `Int32` on Linux; `return` inside the active branch ends the def.
+   Patch bump.
+3. **IDE features over branches.** Hover, definition, references and
+   rename of locals and calls, highlight, completion, signature help,
+   inlay hints, semantic tokens and document symbols inside branches
+   (body and declaration level); workspace references find calls in
+   branches (`LibC.free` in `free_native`). Patch bump.
+4. **Verification and docs.** Types dump diff (`types_diff.py`) over
+   the stdlib (~660 body branches change), clear-ls, Marten and Athena:
+   no regressions allowed; `book_diff.py`; hover probe on `grammar.cr`
+   (`free_native`); a Neovim check `macros`; architecture.md, gotchas.md,
+   status.md. Linux and macOS (`flag?` results differ by target).
+   0.21.0.
 
 ### Fix round after Phase 21: lib typedefs use their target's members
 
