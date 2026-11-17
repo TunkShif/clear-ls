@@ -4187,6 +4187,26 @@ Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
 2. **Owner params from class-method calls** (3). Specs: the A and B
    rows of the table; types diff on the stdlib, clear-ls, Marten,
    Athena, `book_diff.py`: no regressions allowed.
+   *Done (0.21.3):* `Infer#open_owner_params` (a class method of the
+   receiver's own bare generic type), `arg_bindings` unifies them
+   (through a generic ancestor: `Set.new(other : Indexable(T))` with
+   an `Array(Int32)`, `#as_ancestor`), `free_var_bindings` from the
+   block's value, `bound_self` for an unannotated `new`.
+   `spec/features/generic_class_methods_spec.cr` (real stdlib): every
+   A, B and C row matches the compiler; gaps kept: `Iterator.of { 1 }`
+   (`SingletonProcIterator(?)`) and `Slice.new(3) { 1.5 }` (`Slice`:
+   the "A via body" row does not follow).
+   Found: with an argument of unknown type other overloads fit too,
+   and one may bind T from the wrong argument (`Slice.new(msg, n)` in
+   `gc/boehm.cr`, `msg` unknown, became `Slice(Int32 | UInt64)` through
+   `new(size, value : T)`; the compiler: `Slice(UInt8)`). Then every
+   open param stays unknown (`#close_owner_params`), for declared and
+   unannotated returns alike; spec rows `u1`, `u2`.
+   Types diff against step 1: no regressions; clear-ls 2 `Array` →
+   `Array(String)` (`completion.cr`); Marten 2 `lines` from
+   `lines += xs.map_with_index { next unless ... }` gain
+   `Array({String, Int32, Bool}?)` (the compiler's type after the
+   assignment). `book_diff.py` unchanged.
 3. **Constant hover** (1). Specs: `ARGV`, `STDOUT`, a project
    constant (reference and declaration), a long value truncated, an
    enum member, unknown type.

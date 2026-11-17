@@ -2534,20 +2534,71 @@ module ClearLS::Types
     end
 
     # Receiver bindings plus `forall` vars bound from the restrictions of
-    # the parameters the arguments went to.
-    private def arg_bindings(c : CallCandidate) : Hash(String, TyId)
+    # the parameters the arguments went to. For a class method of a bare
+    # generic (`#open_owner_params`) the owner's params are bound the same
+    # way; those still unbound stay open with *keep_open* (the block's
+    # value may bind them), else unknown as in the receiver.
+    private def arg_bindings(c : CallCandidate, keep_open = false) : Hash(String, TyId)
       m = c.match
       bindings = m.bindings.dup
       sig = m.site.item.signature || return bindings
-      return bindings if sig.free_vars.empty?
+      open = open_owner_params(c)
+      return bindings if sig.free_vars.empty? && open.nil?
+      open.try &.each { |p| bindings.delete(p) }
       owner = map[m.owner]
       tparams = owner.type_params + sig.free_vars
       (c.arg_params + c.named_params).each_with_index do |pi, i|
         next unless pi && (r = sig.params[pi].restriction) && (a = c.arg_types[i]?)
         next if sig.params[pi].kind.double_splat?
-        Subst.unify(@table, TypeExprParser.parse(r, @table, m.owner, tparams, c.self_type), a, bindings)
+        pattern = TypeExprParser.parse(r, @table, m.owner, tparams, c.self_type)
+        Subst.unify(@table, pattern, open ? as_ancestor(a, pattern) : a, bindings)
       end
+      close_owner_params(c, bindings) unless keep_open
       bindings
+    end
+
+    # Open owner params left unbound become unknown; all of them when an
+    # argument has no type: other overloads may fit too, and one binding
+    # T from the wrong argument would be a wrong answer (`Slice.new(msg,
+    # n)` with an unknown `msg` also fits `new(size, value : T)`).
+    private def close_owner_params(c : CallCandidate, bindings : Hash(String, TyId)) : Nil
+      open = open_owner_params(c) || return
+      ambiguous = c.arg_types.any? { |t| @table.unknown?(t) }
+      open.each { |p| bindings[p] = @table.unknown if ambiguous || !bindings.has_key?(p) }
+    end
+
+    # Owner params of a class method called on a bare generic
+    # (`Array.new(3) { "x" }`, `Pointer.malloc(3, 1)`; not
+    # `Array(String).new`): the receiver leaves them unknown, the
+    # arguments and the block's value bind them. Only for a def of the
+    # receiver's own type.
+    private def open_owner_params(c : CallCandidate) : Array(String)?
+      sig = c.match.site.item.signature || return nil
+      return nil unless sig.receiver
+      st = @table[c.self_type]
+      return nil unless st.kind.named? && st.args.empty? && st.def_id == c.match.owner
+      params = map[c.match.owner].type_params
+      params.empty? ? nil : params
+    end
+
+    # *actual* seen as the generic ancestor that *pattern* names, so that
+    # `Indexable(T)` binds T from an `Array(Int32)` (`include
+    # Indexable(T)`). Unchanged when that isn't an ancestor.
+    private def as_ancestor(actual : TyId, pattern : TyId) : TyId
+      a, p = @table[actual], @table[pattern]
+      return actual unless a.kind.named? && p.kind.named? && a.def_id != p.def_id
+      pid = p.def_id.not_nil!
+      return actual unless map.ancestors(a.def_id.not_nil!).includes?(pid)
+      gb = generic_bindings(a.def_id.not_nil!, a.args)
+      @table.named(pid, map[pid].type_params.map { |tp| gb[tp]? || @table.unknown })
+    end
+
+    # `self` of an open-owner call with *bindings* (`#free_var_bindings`)
+    # applied; nil while a param is unknown.
+    private def bound_self(c : CallCandidate, bindings : Hash(String, TyId)) : TyId?
+      params = open_owner_params(c) || return nil
+      args = params.map { |p| bindings[p]?.try { |t| @table.unknown?(t) ? nil : t } || return nil }
+      @table.named(c.match.owner, args)
     end
 
     # Return type of one candidate, with generic and `forall` substitution.
@@ -2571,7 +2622,9 @@ module ClearLS::Types
           return Subst.apply(@table, t, m.bindings) unless @table.unknown?(t)
         end
         # `def initialize` via `self.new`.
-        return self_t if item.name == "new"
+        if item.name == "new"
+          return bound_self(c, free_var_bindings(c, block_ret)) || self_t
+        end
         # Compiler primitives have empty bodies: their type is known here
         # or not at all (an empty body would summarise as Nil).
         if prim = primitive_name(item)
@@ -2646,17 +2699,18 @@ module ClearLS::Types
     # Receiver and argument bindings, plus `forall` vars bound from the
     # block's value (`& : T -> U`).
     private def free_var_bindings(c : CallCandidate, block_ret : TyId?) : Hash(String, TyId)
-      bindings = arg_bindings(c)
+      open = open_owner_params(c)
+      bindings = arg_bindings(c, keep_open: true)
       m = c.match
       sig = m.site.item.signature || return bindings
-      return bindings if sig.free_vars.empty? || block_ret.nil?
-      bp = sig.params.find(&.kind.block?) || return bindings
-      r = bp.restriction || return bindings
-      owner = map[m.owner]
-      pt = TypeExprParser.parse(r, @table, m.owner, owner.type_params + sig.free_vars, c.self_type)
-      if @table[pt].kind.proc?
-        Subst.unify(@table, @table[pt].args.last, block_ret, bindings)
+      if (!sig.free_vars.empty? || open) && block_ret && (bp = sig.params.find(&.kind.block?)) && (r = bp.restriction)
+        owner = map[m.owner]
+        pt = TypeExprParser.parse(r, @table, m.owner, owner.type_params + sig.free_vars, c.self_type)
+        if @table[pt].kind.proc?
+          Subst.unify(@table, @table[pt].args.last, block_ret, bindings)
+        end
       end
+      close_owner_params(c, bindings)
       bindings
     end
 
