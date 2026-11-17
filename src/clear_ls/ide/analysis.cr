@@ -360,11 +360,45 @@ module ClearLS::IDE
     # constants.
     def resolve_path_at(offset : UInt32) : Array(NamedTuple(full_name: String, sites: Array(Semantics::Site), range: TextRange))
       empty = [] of NamedTuple(full_name: String, sites: Array(Semantics::Site), range: TextRange)
-      node = tree.node_at(offset, offset, named: true) || return empty
+      prefix, range, ns = path_segment_at(offset) || return empty
+      map = def_map
+
+      # Aliases are not followed: definition and hover of `Env` go to
+      # `alias Env = ...`, and its references are the alias's (the target
+      # is one more definition away).
+      if id = map.lookup_path_raw(prefix, ns)
+        info = map[id]
+        sites = info.sites.empty? ? map[map.resolve_alias(id)].sites : info.sites
+        return [{full_name: info.full_name, sites: sites, range: range}]
+      end
+      # Constant member: `Foo::BAR` or plain `BAR` in scope.
+      owner_path, _, name = prefix.rpartition("::")
+      owners = if owner_path.empty? && !prefix.starts_with?("::")
+                 scope_chain(ns)
+               else
+                 [map.lookup_path(owner_path.empty? ? "::" : owner_path, ns) || Semantics::DefMap::PROGRAM].compact
+               end
+      owners.each do |owner|
+        sites = map.lookup_member(owner, name).select(&.item.kind.constant?)
+        unless sites.empty?
+          # Through an ancestor (`include Outer`): name it by its declarer.
+          declarer = map.ancestors(owner).find { |a| map[a].members[name]?.try { |ms| ms.includes?(sites.first) } } || owner
+          full = map[declarer].full_name
+          return [{full_name: full.empty? ? name : "#{full}::#{name}", sites: sites, range: range}]
+        end
+      end
+      empty
+    end
+
+    # The path written up to the segment under the cursor (`Foo::B|ar` →
+    # `Foo::Bar`), that segment's range, and the namespace to resolve it
+    # from. Nil off a constant, or on a type parameter.
+    private def path_segment_at(offset : UInt32) : {String, TextRange, Semantics::TypeId}?
+      node = tree.node_at(offset, offset, named: true) || return nil
       node = node.parent.not_nil! if !node.kind.constant? && node.parent.try(&.kind.constant?)
-      return empty unless node.kind.constant?
+      return nil unless node.kind.constant?
       # A type parameter shadows a constant of the same name: not a path.
-      return empty if !node.text.includes?("::") && type_param_at(node.start_byte)
+      return nil if !node.text.includes?("::") && type_param_at(node.start_byte)
 
       text = node.text
       rel = (offset - node.start_byte).to_i.clamp(0, text.bytesize)
@@ -392,31 +426,27 @@ module ClearLS::IDE
         ns = Semantics::DefMap::PROGRAM
       end
 
-      # Aliases are not followed: definition and hover of `Env` go to
-      # `alias Env = ...`, and its references are the alias's (the target
-      # is one more definition away).
-      if id = map.lookup_path_raw(prefix, ns)
-        info = map[id]
-        sites = info.sites.empty? ? map[map.resolve_alias(id)].sites : info.sites
-        return [{full_name: info.full_name, sites: sites, range: range}]
-      end
-      # Constant member: `Foo::BAR` or plain `BAR` in scope.
+      {prefix, range, ns}
+    end
+
+    # A constant defined by the compiler (`Crystal::VERSION`,
+    # `ARGC_UNSAFE`) under the cursor, when no source declares the name.
+    def compiler_constant_at(offset : UInt32) : {Types::CompilerConstants::Entry, TextRange}?
+      return nil unless resolve_path_at(offset).empty?
+      prefix, range, ns = path_segment_at(offset) || return nil
+      map = def_map
       owner_path, _, name = prefix.rpartition("::")
       owners = if owner_path.empty? && !prefix.starts_with?("::")
                  scope_chain(ns)
                else
-                 [map.lookup_path(owner_path.empty? ? "::" : owner_path, ns) || Semantics::DefMap::PROGRAM].compact
+                 [map.lookup_path(owner_path.empty? ? "::" : owner_path, ns)].compact
                end
-      owners.each do |owner|
-        sites = map.lookup_member(owner, name).select(&.item.kind.constant?)
-        unless sites.empty?
-          # Through an ancestor (`include Outer`): name it by its declarer.
-          declarer = map.ancestors(owner).find { |a| map[a].members[name]?.try { |ms| ms.includes?(sites.first) } } || owner
-          full = map[declarer].full_name
-          return [{full_name: full.empty? ? name : "#{full}::#{name}", sites: sites, range: range}]
+      owners.each do |o|
+        if entry = Types::CompilerConstants.find(map[o].full_name, name)
+          return {entry, range}
         end
       end
-      empty
+      nil
     end
 
     # The namespace and its enclosing namespaces, innermost first.

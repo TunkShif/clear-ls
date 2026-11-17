@@ -4220,6 +4220,18 @@ Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
    leaves T unknown with an unknown argument.
 4. **Compiler constants** (2). Specs: hover, type and completion of
    `ARGC_UNSAFE`, `Crystal::VERSION`; a source declaration wins.
+   *Done (0.21.5):* `Types::CompilerConstants` (in `types/`, not
+   `ide/`: inference uses it). 15 constants, not 16: that is every
+   `Const.new` / `define_crystal_*` / `define_string_array_constant`
+   in `program.cr`. Used by `Infer#const_type` after the source
+   lookup, `Analysis#compiler_constant_at` (hover; `path_segment_at`
+   split out of `resolve_path_at`) and `Completion#type_items`.
+   `spec/features/compiler_constants_spec.cr`. Found: `ARGV` stayed
+   `Array` after this step too. `Infer.value_text_type` typed any
+   `X.new(...)` value as `X` without inference; a bare generic now goes
+   to the full inference (`const_expr_type`), and `ARGV` is
+   `Array(String)`. Types diff against step 2 (clear-ls: the 0.21.1
+   binary on the same source): no change.
 5. **Doc directives** (4). Specs: the `sprintf` pair, a `:ditto:`
    chain, `:inherit:`, a def with no doc, `:nodoc:` types.
 6. **Verification and docs.** The LSP probe and Neovim check below,

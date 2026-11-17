@@ -563,6 +563,11 @@ module ClearLS::IDE
           items << CompletionItem.new(name, kind, detail: c.item.detail.try { |d| "= #{d}" }, documentation: c.item.doc, sort_text: "1#{name}")
         end
       end
+      # Defined by the compiler (`Crystal::VERSION`); a source one wins.
+      Types::CompilerConstants.of(info.full_name).each do |e|
+        next unless e.name.starts_with?(prefix) && !info.members.has_key?(e.name)
+        items << CompletionItem.new(e.name, CompletionKind::Constant, detail: e.type, documentation: e.doc, sort_text: "1#{e.name}")
+      end
       items.first(MAX_ITEMS)
     end
 

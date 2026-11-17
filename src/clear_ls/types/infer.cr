@@ -1091,6 +1091,13 @@ module ClearLS::Types
           return @table.named(o)
         end
       end
+      # Defined by the compiler, with no source (`ARGC_UNSAFE`,
+      # `Crystal::VERSION`).
+      owners.each do |o|
+        if entry = CompilerConstants.find(map[o].full_name, name)
+          return TypeExprParser.parse(entry.type, @table, Semantics::DefMap::PROGRAM)
+        end
+      end
       @table.unknown
     end
 
@@ -1246,7 +1253,12 @@ module ClearLS::Types
       when "nil"                              then table.named!("Nil")
       when /\A\/.*\/[imx]*\z/                 then table.named!("Regex")
       when /\A((?:::)?[A-Z][\w:]*(?:\([^)]*\))?)\.new\b/
-        TypeExprParser.parse($1, table, ns)
+        # A bare generic (`Array.new(n) { ... }`) takes its args from the
+        # call: left to the full inference of the value.
+        t = TypeExprParser.parse($1, table, ns)
+        ty = table[t]
+        bare = ty.kind.named? && ty.args.empty? && !table.def_map[ty.def_id.not_nil!].type_params.empty?
+        bare ? table.unknown : t
       when /\A\[\] of (.+)\z/          then table.named!("Array", [TypeExprParser.parse($1, table, ns)])
       when /\A\{\} of (.+?) => (.+)\z/ then table.named!("Hash", [TypeExprParser.parse($1, table, ns), TypeExprParser.parse($2, table, ns)])
       else                                  table.unknown

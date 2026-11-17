@@ -36,6 +36,10 @@ module ClearLS::IDE
     # `NAME : T` from inference, the value text, then the doc. Nil when
     # the type is unknown (the declaration hover shows `NAME = value`).
     def const_hover(offset : UInt32, analysis : Analysis) : {String, TextRange}?
+      if builtin = analysis.compiler_constant_at(offset)
+        entry, range = builtin
+        return {entry.markdown, range}
+      end
       hit = analysis.resolve_path_at(offset).first? || return nil
       site = hit[:sites].first? || return nil
       return nil unless site.item.kind.constant?
