@@ -76,7 +76,7 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 22 (steps 1–4 of 6 done, 0.21.5) — constant hover (type + value),
+- **Next:** Phase 22 (steps 1–5 of 6 done, 0.21.6) — constant hover (type + value),
   compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
   generic args from class-method calls, named args to `@ivar` params
   ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).

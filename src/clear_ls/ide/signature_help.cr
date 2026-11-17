@@ -1,4 +1,5 @@
 require "./typing"
+require "./docs"
 require "./call_context"
 
 module ClearLS::IDE
@@ -117,7 +118,7 @@ module ClearLS::IDE
           io << " : " << rt
         end
       end
-      SignatureInfo.new(label, item.doc, params, sig.try { |s| active_param(s, ctx) })
+      SignatureInfo.new(label, Docs.for(@typing.def_map, m.site), params, sig.try { |s| active_param(s, ctx) })
     end
 
     # Parameter the active argument binds to: by name, else by position

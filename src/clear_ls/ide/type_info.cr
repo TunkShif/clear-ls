@@ -61,7 +61,7 @@ module ClearLS::IDE
 
 = `" << value_text(value) << '`'
         end
-        if doc = hit[:sites].find(&.item.doc).try(&.item.doc)
+        if doc = hit[:sites].find(&.item.doc).try { |s| Docs.for(map, s) }
           io << "
 
 " << doc
@@ -438,7 +438,7 @@ the current instance"
 
 class method: `self` is `" << owner << ".class`"
         end
-        if doc = item.doc
+        if doc = Docs.for(map, site)
           io << "
 
 " << doc
@@ -486,7 +486,7 @@ class method: `self` is `" << owner << ".class`"
         if ret && !table.unknown?(ret)
           io << "\n\n→ `" << table.to_s(ret) << '`'
         end
-        if doc = matches.first.site.item.doc
+        if doc = Docs.for(@typing.def_map, matches.first.site)
           io << "\n\n" << doc
         end
         if matches.first.site.item.origin.compiler?
@@ -547,7 +547,7 @@ class method: `self` is `" << owner << ".class`"
         if ret && !table.unknown?(ret) && item.kind.fun?
           io << "\n\n→ `" << table.to_s(ret) << '`'
         end
-        if doc = item.doc
+        if doc = Docs.for(@typing.def_map, site)
           io << "\n\n" << doc
         end
       end

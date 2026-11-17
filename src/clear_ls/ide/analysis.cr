@@ -5,6 +5,7 @@ require "./type_params"
 require "./annotations"
 require "./annotation_args"
 require "./pseudo_docs"
+require "./docs"
 
 module ClearLS::IDE
   # A location in a file, as byte ranges. The LSP layer converts to
@@ -237,7 +238,7 @@ module ClearLS::IDE
         # has a doc, like the compiler (`type.doc ||= node.doc`): `File`
         # is first opened doc-less in file.cr, documented in a reopening.
         if site = first[:sites].first?
-          doc = first[:sites].find(&.item.doc).try(&.item.doc)
+          doc = first[:sites].find(&.item.doc).try { |s| Docs.for(def_map, s) }
           describe(site.item, first[:full_name], io, doc)
         end
         if first[:sites].size > 1

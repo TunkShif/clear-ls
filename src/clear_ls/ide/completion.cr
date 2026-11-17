@@ -445,7 +445,7 @@ module ClearLS::IDE
         detail += "  (+#{sites.size - 1} overloads)" if sites.size > 1
         tier = member_tier(name, sites)
         CompletionItem.new(name, first.try(&.item.kind.macro?) ? CompletionKind::Macro : CompletionKind::Method,
-          detail: detail, documentation: first.try(&.item.doc),
+          detail: detail, documentation: first.try { |s| Docs.for(map, s) },
           sort_text: "#{tier}#{depth.to_s.rjust(2, '0')}#{name}", overloads: sites.size,
           nullary: sites.any? { |s| s.item.signature.try(&.params.none? { |p| p.kind.positional? || p.kind.splat? }) || false },
           block_site: sites.all? { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false } ? first : nil)
@@ -560,7 +560,7 @@ module ClearLS::IDE
         next unless name.starts_with?(prefix)
         if c = sites.find(&.item.kind.constant?)
           kind = info.kind.enum? ? CompletionKind::EnumMember : CompletionKind::Constant
-          items << CompletionItem.new(name, kind, detail: c.item.detail.try { |d| "= #{d}" }, documentation: c.item.doc, sort_text: "1#{name}")
+          items << CompletionItem.new(name, kind, detail: c.item.detail.try { |d| "= #{d}" }, documentation: Docs.for(map, c), sort_text: "1#{name}")
         end
       end
       # Defined by the compiler (`Crystal::VERSION`); a source one wins.
@@ -664,7 +664,7 @@ module ClearLS::IDE
           seen << name
           sig = site.item.signature
           kind = site.item.kind.macro? ? CompletionKind::Macro : CompletionKind::Function
-          items << CompletionItem.new(name, kind, detail: sig ? "#{name}#{sig}" : nil, documentation: site.item.doc, sort_text: "2#{name}")
+          items << CompletionItem.new(name, kind, detail: sig ? "#{name}#{sig}" : nil, documentation: Docs.for(map, site), sort_text: "2#{name}")
         end
       end
       KEYWORDS.each do |kw|

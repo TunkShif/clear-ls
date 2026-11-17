@@ -393,7 +393,7 @@ module ClearLS::Items
       sig = Signature.new(params, node.field_text(Syntax::Field::Type), free_vars, receiver,
         is_abstract, variadic, node.field_text(Syntax::Field::RealName))
       Item.new(kind, name_node.try(&.text) || "?", node.range, (name_node || node).range,
-        visibility: vis, doc: doc_for(node), conditions: @conds.dup, signature: sig)
+        visibility: vis, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig)
     end
 
     private def lower_param(p : Syntax::Node) : Param
@@ -432,14 +432,14 @@ module ClearLS::Items
             getters.each do |(gname, gtype)|
               sig = Signature.new([] of Param, gtype, [] of String, receiver, false, false, nil)
               dest << Item.new(ItemKind::Def, gname, node.range, name_range,
-                visibility: vis, origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, signature: sig)
+                visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig)
             end
           end
           if spec[:setter]
             param = Param.new(ParamKind::Positional, name, nil, type, nil, name_range)
             sig = Signature.new([param], nil, [] of String, receiver, false, false, nil)
             dest << Item.new(ItemKind::Def, name + "=", node.range, name_range,
-              visibility: vis, origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, signature: sig)
+              visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig)
           end
           if owner
             ivar = (class_level ? "@@" : "@") + name
@@ -600,15 +600,38 @@ module ClearLS::Items
 
     private def item(kind, name, node, name_node, vis, *, detail = nil, initializer = false) : Item
       Item.new(kind, name, node.range, name_node.range, visibility: vis,
-        doc: doc_for(node), conditions: @conds.dup, detail: detail, initializer: initializer)
+        doc: doc_for(node, ditto: kind.in?(DITTO_KINDS)), conditions: @conds.dup, detail: detail, initializer: initializer)
     end
+
+    # Declarations the compiler resolves `:ditto:` for (with defs and
+    # macros; `TopLevelVisitor#check_ditto`).
+    DITTO_KINDS = {ItemKind::Constant, ItemKind::CVar}
+
+    # The doc of the last declaration that takes part in `:ditto:`, with
+    # or without one (the compiler's `@last_doc`; per file here).
+    @last_doc : String? = nil
 
     # Doc comment: consecutive `#` lines directly above the declaration (or
     # above its annotations / visibility modifier), with no blank line.
     #
     # Read from source text rather than siblings: the grammar sometimes puts
     # a body's first comment outside the body node.
-    private def doc_for(node : Syntax::Node) : String?
+    private def doc_for(node : Syntax::Node, ditto = false) : String?
+      doc = raw_doc(node)
+      return doc unless ditto
+      # `:ditto:` takes the previous declaration's doc; text after it is
+      # appended after a blank line. Not recorded as the last doc.
+      if stripped = doc.try(&.strip)
+        return @last_doc if stripped == ":ditto:"
+        if appendix = stripped.lchop?(":ditto:\n")
+          appendix = appendix.lchop('\n')
+          return @last_doc ? "#{@last_doc}\n\n#{appendix}" : appendix
+        end
+      end
+      @last_doc = doc
+    end
+
+    private def raw_doc(node : Syntax::Node) : String?
       anchor = node
       while (parent = anchor.parent) && parent.kind.visibility_modifier?
         anchor = parent

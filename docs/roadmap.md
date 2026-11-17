@@ -4234,6 +4234,20 @@ Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
    binary on the same source): no change.
 5. **Doc directives** (4). Specs: the `sprintf` pair, a `:ditto:`
    chain, `:inherit:`, a def with no doc, `:nodoc:` types.
+   *Done (0.21.6):* `:ditto:` is resolved when items are lowered
+   (`Items::Lower#doc_for(ditto: true)`), so every reader of
+   `Item#doc` gets the text. As in `check_ditto`, the last doc is set
+   by every def, macro, fun, constant and `$var`, **with or without a
+   doc**: `:ditto:` after a doc-less def gives no doc (the plan's
+   "previous documented item" was wrong). Per file, where the
+   compiler's carries across files. The rest is `IDE::Docs.for`
+   (hover, completion, signature help): `:nodoc:` → no doc,
+   `:showdoc:` dropped, `:inherit:` lines, a doc-less def from the
+   previous overload or the ancestor ("_Description copied from_").
+   The owner is `DefMap#namespace_at` of the def. No cache: a sibling
+   scan per shown item. `spec/features/doc_directives_spec.cr`. No
+   `Cache::SCHEMA` bump: the doc text changes, not the layout, and
+   the build key already changes with the commit.
 6. **Verification and docs.** The LSP probe and Neovim check below,
    architecture.md, status.md; Linux and macOS. 0.22.0.
 Verification: specs per step; the table above as a fixture (each row
