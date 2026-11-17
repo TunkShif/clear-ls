@@ -4165,11 +4165,37 @@ and slice literals) and enum members from `EnumType#add_constant`
 **Open:** whether the doc helper caches resolved docs (285 dittos;
 cost is a sibling scan per hover, probably negligible).
 
-Steps (to split before starting): named args to `@ivar` params (3a);
-owner params from class-method calls (3, inference regression
-workflow, no regressions allowed); constant hover (1); compiler
-constants table + inference/hover/completion (2); doc directives (4).
-3 before 1 so `ARGV` hovers as `Array(String)` when 1 lands.
+Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
+`Array(String)` when 1 lands):
+
+1. **Named args to `@ivar` params** (3a). Specs: `P1.new(1, flag:
+   true)` types, has a definition and signature help.
+   *Done (0.21.2):* `Param#call_name` drops `@` and `@@`.
+   `spec/features/ivar_params_spec.cr`: `P1(Int32)`, definition and
+   signature help through `update(flag: true, count: 2)`. Definition
+   and signature help on an implicit `new` have nothing to point at
+   with the spec prelude (no `Class#new`), with or without named
+   args. Types diff against 0.21.1: no regressions; stdlib 2 improved,
+   4 `Range` → `Range(Int32, Int32)` (`Range.new(a, b, exclusive:
+   true)` in `regex/pcre*.cr`).
+   Found, not fixed: a block on a union receiver takes the block
+   arguments of the union's first member. Marten
+   `template/context.cr:38`: `result.each do |k, v|` over four `Hash`
+   types gives `v` the value type of whichever comes first, and union
+   order differs between runs (`Bool`, `String | Array(String)`,
+   `FlashStore` seen); the compiler's `v` is the union of the four.
+2. **Owner params from class-method calls** (3). Specs: the A and B
+   rows of the table; types diff on the stdlib, clear-ls, Marten,
+   Athena, `book_diff.py`: no regressions allowed.
+3. **Constant hover** (1). Specs: `ARGV`, `STDOUT`, a project
+   constant (reference and declaration), a long value truncated, an
+   enum member, unknown type.
+4. **Compiler constants** (2). Specs: hover, type and completion of
+   `ARGC_UNSAFE`, `Crystal::VERSION`; a source declaration wins.
+5. **Doc directives** (4). Specs: the `sprintf` pair, a `:ditto:`
+   chain, `:inherit:`, a def with no doc, `:nodoc:` types.
+6. **Verification and docs.** The LSP probe and Neovim check below,
+   architecture.md, status.md; Linux and macOS. 0.22.0.
 Verification: specs per step; the table above as a fixture (each row
 matches the compiler or stays a listed gap); LSP probe on `ARGV`,
 `STDIN`, `PROGRAM_NAME`, `ARGC_UNSAFE`, `Crystal::VERSION`, the

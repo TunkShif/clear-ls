@@ -75,9 +75,10 @@ module ClearLS::Items
     restriction : String?,   # type restriction text as written
     default : String?,       # default value text as written
     range : TextRange do
-    # Name used for named arguments at call sites.
+    # Name used for named arguments at call sites: `flag` for `@flag`
+    # and `@@flag` params, as in the compiler.
     def call_name : String?
-      external_name || name
+      external_name || name.try(&.lchop("@@").lchop('@'))
     end
 
     def to_s(io : IO) : Nil
