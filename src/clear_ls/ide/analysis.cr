@@ -187,7 +187,7 @@ module ClearLS::IDE
 
     # Nested ranges from the smallest named node at *offset* outwards.
     def selection_ranges(offset : UInt32) : Array(TextRange)
-      node = tree.root.descendant(offset, offset) || return [] of TextRange
+      node = tree.node_at(offset, offset) || return [] of TextRange
       ranges = [] of TextRange
       cur = node.as(Syntax::Node?)
       while c = cur
@@ -249,7 +249,7 @@ module ClearLS::IDE
 
     # The `constant` naming the annotation in `@[Name(...)]` at *offset*.
     def annotation_name_at(offset : UInt32) : Syntax::Node?
-      node = tree.root.descendant(offset, offset, named: true) || return nil
+      node = tree.node_at(offset, offset, named: true) || return nil
       node = node.parent.not_nil! if !node.kind.constant? && node.parent.try(&.kind.constant?)
       return nil unless node.kind.constant?
       parent = node.parent || return nil
@@ -265,13 +265,13 @@ module ClearLS::IDE
     # user's `Void` wins).
     private def pseudo_hover(offset : UInt32, unresolved : Bool) : HoverInfo?
       std = @index.project.stdlib_dir
-      leaf = tree.root.descendant(offset, offset) || return nil
+      leaf = tree.node_at(offset, offset) || return nil
       if !leaf.named? && (parent = leaf.parent) && PSEUDO_KEYWORDS.includes?(leaf.type) && parent.type == leaf.type
         e = PseudoDocs.lookup(std, leaf.type) || return nil
         return HoverInfo.new(PseudoDocs.markdown(e), leaf.range)
       end
       return nil unless unresolved
-      node = tree.root.descendant(offset, offset, named: true) || return nil
+      node = tree.node_at(offset, offset, named: true) || return nil
       return nil unless node.kind.constant? && node.text.lchop("::").in?("Void", "NoReturn")
       e = PseudoDocs.lookup(std, node.text.lchop("::")) || return nil
       HoverInfo.new(PseudoDocs.markdown(e), node.range)
@@ -281,7 +281,7 @@ module ClearLS::IDE
     # (the name), or a positional value the compiler names
     # (`"m"` → `lib`): the argument's type and doc.
     private def annotation_arg_hover(offset : UInt32) : HoverInfo?
-      node = tree.root.descendant(offset, offset, named: true) || return nil
+      node = tree.node_at(offset, offset, named: true) || return nil
       arg = node
       while (p = arg.parent) && !p.kind.argument_list?
         arg = p
@@ -360,7 +360,7 @@ module ClearLS::IDE
     # constants.
     def resolve_path_at(offset : UInt32) : Array(NamedTuple(full_name: String, sites: Array(Semantics::Site), range: TextRange))
       empty = [] of NamedTuple(full_name: String, sites: Array(Semantics::Site), range: TextRange)
-      node = tree.root.descendant(offset, offset, named: true) || return empty
+      node = tree.node_at(offset, offset, named: true) || return empty
       node = node.parent.not_nil! if !node.kind.constant? && node.parent.try(&.kind.constant?)
       return empty unless node.kind.constant?
       # A type parameter shadows a constant of the same name: not a path.
@@ -450,7 +450,7 @@ module ClearLS::IDE
     end
 
     private def require_node(offset : UInt32) : Syntax::Node?
-      node = tree.root.descendant(offset, offset, named: true)
+      node = tree.node_at(offset, offset, named: true)
       while n = node
         return n if n.kind.require?
         node = n.parent

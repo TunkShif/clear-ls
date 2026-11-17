@@ -143,7 +143,7 @@ module ClearLS::IDE
     # `@x` / `@@x` under the cursor: its type (declared, else inferred at
     # this expression), the node and the owner type.
     private def ivar_type(offset : UInt32) : {Types::TyId, Syntax::Node, Semantics::TypeId?}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       return nil unless node.kind.instance_var? || node.kind.class_var?
       map = @typing.def_map
       ns = map.namespace_at(@state.id, offset)
@@ -172,7 +172,7 @@ module ClearLS::IDE
     # `def ...(@x)` params, else every `@x = v` assignment in defs.
     # Compiler-only ivars point at the type (no better location).
     def ivar_definitions(offset : UInt32) : Array(Semantics::Site)
-      node = @state.tree.root.descendant(offset, offset, named: true) || return [] of Semantics::Site
+      node = @state.tree.node_at(offset, offset, named: true) || return [] of Semantics::Site
       return [] of Semantics::Site unless node.kind.instance_var? || node.kind.class_var?
       ivar_sites(node.text, node.kind.class_var?, @typing.def_map.namespace_at(@state.id, offset))
     end
@@ -241,7 +241,7 @@ the current instance"
     # `self` under the cursor (not a def receiver): its type (nil at the
     # top level when unknown), the node and the namespace.
     private def self_type_at(offset : UInt32) : {Types::TyId?, Syntax::Node, Semantics::TypeId}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       return nil unless node.kind.self_node?
       parent = node.parent
       return nil if parent && (parent.kind.method_def? || parent.kind.abstract_method_def?) &&
@@ -272,7 +272,7 @@ the current instance"
     end
 
     private def literal_type(offset : UInt32) : {Types::TyId, Syntax::Node}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       return nil unless LITERAL_KINDS.includes?(node.kind)
       t = nil.as(Types::TyId?)
       if hit = @typing.infer_at(@state, @bodies, offset)
@@ -287,7 +287,7 @@ the current instance"
     # `{name: v}` key: the value's type. `x += v` operator: the method it
     # calls and the result.
     def key_or_op_hover(offset : UInt32) : {String, TextRange}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       parent = node.parent || return nil
       hit = @typing.infer_at(@state, @bodies, offset) || return nil
       body, inf = hit
@@ -312,7 +312,7 @@ the current instance"
     # On an accessor macro (`property`) or the name it declares (`name`
     # in `property name = "x"`): the generated methods.
     def accessor_macro_hover(offset : UInt32) : {String, TextRange}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       map = @typing.def_map
       ns = map.namespace_at(@state.id, offset)
       generated = [] of Items::Item
@@ -349,7 +349,7 @@ the current instance"
     # Params of bodyless defs (`abstract def`, `macro`, `fun`) have no HIR
     # body; show the declared restriction.
     def decl_param_hover(offset : UInt32) : {String, TextRange}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       param = node.parent || return nil
       return nil unless (param.kind.param? || param.kind.fun_param?) && param.field(Syntax::Field::Name) == node
       d = param.parent.try(&.parent) || return nil
@@ -361,7 +361,7 @@ the current instance"
 
     # On a def's name or its `self.` receiver: the declaration's signature.
     def def_hover(offset : UInt32) : {String, TextRange}?
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       def_node = node.parent || return nil
       return nil unless def_node.kind.method_def? || def_node.kind.abstract_method_def? || def_node.kind.macro_def?
       name_node = def_node.field(Syntax::Field::Name)
@@ -459,7 +459,7 @@ class method: `self` is `" << owner << ".class`"
         return {md, site.item.name_range}
       end
       # `fun strerror_r = __xpg_strerror_r(...)`: the C name.
-      node = @state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = @state.tree.node_at(offset, offset, named: true) || return nil
       node = node.parent.not_nil! if node.kind.literal_content? && node.parent
       fun_node = node.parent || return nil
       return nil unless fun_node.kind.fun_def? && fun_node.field(Syntax::Field::RealName) == node
@@ -588,7 +588,7 @@ class method: `self` is `" << owner << ".class`"
     end
 
     private def in_type_body?(offset : UInt32) : Bool
-      node = @state.tree.root.descendant(offset, offset + 1)
+      node = @state.tree.node_at(offset, offset + 1)
       while n = node
         return false if n.kind.method_def? || n.kind.block?
         return true if n.kind.class_def? || n.kind.struct_def? || n.kind.module_def?

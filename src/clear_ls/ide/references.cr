@@ -409,7 +409,7 @@ module ClearLS::IDE
     # ivar, for the static prepareRename answer.
     private def cursor_range(ctx : Context, target : RefTarget, offset : UInt32) : TextRange?
       if target.is_a?(AccessorTarget)
-        node = ctx.state.tree.root.descendant(offset, offset, named: true) || return nil
+        node = ctx.state.tree.node_at(offset, offset, named: true) || return nil
         i = node.text.byte_index(target.name) || return nil
         start = node.start_byte + i.to_u32
         return TextRange.new(start, start + target.name.bytesize.to_u32)
@@ -418,7 +418,7 @@ module ClearLS::IDE
         hit = Analysis.new(ctx.state, @index, ctx.typing.def_map).resolve_path_at(offset).first?
         return hit.try(&.[:range])
       end
-      node = ctx.state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = ctx.state.tree.node_at(offset, offset, named: true) || return nil
       return node.range if node.text == target.name
       # `.foo` method token of an implicit-object call, `foo=`, `foo?`.
       t = node.text
@@ -484,7 +484,7 @@ module ClearLS::IDE
     end
 
     private def ivar_target(ctx : Context, offset : UInt32) : IvarTarget?
-      node = ctx.state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = ctx.state.tree.node_at(offset, offset, named: true) || return nil
       return nil unless node.kind.instance_var? || node.kind.class_var?
       owner = ivar_owner(ctx, node.text, node.kind.class_var?, offset) || return nil
       IvarTarget.new(node.text, ctx.typing.def_map[owner].full_name, node.kind.class_var?)

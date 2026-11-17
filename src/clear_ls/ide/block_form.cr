@@ -17,7 +17,7 @@ module ClearLS::IDE
     # (or nil, with the reason in *why* when one exists but can't be
     # converted).
     def self.convert(state : FileState, offset : UInt32) : Edit | String | Nil
-      node = state.tree.root.descendant(offset, offset)
+      node = state.tree.node_at(offset, offset)
       blk = nil.as(Syntax::Node?)
       while n = node
         # A call's block, or a proc literal's body (`-> { }` / `-> do end`).

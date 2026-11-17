@@ -163,3 +163,51 @@ describe "Syntax helpers" do
     parser.parse(text).root.named_child_count.should eq 2
   end
 end
+
+describe "Syntax::Tree#node_at" do
+  parser = Parser.new
+  text = <<-CR
+    class W
+      {% if flag?(:linux) %}
+        def a
+          x = 1
+        end
+      {% elsif flag?(:win32) %}
+        y = 2
+      {% else %}
+        z = {{ v }}
+      {% end %}
+    end
+    CR
+
+  it "finds nodes inside a plain branch in the branch's own parse" do
+    tree = parser.parse(text)
+    at = text.index!("x = 1").to_u32
+    tree.root.descendant(at, at, named: true).not_nil!.kind.should eq Kind::MacroContent
+    node = tree.node_at(at, named: true).not_nil!
+    node.kind.should eq Kind::Identifier
+    node.text.should eq "x"
+    node.start_byte.should eq at
+    # Parent walks leave the branch: def, branch root, then the outer tree.
+    kinds = [] of Kind
+    n = node.as(Node?)
+    while p = n
+      kinds << p.kind
+      n = p.parent
+    end
+    kinds.should eq [Kind::Identifier, Kind::Assign, Kind::Expressions, Kind::MethodDef,
+                     Kind::Expressions, # branch root
+                     Kind::Expressions, # branch body in the outer tree
+                     Kind::MacroIf, Kind::Expressions, Kind::ClassDef, Kind::Expressions]
+    # One parse per branch: both lookups share the branch tree.
+    tree.node_at(text.index!("1\n").to_u32).not_nil!.tree.should be tree.node_at(at).not_nil!.tree
+  end
+
+  it "reaches `elsif` branches; keeps branches with `{{ }}` and conditions as they are" do
+    tree = parser.parse(text)
+    tree.node_at(text.index!("y = 2").to_u32, named: true).not_nil!.text.should eq "y"
+    tree.node_at(text.index!("z = ").to_u32, named: true).not_nil!.kind.should eq Kind::MacroContent
+    tree.node_at(text.index!("linux").to_u32, named: true).not_nil!.tree.should be tree
+    tree.node_at(text.index!("class").to_u32).not_nil!.tree.should be tree
+  end
+end

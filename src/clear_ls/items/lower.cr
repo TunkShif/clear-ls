@@ -541,7 +541,9 @@ module ClearLS::Items
         end
       end
       pieces.reject!(&.empty?)
-      trees = pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
+      # A plain branch: the tree's shared parse (IDE lookups use it too).
+      trees = @tree.macro_branch(body).try { |t| [t] } ||
+              pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
       if trees.size > 1 && trees.any?(&.has_error?)
         joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
         trees = [joined] unless joined.has_error?

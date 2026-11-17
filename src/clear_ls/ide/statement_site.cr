@@ -45,7 +45,7 @@ module ClearLS::IDE
     # it. *text* and *start*/*offset* are the original buffer and word.
     def self.scope(tree : Syntax::Tree, at : UInt32, text : String, start : UInt32, offset : UInt32, placeholder : String) : Scope?
       return nil unless rest_blank?(text, offset)
-      leaf = tree.root.descendant(at, at + placeholder.bytesize) || return nil
+      leaf = tree.node_at(at, at + placeholder.bytesize) || return nil
       return nil unless leaf.kind.identifier? && leaf.text == placeholder
       parent = leaf.parent || return nil
       # Where an identifier is not a valid statement (an enum body), the

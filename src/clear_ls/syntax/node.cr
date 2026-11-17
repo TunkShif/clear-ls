@@ -75,8 +75,10 @@ module ClearLS::Syntax
       @tree.text.byte_slice(start_byte, end_byte - start_byte)
     end
 
+    # The root of a `Tree#macro_branch` tree has the branch body (in the
+    # outer tree) as parent.
     def parent : Node?
-      Node.wrap?(LibTreeSitter.ts_node_parent(@raw), @tree)
+      Node.wrap?(LibTreeSitter.ts_node_parent(@raw), @tree) || @tree.host
     end
 
     def child_count : Int32

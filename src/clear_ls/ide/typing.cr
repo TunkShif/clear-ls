@@ -123,7 +123,7 @@ module ClearLS::IDE
       # A def's own `forall` vars are type params inside it (not for the
       # file body, which may start at a leading def).
       free = [] of String
-      if is_def && (node = state.tree.root.descendant(body.range.start, body.range.start + 1))
+      if is_def && (node = state.tree.node_at(body.range.start, body.range.start + 1))
         while n = node
           if n.kind.method_def?
             n.field(Syntax::Field::Forall).try { |f| free.concat(f.named_children.map(&.text)) }
@@ -170,7 +170,7 @@ module ClearLS::IDE
     end
 
     private def body_is_def?(state : FileState, body : HIR::Body) : Bool
-      node = state.tree.root.descendant(body.range.start, body.range.end) || return false
+      node = state.tree.node_at(body.range.start, body.range.end) || return false
       node.kind.method_def? || node.kind.abstract_method_def?
     end
 
@@ -209,7 +209,7 @@ module ClearLS::IDE
 
     # The def or constant node spanning exactly *r* in *tree*.
     private def node_at(tree : Syntax::Tree, r : TextRange) : Syntax::Node?
-      node = tree.root.descendant(r.start, r.end)
+      node = tree.node_at(r.start, r.end)
       while n = node
         return n if (n.kind.method_def? || n.kind.const_assign?) && n.range == r
         node = n.parent

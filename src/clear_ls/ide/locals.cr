@@ -42,13 +42,12 @@ module ClearLS::IDE
     end
 
     private def owner_node(offset : UInt32) : Syntax::Node?
-      root = @state.tree.root
-      node = root.descendant(offset, offset)
+      node = @state.tree.node_at(offset, offset)
       while n = node
         return n if n.kind.method_def?
         node = n.parent
       end
-      root
+      @state.tree.root
     end
   end
 

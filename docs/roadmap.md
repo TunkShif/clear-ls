@@ -3826,6 +3826,14 @@ Steps (one commit each):
    unchanged; hover, definition and completion inside a def in a
    class-level `{% if flag?(:linux) %}` and in an inactive
    `{% if flag?(:win32) %}`. Patch bump.
+   *Done (0.20.1):* `spec/syntax/tree_spec.cr` (`node_at`, the parent
+   chain), `spec/features/macro_branches_spec.cr` (hover, definition,
+   references, completion in both branches; both fail before).
+   Found: the host link made a cycle of finalizable objects (outer tree
+   → branch trees → host node → outer tree), which Boehm GC never
+   collects (`GC Warning: Finalization cycle`); the link back is a
+   `WeakRef`. `make spec` time unchanged (2:07 → 2:09 on Linux); the
+   index keeps no trees, so branch caches live in open documents only.
 2. **HIR and CFG** (decisions 3, 6). `MacroIf` lowering, the builder
    rules, the value. Specs: a local assigned in the active branch is
    typed after the `{% end %}`; one assigned only in an inactive branch

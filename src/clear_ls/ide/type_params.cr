@@ -27,7 +27,7 @@ module ClearLS::IDE
     alias TextOf = Proc(FileId, String?)
 
     def self.at(state : FileState, offset : UInt32, map : Semantics::DefMap, text_of : TextOf) : Hit?
-      node = state.tree.root.descendant(offset, offset, named: true) || return nil
+      node = state.tree.node_at(offset, offset, named: true) || return nil
       return nil unless node.kind.constant?
       name = node.text
       return nil if name.includes?("::")

@@ -22,6 +22,10 @@ changing it. Grammar quirks are in
    parallel workers are freed into those threads' malloc arenas, which
    glibc doesn't return to the OS: RSS stays at the peak. `Memory.trim`
    (`malloc_trim(0)`, ~20 ms) after indexing and after long jobs.
+5. **No cycles between finalizable objects.** Boehm GC never finalizes
+   a cycle (it prints `GC Warning: Finalization cycle`), so both native
+   trees leak. A `Tree#macro_branch` tree points back to its outer
+   tree with a `WeakRef`.
 
 ## Grammar
 
@@ -31,7 +35,11 @@ changing it. Grammar quirks are in
 - An unclosed `def foo(` (or `io.gets(` before `end`) swallows the
   enclosing/following defs.
 - `x || return` parses `return` as an identifier/call.
-- `{% %}` bodies are opaque `macro_content`.
+- `{% %}` bodies are opaque `macro_content`. Plain `{% if %}` branches
+  are reparsed on use (`Tree#macro_branch`): find nodes with
+  `tree.node_at(...)`, not `tree.root.descendant(...)`, which stops at
+  the `macro_content`. Nodes from a branch have a different `#tree`;
+  their `#parent` leaves the branch at its root.
 - `index_call` method text is `[` (normalised to `[]`, `[]?`, `[]=`).
 
 ## Crystal language and specs

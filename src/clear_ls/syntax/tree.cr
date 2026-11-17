@@ -21,12 +21,25 @@ module ClearLS::Syntax
     end
   end
 
+  # The body of one branch of a `{% if/unless/elsif/else %}` chain: the
+  # `then` field, or a `{% else %}`'s `body`.
+  def self.branch_body?(node : Node) : Bool
+    return false unless node.kind.expressions?
+    owner = node.parent || return false
+    case owner.kind
+    when .macro_if?, .macro_unless?, .macro_elsif? then owner.field(Field::Then) == node
+    when .macro_else?                              then owner.field(Field::Body) == node
+    else                                                false
+    end
+  end
+
   # An immutable parse of one text revision.
   #
   # Owns the native tree, its source text, and the line index used to
-  # compute Tree-sitter points. Never mutated after construction; edits make
-  # a new `Tree` (`Parser#reparse`). Sharing across fibers is safe for reads;
-  # use `#copy` before handing the tree to another thread.
+  # compute Tree-sitter points. Never mutated after construction (but for
+  # the `#macro_branch` cache, which is locked); edits make a new `Tree`
+  # (`Parser#reparse`). Sharing across fibers is safe for reads; use
+  # `#copy` before handing the tree to another thread.
   class Tree
     getter text : String
     getter line_index : LineIndex
@@ -34,6 +47,13 @@ module ClearLS::Syntax
     # this one was reparsed from; `nil` for a fresh parse.
     getter changed_ranges : Array(TextRange)?
     @raw : LibTreeSitter::TSTree*
+    # For a `#macro_branch` tree: the branch body in the outer tree. Weak:
+    # the outer tree holds its branch trees, and a cycle of finalizable
+    # objects is never collected.
+    @host_raw : LibTreeSitter::TSNode? = nil
+    @host_tree : WeakRef(Tree)? = nil
+    @branches : Hash(UInt32, Tree)? = nil
+    @branch_lock = Mutex.new
 
     protected def initialize(@raw, @text, @line_index, @changed_ranges = nil)
     end
@@ -54,7 +74,53 @@ module ClearLS::Syntax
       root.has_error?
     end
 
-    # Cheap reference-counted copy, for use on another thread.
+    # Smallest node spanning `[start, stop)`, like `root.descendant`, but
+    # inside a plain `{% if %}` branch (`#macro_branch`) the node comes from
+    # the branch's own parse, so features see code instead of one
+    # `macro_content`.
+    def node_at(start : UInt32, stop : UInt32 = start, *, named : Bool = false) : Node?
+      node = root.descendant(start, stop, named: named) || return nil
+      return node unless node.kind.macro_content? && start >= node.start_byte && stop <= node.end_byte
+      body = node.parent || return node
+      branch = macro_branch(body) || return node
+      branch.node_at(start, stop, named: named) || node
+    end
+
+    # A plain branch of a `{% if/unless/elsif/else %}`, parsed as code
+    # once and kept: *body* is the branch body (`then` or `else` body)
+    # and holds only `macro_content`. Nil for other nodes and for branches
+    # with `{{ }}`, `{% for %}` or `{% %}` inside (their text is not the
+    # code the compiler sees).
+    def macro_branch(body : Node) : Tree?
+      return nil unless Syntax.branch_body?(body)
+      parts = body.named_children
+      return nil if parts.empty? || !parts.all?(&.kind.macro_content?)
+      @branch_lock.synchronize do
+        branches = @branches ||= {} of UInt32 => Tree
+        branches[body.start_byte] ||= begin
+          t = Parser.new.parse_ranges(@text, parts.map(&.range), @line_index)
+          t.host = body
+          t
+        end
+      end
+    end
+
+    # For a `#macro_branch` tree: the branch body in the outer tree (nil
+    # once that tree is gone). The root's `Node#parent` is this node, so
+    # parent walks leave the branch.
+    def host : Node?
+      raw = @host_raw || return nil
+      tree = @host_tree.try(&.value) || return nil
+      Node.new(raw, tree)
+    end
+
+    protected def host=(node : Node) : Nil
+      @host_raw = node.raw
+      @host_tree = WeakRef.new(node.tree)
+    end
+
+    # Cheap reference-counted copy, for use on another thread. Branch
+    # trees are not copied (they are parsed again on use).
     def copy : Tree
       Tree.new(LibTreeSitter.ts_tree_copy(@raw), @text, @line_index)
     ensure

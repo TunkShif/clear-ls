@@ -222,7 +222,7 @@ module ClearLS::IDE
     # `# @[Link]` in a doc).
     private def in_comment_or_string?(offset : UInt32) : Bool
       return false if offset == 0
-      node = @state.tree.root.descendant(offset - 1, offset - 1)
+      node = @state.tree.node_at(offset - 1, offset - 1)
       while n = node
         return true if n.kind.comment? || n.kind.string_node? || n.kind.char_node? || n.kind.heredoc_body?
         return false if n.kind.annotation_node?
@@ -754,7 +754,7 @@ module ClearLS::IDE
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "#{keyword} #{PLACEHOLDER}").apply(text)
       tree = Syntax::Parser.new.parse(patched)
       at = start + keyword.bytesize + 1
-      leaf = tree.root.descendant(at, at + PLACEHOLDER.bytesize)
+      leaf = tree.node_at(at, at + PLACEHOLDER.bytesize)
       clause = leaf.try(&.parent)
       case_node = clause.try(&.parent)
       Syntax.keep_alive(tree)
@@ -891,7 +891,7 @@ module ClearLS::IDE
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "do\nend").apply(text)
       tree = Syntax::Parser.new.parse(patched)
       state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x2000_0000_0000_0000_u64, @state.version, tree)
-      block = tree.root.descendant(start, start + 2)
+      block = tree.node_at(start, start + 2)
       while (b = block) && !(b.kind.block? && b.start_byte == start)
         block = b.parent
       end
@@ -978,7 +978,7 @@ module ClearLS::IDE
     private def patched_node(patched : String, at : UInt32) : {Syntax::Node?, FileState?}
       tree = Syntax::Parser.new.parse(patched)
       state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x8000_0000_0000_0000_u64, @state.version, tree)
-      leaf = tree.root.descendant(at, at + 1)
+      leaf = tree.node_at(at, at + 1)
       # The placeholder is the method name of the nearest call above it
       # (`implicit_object_call` for `&.|` and `when .|`).
       call = leaf
