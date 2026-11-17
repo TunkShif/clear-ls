@@ -3719,7 +3719,7 @@ Known limitations (documented in step 8, not fixed):
 - Facts from a loop point to the loop line (column of `{%`) and have
   no doc comments.
 - Found on macOS: **a `lib` typedef has no members of its target**
-  (older than Phase 20). `type SemT = Int` gets the target's
+  (older than Phase 20; planned: "Fix round after Phase 21" below). `type SemT = Int` gets the target's
   macro-made methods as facts (`sem + sem`), but not its source defs:
   `ptr.null?` on `type IconvT = Void*` is unknown; the compiler finds
   both on the target (with `self` = the typedef).
@@ -3788,6 +3788,56 @@ Steps (to split before starting): HIR branch node and lowering; CFG and
 inference rules above; IDE features over the new nodes; verification
 (types dump over the stdlib: ~310 sites change, no regressions allowed;
 hover probe on `grammar.cr`'s `free_native`).
+
+### Fix round after Phase 21: lib typedefs use their target's members
+
+Planned after Phase 21 (found in the Phase 20 macOS verification,
+0.20.0). Writing C bindings is a common use, and a handle such as
+`type IconvT = Void*` is the usual result of `fun` calls.
+
+**Today (0.20.0):** `type T = X` in a `lib` is its own `TypeDef` type
+in the DefMap, with no superclass, so `ancestors(T)` is `[T]` and
+`lookup_member` finds only facts attached to `T` itself. Without the
+stdlib facts, `p.null?`, `p.address`, `s + s` and `s.to_i64` have no
+hover (probed on a real server). With them, only the target's
+macro-made methods work (`s + s`, the 239 `LibC::SemT` operators on
+darwin).
+
+**Compiler behaviour** (probed, Crystal 1.22.2): a typedef is a
+separate type (`LibX::T == Int32` is false) that acts as a subtype of
+its target: `s.is_a?(Int32)` is true, `def f(x : Int32)` accepts `s`,
+calls find the target's methods with `self` = the typedef (`s + 1 :
+LibX::T`, `s.to_i64 : Int64`, `p.null? : Bool`, `p.value : Nil`,
+`a[0] : UInt8` for `UInt8[4]`). Some target methods fail at the call
+because their body returns the target where `self` is the typedef
+(`s.abs`, `s.to_s`).
+
+**Measured:** stdlib (every target) 135 typedefs: 92 pointers, 21
+`Void`, 18 static arrays, 4 `Int`; no `->` form. Marten, Athena and
+their shards: 1.
+
+**Design:** the typedef's target becomes its superclass ref, written
+in Crystal form: `X*` → `Pointer(X)`, `X[N]` → `StaticArray(X, N)`,
+`A, B -> C` → `Proc(A, B, C)`, a name as written (`Int` resolves
+through `alias Int = Int32`). `DefMap#superclass`, `ancestors`,
+`Infer#subtype?`, `CallResolver#nominal` and `Infer#generic_bindings`
+read superclass refs already, so member lookup, argument matching,
+`is_a?` narrowing and generic arguments (`p.value`, `a[0]`) follow
+from that one change. `subtypes` keeps skipping typedefs (a typedef
+is not listed under `Int32` in the type hierarchy). `CompilerFacts#apply`
+then skips facts whose owner is a typedef: the target's facts reach
+it through `ancestors`, and the copies would show twice.
+
+Steps: the superclass ref and the text conversion, with specs for each
+shape (`Int`, `Void*`, `Void**`, `UInt8[4]`, a typedef of a typedef)
+covering hover, completion, `f(s)` matching, `is_a?` and `self`
+results; the facts skip; types diff on the stdlib, Marten and Athena
+(no regressions); a `typedef` case in the Neovim `ffi` check. Patch
+bump.
+
+Known after the fix: completion lists target methods that fail
+through the typedef (`abs`, `to_s`): the compiler reports that only
+at the call.
 
 ### Phase 22 — constant hover, compiler constants, doc directives, generic class methods
 

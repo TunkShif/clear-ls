@@ -70,7 +70,10 @@ stops mid-phase). History and per-phase details are in
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
 - **Next:** Phase 21 — `{% if %}` inside method bodies
-  ([roadmap.md](roadmap.md#phase-21--if--inside-method-bodies)); then Phase 22 — constant hover (type + value),
+  ([roadmap.md](roadmap.md#phase-21--if--inside-method-bodies));
+  then a fix round: `lib` typedefs use their target's members
+  (`ptr.null?` on `type IconvT = Void*`,
+  [roadmap.md](roadmap.md#fix-round-after-phase-21-lib-typedefs-use-their-targets-members)); then Phase 22 — constant hover (type + value),
   compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
   generic args from class-method calls, named args to `@ivar` params
   ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
