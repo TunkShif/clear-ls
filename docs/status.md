@@ -4,8 +4,11 @@ Where development stands; update at every phase boundary (and when work
 stops mid-phase). History and per-phase details are in
 [roadmap.md](roadmap.md).
 
-- **Done:** Phases 0–20 (last: macro-generated members and stdlib
-  compiler facts, 0.20.0: one cached stdlib export (`Enum#to_i8`,
+- **Done:** Phases 0–21 (last: `{% if %}` branches as code, 0.21.0:
+  hover, definition, completion, references and locals inside plain
+  branches of method bodies and declarations, inactive ones included;
+  the target's branch flows on; before that, macro-generated members
+  and stdlib compiler facts, 0.20.0: one cached stdlib export (`Enum#to_i8`,
   numeric operators, `HTTP::Client.get`, `Log.info`), overloads from
   one macro location, ivar facts for every type, enum predicates as
   items, `forward_missing_to` resolved from source; verified on Linux
@@ -69,17 +72,13 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 21 — `{% if %}` branches as code in method bodies
-  and declarations: hover, definition, completion, locals and types
-  inside plain branches (steps 1–4 done on Linux, 0.20.3; macOS verification open, then 0.21.0;
-  [roadmap.md](roadmap.md#phase-21--if--branches-in-method-bodies-and-declarations));
-  then a fix round: `lib` typedefs use their target's members
+- **Next:** a fix round: `lib` typedefs use their target's members
   (`ptr.null?` on `type IconvT = Void*`,
   [roadmap.md](roadmap.md#fix-round-after-phase-21-lib-typedefs-use-their-targets-members)); then Phase 22 — constant hover (type + value),
   compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
   generic args from class-method calls, named args to `@ivar` params
   ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
-- **Branch:** `dev/next` (Phase 19–20 work after the earlier phases were
+- **Branch:** `dev/next` (Phase 19–21 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
   commits consolidated); `GRAMMAR_REPO`/`GRAMMAR_REV` pin it (0.19.4).

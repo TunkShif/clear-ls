@@ -3898,8 +3898,13 @@ Steps (one commit each):
    a def in a declaration-level branch, a `{% if %}` value, and
    `measure`'s return type from its active branch; `make nvim-check`
    14 checks pass. Found: `tree.cr` needed `require "weak_ref"`
-   (`dump_cst_all` loads the syntax layer alone). **macOS not
-   verified.**
+   (`dump_cst_all` loads the syntax layer alone).
+   *Done on macOS (0.21.0):* M3 Pro, `aarch64-apple-darwin25.5.0`,
+   Crystal 1.22.2: `make spec` 464 examples, `make nvim-check` all 14
+   checks pass with the Linux results (`macros`: `wide : Int32` in the
+   inactive `win32` branch, `n : Int32`). The `cache` check's "facts
+   before check" read the log once without waiting: `none` on the
+   0.19.10 run, `3 methods` (the saved facts) now, on both systems.
 
 ### Fix round after Phase 21: lib typedefs use their target's members
 
