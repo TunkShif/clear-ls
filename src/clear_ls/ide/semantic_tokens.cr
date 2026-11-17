@@ -63,7 +63,7 @@ module ClearLS::IDE
       # Type params in scope, maintained while walking down (parent
       # lookups are O(depth) in Tree-sitter): {end, names, is_type}.
       scopes = [] of {UInt32, Set(String), Bool}
-      tree.root.walk do |node|
+      tree.walk_code do |node|
         if range && (node.end_byte <= range.start || node.start_byte >= range.end)
           next false
         end
@@ -213,7 +213,7 @@ module ClearLS::IDE
     private def each_body(tree : Syntax::Tree, & : HIR::Body ->) : Nil
       # Not `at(0)`: offset 0 may be inside a def that opens the file.
       yield @bodies.file_body
-      tree.root.walk do |n|
+      tree.walk_code do |n|
         if n.kind.method_def?
           @bodies.at(n.start_byte + 1).try { |b| yield b }
         end

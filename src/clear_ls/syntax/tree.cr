@@ -86,12 +86,27 @@ module ClearLS::Syntax
       branch.node_at(start, stop, named: named) || node
     end
 
+    # Pre-order walk like `root.walk` (return `false` from the block to
+    # skip a node's children), that walks each plain `{% if %}` branch in
+    # its own parse (`#macro_branch`) instead of its `macro_content`. A
+    # branch's text has no macro nodes, so branches don't nest.
+    def walk_code(& : Node -> Bool?) : Nil
+      root.walk do |n|
+        next false if (yield n) == false
+        next true unless n.kind.expressions? && (branch = macro_branch(n))
+        branch.root.walk { |m| yield m }
+        false
+      end
+    end
+
     # A plain branch of a `{% if/unless/elsif/else %}`, parsed as code
     # once and kept: *body* is the branch body (`then` or `else` body)
     # and holds only `macro_content`. Nil for other nodes and for branches
     # with `{{ }}`, `{% for %}` or `{% %}` inside (their text is not the
     # code the compiler sees).
     def macro_branch(body : Node) : Tree?
+      # Cheap tests first: `branch_body?` walks to the parent.
+      return nil unless body.kind.expressions? && body.named_child(0).try(&.kind.macro_content?)
       return nil unless Syntax.branch_body?(body)
       parts = body.named_children
       return nil if parts.empty? || !parts.all?(&.kind.macro_content?)

@@ -556,7 +556,7 @@ class method: `self` is `" << owner << ".class`"
     # `def foo(x)` → ` : Int32` after the param list, for defs without a
     # return type whose body's type is known.
     private def return_hints(range : TextRange, hints : Array(InlayHint)) : Nil
-      @state.tree.root.walk do |n|
+      @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end
         if n.kind.method_def?
           if n.field(Syntax::Field::Type).nil? && (name = n.field(Syntax::Field::Name)) && name.text != "initialize"
@@ -613,8 +613,7 @@ class method: `self` is `" << owner << ".class`"
 
     private def each_body_in(range : TextRange, & : HIR::Body, Types::Infer ->) : Nil
       starts = [] of UInt32
-      root = @state.tree.root
-      root.walk do |n|
+      @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end
         starts << n.start_byte + 1 if n.kind.method_def?
         true

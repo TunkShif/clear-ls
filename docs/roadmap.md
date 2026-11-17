@@ -3868,6 +3868,17 @@ Steps (one commit each):
    inlay hints, semantic tokens and document symbols inside branches
    (body and declaration level); workspace references find calls in
    branches (`LibC.free` in `free_native`). Patch bump.
+   *Done (0.20.3):* most features worked after steps 1–2 (`node_at`
+   and the HIR). The rest walked the whole tree with `root.walk`,
+   which stops at `macro_content`: `Tree#walk_code` walks plain
+   branches in their own parse (they don't nest: a branch's text has
+   no macro nodes). Used by semantic tokens (constants, def names, the
+   bodies whose locals are listed), constant and ivar references,
+   return-type hints, inlay-hint bodies, type-parameter uses, document
+   links (`require` in a branch) and the warm-up. Calls get no
+   semantic token anywhere (not a branch issue). Specs:
+   `spec/features/macro_branches_spec.cr` (body and declaration level;
+   the `walk_code` checks fail before).
 4. **Verification and docs.** Types dump diff (`types_diff.py`) over
    the stdlib (~660 body branches change), clear-ls, Marten and Athena:
    no regressions allowed; `book_diff.py`; hover probe on `grammar.cr`

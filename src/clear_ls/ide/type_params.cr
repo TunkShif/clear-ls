@@ -58,7 +58,7 @@ module ClearLS::IDE
     def self.uses(state : FileState, hit : Hit, map : Semantics::DefMap) : Array(TextRange)
       found = [] of TextRange
       found << hit.decl if hit.decl_file == state.id
-      state.tree.root.walk do |n|
+      state.tree.walk_code do |n|
         if n.kind.constant? && n.text == hit.name && n.range != hit.decl
           r = resolve(state, n, hit.name, map, ->(_f : FileId) { nil.as(String?) })
           found << n.range if r && r.decl_file == hit.decl_file && (r.decl == hit.decl || hit.decl_file != state.id)

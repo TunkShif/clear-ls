@@ -504,7 +504,7 @@ module ClearLS::IDE
     # the type's own declarations are in its files; subtypes may use
     # inherited ivars anywhere.
     private def ivar_refs(ctx : Context, target : IvarTarget, found : Array(Reference)) : Nil
-      ctx.state.tree.root.walk do |node|
+      ctx.state.tree.walk_code do |node|
         next !node.kind.comment? unless node.kind.instance_var? || node.kind.class_var?
         next false unless node.text == target.name && node.kind.class_var? == target.class_var?
         owner = ivar_owner(ctx, target.name, target.class_var?, node.start_byte) || next false
@@ -568,7 +568,7 @@ module ClearLS::IDE
       analysis = Analysis.new(ctx.state, @index, ctx.typing.def_map)
       keys = target.sites.map { |s| site_key(s) }.to_set
       last = target.name
-      ctx.state.tree.root.walk do |node|
+      ctx.state.tree.walk_code do |node|
         next !node.kind.comment? unless node.kind.constant?
         text = node.text
         # Every segment equal to the target's name: resolve the prefix up

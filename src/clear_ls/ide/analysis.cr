@@ -434,7 +434,7 @@ module ClearLS::IDE
 
     def document_links : Array(LinkInfo)
       links = [] of LinkInfo
-      tree.root.walk do |node|
+      tree.walk_code do |node|
         if node.kind.require?
           if (path = require_path(node)) && (str = node.named_child(0)) && (target = resolve_require(path).first?)
             # A glob has many targets; link to the directory it lists.
