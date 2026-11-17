@@ -75,7 +75,7 @@ describe "top-level include" do
       c.hover!("src/a.cr", "w.size", 2, open: true).should contain("def Lib::Widget#size")
       c.hover!("src/a.cr", "greet\n  end", 0, open: true).should contain("def Lib#greet() : String")
       c.hover!("src/a.cr", "x = ", open: true).should contain("x : String")
-      c.hover!("src/a.cr", "\nLIMIT", 1, open: true).should contain("Lib::LIMIT = 3")
+      c.hover!("src/a.cr", "\nLIMIT", 1, open: true).should contain("Lib::LIMIT : Int32\n```\n\n= `3`")
       u = c.uri("src/a.cr")
       d = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/a.cr", "x = greet", 4)})
       d.as_a.map(&.["uri"].as_s).should eq [c.uri("src/lib.cr")]

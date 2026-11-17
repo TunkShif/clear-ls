@@ -4210,6 +4210,14 @@ Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
 3. **Constant hover** (1). Specs: `ARGV`, `STDOUT`, a project
    constant (reference and declaration), a long value truncated, an
    enum member, unknown type.
+   *Done (0.21.4):* `TypeInfo#const_hover` (type from the new
+   `Infer#constant_type`), first in the hover chain: an enum member's
+   name also carries its macro-made predicate, which
+   `accessor_macro_hover` answered (`red?`). A multi-line value shows
+   its first line and `…`; a line over 80 chars is cut.
+   `spec/features/const_hover_spec.cr`. `ARGV` hovers as `Array`: its
+   value passes `ARGC_UNSAFE - 1`, unknown until step 4, and step 2
+   leaves T unknown with an unknown argument.
 4. **Compiler constants** (2). Specs: hover, type and completion of
    `ARGC_UNSAFE`, `Crystal::VERSION`; a source declaration wins.
 5. **Doc directives** (4). Specs: the `sprintf` pair, a `:ditto:`

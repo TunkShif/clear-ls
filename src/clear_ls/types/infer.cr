@@ -1094,6 +1094,14 @@ module ClearLS::Types
       @table.unknown
     end
 
+    # Type of the constant declared at *site* in *owner* (hover): an enum
+    # member is a value of its enum, else the value's type.
+    def constant_type(site : Semantics::Site, owner : Semantics::TypeId) : TyId
+      return @table.unknown unless site.item.kind.constant?
+      enum_owner(owner, site).try { |eo| return @table.named(eo) }
+      const_value_type(site, owner)
+    end
+
     private def flags_enum?(id : Semantics::TypeId) : Bool
       map[id].sites.any? { |s| s.item.annotations.any? { |a| a == "Flags" || a == "::Flags" } }
     end

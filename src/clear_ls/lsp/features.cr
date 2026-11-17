@@ -182,6 +182,13 @@ module ClearLS::LSP
       state = document(params)
       off = offset(state, params["position"])
       ti = type_info(state)
+      # A constant first: an enum member's name also carries its
+      # macro-made predicate (`red?`), and a constant is never a method
+      # or accessor name.
+      if hit = ti.const_hover(off, analysis(state))
+        md, r = hit
+        return {contents: {kind: "markdown", value: md}, range: range_json(state, r)}
+      end
       # The name in `property name = "x"` lowers to a class-body local:
       # the accessor wins.
       if hit = ti.accessor_macro_hover(off)

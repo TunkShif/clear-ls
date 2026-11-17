@@ -30,6 +30,50 @@ module ClearLS::IDE
       @typing.table
     end
 
+    MAX_VALUE_TEXT = 80
+
+    # A constant (not a type) under the cursor, reference or declaration:
+    # `NAME : T` from inference, the value text, then the doc. Nil when
+    # the type is unknown (the declaration hover shows `NAME = value`).
+    def const_hover(offset : UInt32, analysis : Analysis) : {String, TextRange}?
+      hit = analysis.resolve_path_at(offset).first? || return nil
+      site = hit[:sites].first? || return nil
+      return nil unless site.item.kind.constant?
+      full_name = hit[:full_name]
+      owner_path = full_name.rpartition("::")[0]
+      map = @typing.def_map
+      owner = owner_path.empty? ? Semantics::DefMap::PROGRAM : (map.lookup_path("::" + owner_path) || return nil)
+      _, inf = @typing.infer_at(@state, @bodies, offset) || return nil
+      t = inf.constant_type(site, owner)
+      return nil if table.unknown?(t)
+      md = String.build do |io|
+        io << "```crystal
+"
+        io << site.item.visibility.to_s.downcase << ' ' unless site.item.visibility.public?
+        io << full_name << " : " << table.to_s(t) << "
+```"
+        if value = site.item.detail
+          io << "
+
+= `" << value_text(value) << '`'
+        end
+        if doc = hit[:sites].find(&.item.doc).try(&.item.doc)
+          io << "
+
+" << doc
+        end
+      end
+      {md, hit[:range]}
+    end
+
+    # A constant's value as one line of at most MAX_VALUE_TEXT chars.
+    private def value_text(value : String) : String
+      line = value.lines.first?.try(&.strip) || ""
+      cut = value.includes?('\n') || line.size > MAX_VALUE_TEXT
+      line = line[0, MAX_VALUE_TEXT].rstrip if line.size > MAX_VALUE_TEXT
+      (cut ? line + " …" : line).gsub('`', "'")
+    end
+
     # Local under the cursor with its inferred type at that reference.
     def local_hover(offset : UInt32) : {String, TextRange}?
       hit = Locals.new(@state, @bodies).binding_at(offset) || return nil
