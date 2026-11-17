@@ -32,7 +32,7 @@ t = Time.measure do
     map = typing.def_map
     bodies = ClearLS::IDE::Bodies.new(state)
     starts = [0_u32]
-    state.tree.root.walk { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
+    state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
     done = Set(UInt32).new
     starts.each do |s|
       t0 = Time.instant

@@ -27,7 +27,7 @@ t = Time.measure do
     table = typing.table
     bodies = ClearLS::IDE::Bodies.new(state)
     nodes = [] of ClearLS::Syntax::Node
-    state.tree.root.walk { |n| nodes << n if n.kind.method_def?; true }
+    state.tree.walk_code { |n| nodes << n if n.kind.method_def?; true }
     nodes.each do |n|
       defs += 1
       t0 = Time.instant

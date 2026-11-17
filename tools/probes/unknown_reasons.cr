@@ -24,7 +24,7 @@ files.sort.each do |path|
   table = typing.table
   bodies = IDE::Bodies.new(state)
   nodes = [] of Syntax::Node
-  state.tree.root.walk { |n| nodes << n if n.kind.method_def?; true }
+  state.tree.walk_code { |n| nodes << n if n.kind.method_def?; true }
   nodes.each do |n|
     body, inf = typing.infer_at(state, bodies, n.start_byte + 1).not_nil!
     body.bindings.each do |b|

@@ -1,3 +1,4 @@
+require "weak_ref"
 require "./node"
 
 module ClearLS::Syntax

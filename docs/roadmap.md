@@ -3885,6 +3885,21 @@ Steps (one commit each):
    (`free_native`); a Neovim check `macros`; architecture.md, gotchas.md,
    status.md. Linux and macOS (`flag?` results differ by target).
    0.21.0.
+   *Done on Linux (0.20.3):* types diff against 0.20.0 (the probes now
+   find defs inside branches with `walk_code`): stdlib with the stdlib
+   facts 0 regressions, 14 improvements, 151 new locals in branches (97
+   typed); without the facts the one `count` regression of step 2;
+   clear-ls `src`, Marten, Athena framework / validator / http /
+   routing: no regressions (Athena +6 locals). `book_diff.py`: 543/565
+   match, 22 accepted deviations, no mismatch. Hover probe on
+   `grammar.cr`: both branches of `free_native` hover (`LibC.free`,
+   `GC.free`, `ptr : Pointer(Void)`). Neovim check `macros`
+   (`tools/fixtures/macros`): an active and an inactive body branch,
+   a def in a declaration-level branch, a `{% if %}` value, and
+   `measure`'s return type from its active branch; `make nvim-check`
+   14 checks pass. Found: `tree.cr` needed `require "weak_ref"`
+   (`dump_cst_all` loads the syntax layer alone). **macOS not
+   verified.**
 
 ### Fix round after Phase 21: lib typedefs use their target's members
 

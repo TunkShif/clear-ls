@@ -10,7 +10,7 @@ defs = 0; blocks = 0; lower_t = Time::Span.zero; build_t = Time::Span.zero
 files.each do |f|
   tree = parser.parse(File.read(f))
   nodes = [] of Syntax::Node
-  tree.root.walk { |n| nodes << n if n.kind.method_def?; true }
+  tree.walk_code { |n| nodes << n if n.kind.method_def?; true }
   nodes.each do |n|
     t0 = Time.instant
     body = HIR::LowerBody.lower(n)

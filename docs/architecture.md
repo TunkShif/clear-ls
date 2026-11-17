@@ -14,13 +14,13 @@ above it in this table):
 | Layer | Files | Role |
 |---|---|---|
 | base | `base/text_range.cr`, `line_index.cr`, `stable_hash.cr`, `memory.cr` | `TextRange`, `FileId`; byte ↔ point ↔ LSP position (utf-8/16/32), invalid UTF-8 safe; XXH64 for persisted hashes; `malloc_trim` |
-| syntax | `syntax/grammar.cr`, `kinds.cr` (generated), `node.cr`, `tree.cr` | static grammar FFI, `Kind`/`Field` enums by symbol id, `Node` wrapper, incremental `reparse`, `parse_ranges` (included ranges) |
+| syntax | `syntax/grammar.cr`, `kinds.cr` (generated), `node.cr`, `tree.cr` | static grammar FFI, `Kind`/`Field` enums by symbol id, `Node` wrapper, incremental `reparse`, `parse_ranges` (included ranges), plain `{% if %}` branches as code (`macro_branch`, `node_at`, `walk_code`) |
 | vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree) |
 | items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations only); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; accessor/record macros; `fingerprint` |
 | cache | `cache/pack.cr`, `store.cr`, `local.cr` | binary packs of item trees (string table, checksum, atomic write); global stdlib/shard packs; project-local packs with word sets and compiler facts |
 | semantics | `semantics/def_map.cr` | merged types (reopenings), compiler-style `lookup_path`, ancestors (includes before superclass), members, `namespace_at`, `add_synthetic` |
 | workspace | `workspace/project.cr`, `require_resolver.cr`, `index.cr`, `compiler_facts.cr` | `crystal env` detection, `CrystalPath`-compatible requires, parallel indexing of prelude closure + workspace, one DefMap per program view (`Index::View`), rebuilt only on fingerprint/facts change |
-| hir | `hir/expr.cr`, `body.cr`, `lower_body.cr`, `dump.cr` | def/file body → arena HIR with scopes, bindings, read/write refs |
+| hir | `hir/expr.cr`, `body.cr`, `lower_body.cr`, `dump.cr` | def/file body → arena HIR with scopes, bindings, read/write refs; `{% if %}` chains as `MacroIf` with a `Cond` per branch |
 | flow | `flow/builder.cr`, `cfg.cr` | HIR → CFG of evaluation-ordered ops, branches, merges, rescue edges |
 | types | `types/ty.cr`, `type_expr.cr`, `infer.cr`, `call_resolver.cr`, `summaries.cr` | interned `Ty`, restriction parser, `Subst`, dataflow `Infer`, overload resolution, per-call-shape return summaries |
 | compiler | `compiler/job.cr`, `output.cr`, `toolchain.cr`, `checker.cr`, `exporter.cr` | `crystal` subprocesses and their output (no LSP types) |
@@ -315,6 +315,32 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   `NoReturn` docs read from the stdlib's `docs_pseudo_methods.cr`.
   `TyKind::Void` for an undeclared `Void`.
 
+### `{% if %}` branches (Phase 21)
+
+- `Syntax::Tree#macro_branch(body)`: a branch body holding only
+  `macro_content` is parsed as code once (`parse_ranges`) and kept in
+  the tree (locked cache). The branch tree's root has the branch body
+  as `Node#parent` (a `WeakRef` back to the outer tree: a cycle of
+  finalizable objects is never collected), so parent walks reach the
+  enclosing `def` and type.
+- `Tree#node_at` replaces `tree.root.descendant` everywhere: inside a
+  plain branch it returns the branch tree's node. `Tree#walk_code` is
+  `root.walk` that walks branches in their own parse; whole-tree walks
+  looking for code use it (semantic tokens, references to constants
+  and ivars, return hints, inlay-hint bodies, document links, the
+  warm-up). `Items::Lower` takes plain branches from the same cache.
+- `HIR::LowerBody#lower_macro_if`: `ExprKind::MacroIf`, one child per
+  branch (`Seq`, `Missing` for `{{ }}` / `{% for %}` / `{% %}` inside,
+  `Nop` when empty), each with `Expr#cond` (its condition and the
+  negated earlier ones; `Items::Cond.parse`). Branches share the
+  enclosing scope.
+- `Flow::Builder` (with `DefMap#flags`): the branch whose condition is
+  true is lowered in the flow and is the `{% if %}`'s value; the others
+  start in blocks without predecessors whose `fallback` is the block
+  before the `{% if %}`. With an unknown condition no branch flows.
+  `Infer#binding_type` counts an unreachable assignment only for a
+  local with no reachable one.
+
 ### Compiler integration (Phase 7)
 
 - `Compiler::Job`: subprocess with timeout and cancel. `wait` yields, so
@@ -340,7 +366,14 @@ the roadmap):
   types not scoped. `@x = v` in def bodies and `def f(@x)` params become
   `Origin::Assigned` / `Origin::Param` ivar items (typed by
   `Infer.assigned_ivar_type`), so editing such a line rebuilds the DefMap.
-- Locals inside macro bodies are not modelled (lowered as `Missing`).
+- Macro code is analysed only in plain `{% if/unless/elsif/else %}`
+  branches. A branch with `{{ }}`, `{% for %}` or `{% %}` inside,
+  `{% for %}`, `{% begin %}` and `{{ }}` in bodies stay opaque
+  (`Missing`), and so do `macro` def bodies. With a condition other
+  than `flag?` (`@type == Bool`, `compare_versions`), no branch flows
+  into what follows. A local assigned only in an inactive branch is
+  one binding with the others, so a read after the `{% end %}` is a
+  local with no type (the compiler sees a call).
 - Module instance methods: `self` inside a module def is the module type,
   not "any includer".
 - Inlay hints don't cover parameters.

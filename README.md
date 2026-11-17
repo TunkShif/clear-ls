@@ -134,7 +134,12 @@ guessing from names. Wrong answers do more damage than missing ones.
   concrete types.
 - Generics, splats, named and default arguments, number autocasting, procs and
   closures, `with ... yield`, `previous_def`/`super`, enums (with their
-  `red?` predicates), C bindings, and `{% if flag?(...) %}` declarations.
+  `red?` predicates), and C bindings.
+- `{% if %}` branches are code: hover, definition, completion,
+  references and locals work inside them (method bodies and
+  declarations), the inactive ones (`win32` on Linux) included. The
+  branch the compiler expands for your target (`flag?`) flows into the
+  code after it.
 - `forward_missing_to`: calls that the wrapper doesn't define go to the
   target (`request.path` on Athena's `Request`). A hand-written
   `macro method_missing` is not followed.
@@ -347,7 +352,8 @@ key. The server also handles these custom requests:
   compiler reads from disk.
 - References, rename and call/type hierarchy stay within the project that
   the request starts from.
-- Locals inside macro bodies are not analyzed. Inlay hints don't cover
+- Macro code other than plain `{% if %}` branches (`{{ }}`,
+  `{% for %}`, `macro` bodies) is not analyzed. Inlay hints don't cover
   parameters.
 - The server runs on one thread. Long requests yield to others, but requests
   run one at a time.

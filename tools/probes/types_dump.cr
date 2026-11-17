@@ -33,7 +33,7 @@ files.sort.each do |path|
   typing = typing_for.call(state.id)
   bodies = ClearLS::IDE::Bodies.new(state)
   starts = [] of UInt32
-  state.tree.root.walk { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
+  state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
   starts.unshift(0_u32) if ENV["FILE_BODIES"]?
   seen = Set(UInt32).new
   starts.each do |s|
