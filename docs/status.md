@@ -4,7 +4,10 @@ Where development stands; update at every phase boundary (and when work
 stops mid-phase). History and per-phase details are in
 [roadmap.md](roadmap.md).
 
-- **Done:** Phases 0–21 (last: `{% if %}` branches as code, 0.21.0:
+- **Done:** Phases 0–22 (last: constant hover with type and value,
+  compiler-defined constants, owner type params from class-method
+  calls, named args to `@ivar` params, doc directives, 0.22.0;
+  before that, `{% if %}` branches as code, 0.21.0:
   hover, definition, completion, references and locals inside plain
   branches of method bodies and declarations, inactive ones included;
   the target's branch flows on; before that, macro-generated members
@@ -76,12 +79,8 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 22 macOS verification, then 0.22.0 (steps 1–6 done
-  on Linux, 0.21.6: constant hover with type and value, compiler
-  constants, owner type params from class-method calls, named args to
-  `@ivar` params, doc directives;
-  [roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods-done)).
-  No phase planned after it yet.
+- **Next:** no phase planned. Candidate: a fix round for blocks on a
+  union receiver (open threads below).
 - **Branch:** `dev/next` (Phase 19–22 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19

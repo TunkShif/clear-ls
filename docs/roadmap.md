@@ -4259,7 +4259,12 @@ Steps (one commit each, patch bumps; 3 before 1 so `ARGV` hovers as
    phase against 0.21.1: no regressions; stdlib 2 improved, 4 changed
    (`Range(Int32, Int32)`), clear-ls 2 (`Array(String)`), Marten 2
    (`lines`; plus union orders). `book_diff.py` unchanged (543/565, 22
-   accepted). **macOS not verified.**
+   accepted).
+   *Done on macOS (0.22.0):* M3 Pro, `aarch64-apple-darwin25.5.0`,
+   Crystal 1.22.2: `make spec` 475 examples, `make nvim-check` all 15
+   checks give the Linux results (`constants`, and the `ffi` typedef
+   case of 0.21.1). One `snippets` completion time was 48 ms (16 ms on
+   the previous macOS run, 1 ms on Linux); the others did not change.
 Verification: specs per step; the table above as a fixture (each row
 matches the compiler or stays a listed gap); LSP probe on `ARGV`,
 `STDIN`, `PROGRAM_NAME`, `ARGC_UNSAFE`, `Crystal::VERSION`, the
