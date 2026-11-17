@@ -3669,9 +3669,28 @@ Steps (one commit each):
    (`tools/fixtures/facts`: enum predicates and `forward_missing_to`
    before any check, then `to_i8`, `1 + 2`, `HTTP::Client.get` after
    the export, ~5.7 s after start). `make spec` 451 examples, `make
-   nvim-check` all 13 checks pass. **macOS not verified** (no machine
-   in this session): the stdlib file list and `lib_c/<target>` facts
-   differ by target.
+   nvim-check` all 13 checks pass.
+   *Done on macOS (0.20.0):* M3 Pro, `aarch64-apple-darwin25.5.0`,
+   Crystal 1.22.2. `make spec` 451 examples, `make nvim-check` all
+   13 checks pass. `bin/probes/stdlib_facts --apply` (new `--dump
+   FILE`: the gaps, one sorted line each, to diff two targets):
+
+   | | Linux x86_64 | macOS aarch64 |
+   |---|---|---|
+   | compile | 1.8 s | 1.0 s |
+   | method facts | 19,235 | 19,052 |
+   | after the gap filter | 4,113 (2,699 `primitives.cr`) | 4,351 (2,938 `primitives.cr`) |
+   | ivar facts | 2,753 | 2,688 |
+   | export, pack | 3.7 s, 223 KiB | 2.2 s, 223 KiB |
+   | Marten files, first DefMap with facts | 1,997, 48 ms | 1,981, 42 ms |
+
+   The +239 on macOS is `LibC::SemT`: `type SemT = Int` on darwin (a
+   union on Linux). A lib typedef has every method of its target in
+   macros, so the compiler lists the 239 `Int32` operators again on
+   `SemT` (Linux: `Pointer#hash` on 13 pointer typedefs such as
+   `LibC::IconvT`). They are kept: the compiler accepts them
+   (`sem + sem : LibC::SemT`), and they are the only members a typedef
+   has in clear-ls (see the limitation below).
 
 Known limitations (documented in step 8, not fixed):
 
@@ -3699,6 +3718,10 @@ Known limitations (documented in step 8, not fixed):
   project types.
 - Facts from a loop point to the loop line (column of `{%`) and have
   no doc comments.
+- Found on macOS: **a `lib` typedef has no members of its target**
+  (older than Phase 20). `type SemT = Int` gets the target's
+  macro-made methods as facts (`sem + sem`), but not its source defs
+  (`sem.abs` is unknown); the compiler has both.
 - **Facts have no body:** a generated method without a written return
   type has no type (`Colorize::Object#red`, enum predicates outside
   the built-in rule).

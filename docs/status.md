@@ -4,7 +4,12 @@ Where development stands; update at every phase boundary (and when work
 stops mid-phase). History and per-phase details are in
 [roadmap.md](roadmap.md).
 
-- **Done:** Phases 0–19 (last: clear-ls's own tree-sitter-crystal,
+- **Done:** Phases 0–20 (last: macro-generated members and stdlib
+  compiler facts, 0.20.0: one cached stdlib export (`Enum#to_i8`,
+  numeric operators, `HTTP::Client.get`, `Log.info`), overloads from
+  one macro location, ivar facts for every type, enum predicates as
+  items, `forward_missing_to` resolved from source; verified on Linux
+  and macOS; before that, clear-ls's own tree-sitter-crystal,
   branch `clear-ls` in `../tree-sitter-crystal` pinned by commit: `self`
   fun params, `&.x = v`, keyword accessor names, `#<` in regex, splats in
   literals, `.[i]` continuation lines, unnamed proc fun params, `_`
@@ -64,18 +69,12 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 20 — macro-generated members and stdlib compiler facts
-  (one cached stdlib export: `Enum#to_i8`, numeric operators,
-  `HTTP::Client.get`, `Log.info`; overloads from one macro location;
-  ivar facts for every type; enum predicates as items;
-  `forward_missing_to` resolved from source; steps 1–8 done on Linux, 0.19.10; macOS verification open, then 0.20.0;
-  [roadmap.md](roadmap.md#phase-20--macro-generated-members-and-stdlib-compiler-facts));
-  then Phase 21 — `{% if %}`
-  inside method bodies; then Phase 22 — constant hover (type + value),
+- **Next:** Phase 21 — `{% if %}` inside method bodies
+  ([roadmap.md](roadmap.md#phase-21--if--inside-method-bodies)); then Phase 22 — constant hover (type + value),
   compiler-defined constants, `:ditto:`/`:inherit:`/`:nodoc:` docs,
   generic args from class-method calls, named args to `@ivar` params
   ([roadmap.md](roadmap.md#phase-22--constant-hover-compiler-constants-doc-directives-generic-class-methods)).
-- **Branch:** `dev/next` (Phase 19 work after the earlier phases were
+- **Branch:** `dev/next` (Phase 19–20 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
   commits consolidated); `GRAMMAR_REPO`/`GRAMMAR_REV` pin it (0.19.4).
