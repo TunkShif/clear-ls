@@ -79,8 +79,13 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** no phase planned. Candidate: a fix round for blocks on a
-  union receiver (open threads below).
+- **Next:** Phase 23 — constructors (`self.new` return type from its
+  body first, then `new` from `initialize` in hover, signature help,
+  completion, definition), inlay hints on ivar declarations, macro
+  hover and generated-by notes
+  ([roadmap.md](roadmap.md#phase-23--constructors-accessor-hints-macro-hover)).
+  Candidate after it: a fix round for blocks on a union receiver (open
+  threads below).
 - **Branch:** `dev/next` (Phase 19–22 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
