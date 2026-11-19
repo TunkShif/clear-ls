@@ -137,3 +137,44 @@ describe "return type hint after empty parens" do
     end
   end
 end
+
+private IVAR_APP = {
+  "src/iv.cr" => <<-CR,
+    class Foo
+      property name = "my name"
+      getter? ok = true
+      class_property count = 0
+      getter typed : String = "x"
+      getter from_init
+      getter unknown = some_call
+      @x = 1
+      @@y = 1.5
+      @z : Int32 = 1
+      @w = some_call
+
+      def initialize(@from_init : Int32)
+      end
+    end
+
+    record Point, x = 1, y : Int32 = 2
+    CR
+}
+
+describe "ivar declaration hints" do
+  it "show the type after ivars declared without one" do
+    with_client(IVAR_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/iv.cr")
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 30, character: 0}}})
+      got = hints.as_a.map { |h| {h["position"]["line"].as_i, h["position"]["character"].as_i, h["label"].as_s} }
+      got.should eq [
+        {1, 15, " : String"},
+        {2, 12, " : Bool"},
+        {3, 22, " : Int32"},
+        {5, 18, " : Int32"},
+        {7, 4, " : Int32"},
+        {8, 5, " : Float64"},
+        {16, 15, " : Int32"},
+      ]
+    end
+  end
+end

@@ -602,7 +602,7 @@ module ClearLS::LSP
       range = TextRange.new(offset(state, r["start"]), offset(state, r["end"]))
       return [] of Nil unless @settings.bool("inlayHints.enabled")
       kinds = IDE::InlayHintKinds.new(@settings.bool("inlayHints.locals"), @settings.bool("inlayHints.blockParams"),
-        @settings.bool("inlayHints.returnTypes"), @settings.bool("inlayHints.aliases"))
+        @settings.bool("inlayHints.returnTypes"), @settings.bool("inlayHints.aliases"), @settings.bool("inlayHints.ivars"))
       type_info(state).inlay_hints(range, kinds).map do |h|
         p = state.line_index.position(h.offset, @encoding)
         {position: {line: p.line, character: p.column}, label: h.label, kind: 1, paddingLeft: false}

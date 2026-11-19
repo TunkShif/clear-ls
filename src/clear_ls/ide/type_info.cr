@@ -7,7 +7,7 @@ module ClearLS::IDE
 
   # Which inlay hints to compute (settings `inlayHints.*`).
   record InlayHintKinds, locals : Bool = true, block_params : Bool = true, return_types : Bool = true,
-    aliases : Bool = true
+    aliases : Bool = true, ivars : Bool = true
 
   # Type-aware hover, method navigation, and inlay hints.
   class TypeInfo
@@ -606,6 +606,7 @@ class method: `self` is `" << owner << ".class`"
       hints = [] of InlayHint
       seen = Set(UInt32).new
       return_hints(range, hints) if kinds.return_types
+      ivar_hints(range, hints) if kinds.ivars
       return hints unless kinds.locals || kinds.block_params
       each_body_in(range) do |body, inf|
         ad = kinds.aliases ? alias_display(body, inf) : nil
@@ -649,6 +650,40 @@ class method: `self` is `" << owner << ".class`"
         end
         true
       end
+    end
+
+    # `property name = "x"` → ` : String` after the name: ivars and cvars
+    # declared without a type by an accessor macro, a `record` field, or
+    # `@x = v` in a type body; their type as the owner declares it
+    # (initializer value, `initialize(@x : T)`, compiler facts).
+    private def ivar_hints(range : TextRange, hints : Array(InlayHint)) : Nil
+      map = @typing.def_map
+      map.types_in(@state.id).each do |owner|
+        info = map[owner]
+        info.each_member_site do |site|
+          item = site.item
+          next unless site.file == @state.id && (item.kind.instance_var? || item.kind.class_var?)
+          next unless item.origin.macro? || item.initializer?
+          anchor = item.name_range.end
+          next unless range.touches?(anchor) && !typed_after?(anchor)
+          cvar = item.kind.class_var?
+          ctx = Types::DefContext.new(owner, @typing.self_type(owner), info.type_params)
+          t = Types::Infer.ivar_type(map, table, owner, item.name, cvar, ctx)
+          next if table.unknown?(t)
+          hints << InlayHint.new(anchor, " : #{table.to_s(t)}", :type)
+        end
+      end
+    end
+
+    # `name : T` (a written type) after *offset*.
+    private def typed_after?(offset : UInt32) : Bool
+      text = @state.text
+      i = offset.to_i
+      while i < text.bytesize && text.byte_at(i) == ' '.ord
+        i += 1
+      end
+      # `:` of a type, not `::`.
+      i + 1 < text.bytesize && text.byte_at(i) == ':'.ord && text.byte_at(i + 1) != ':'.ord
     end
 
     # End of a def header without its return type: after the `)` that

@@ -49,6 +49,7 @@ and wrong types are logged and ignored. Settings marked *restart* are read once,
 | `inlayHints.blockParams` | bool | `true` | Types of block parameters (`each { \|x\| }` → `x : String`); not for proc literal parameters written with a type (`->(x : Int32) { }`). |
 | `inlayHints.aliases` | bool | `true` | Spell types written as an alias with its name (`alias Id = Int32 \| String`: `x : Id`, `xs : Array(Id)`, `xs.first : Id`), in hints and hover; hover adds the expansion. A value that mixes the alias with the plain type shows the expansion. False always shows the expansion (as the compiler does). |
 | `inlayHints.returnTypes` | bool | `true` | Inferred return type after the parameter list of defs written without one. |
+| `inlayHints.ivars` | bool | `true` | Type after an instance or class variable declared without one: accessor macros (`property name = "x"` → `name : String`), `record` fields, `@x = 1` in a type body. |
 
 ## `completion`
 

@@ -420,6 +420,11 @@ module ClearLS::Semantics
       index[file]? || [] of {TextRange, TypeId}
     end
 
+    # Types declared (or reopened) in *file*.
+    def types_in(file : FileId) : Array(TypeId)
+      namespace_sites(file).map(&.[1]).uniq
+    end
+
     # Members named *name* visible on *id*, nearest ancestor first.
     def lookup_member(id : TypeId, name : String) : Array(Site)
       result = [] of Site

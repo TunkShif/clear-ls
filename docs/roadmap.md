@@ -4429,6 +4429,12 @@ Steps (one commit each, patch bumps):
 4. **Inlay hints on ivar declarations** (decision 5). Specs: each
    accessor form, `@x = 1`, `@@x = 1`, written types (no hint),
    unknown values (no hint).
+   *Done (0.22.4):* `TypeInfo#ivar_hints` over the ivar/cvar items of
+   the file's types (`DefMap#types_in`) that come from a macro
+   (accessors, `record` fields) or a class-body `@x = v`; the type is
+   `Infer.ivar_type` (so `getter from_init` takes `initialize(@from_init
+   : Int32)`). No hint when a `:` follows the name. New setting
+   `inlayHints.ivars`. Specs in `inlay_hints_spec.cr`.
 5. **Macro hover** (decisions 2, 3): the `macro` label in
    `method_hover`; on the macro name the macro, on the declared name
    the typed generated defs; on `Hook` in `include Hook` the module
