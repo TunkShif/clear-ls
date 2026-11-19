@@ -192,6 +192,49 @@ module ClearLS::IDE
     # A def inside a declaration-level macro block has no node in an open
     # file's tree (the block is `macro_content`): its range is parsed from
     # the buffer's text like a closed file's.
+    # The macro that generated a def: the accessor or `record` call
+    # around a macro-origin item (`property`). A compiler fact points at
+    # the code that expanded it: a macro call (`make_greet`), or `include
+    # Hook` / `extend Hook` for the module's hook (`Hook.included`). Nil
+    # when there is none (`{% for %}` in a class).
+    def generator(site : Semantics::Site) : String?
+      item = site.item
+      return nil unless item.origin.macro? || item.origin.compiler?
+      tree = full_tree(site.file) || return nil
+      node = tree.node_at(item.range.start)
+      while n = node
+        if item.origin.macro?
+          if n.kind.call? && n.field(Syntax::Field::Receiver).nil? && n.range.covers?(item.range)
+            return n.field_text(Syntax::Field::Method)
+          end
+        else
+          break unless n.start_byte == item.range.start
+          if n.kind.include? || n.kind.extend?
+            target = n.named_children.find { |c| !c.kind.comment? } || return nil
+            return "#{target.text}.#{n.kind.include? ? "included" : "extended"}"
+          end
+          return n.field_text(Syntax::Field::Method) if n.kind.call? && n.field(Syntax::Field::Receiver).nil?
+          # `make_greet` without arguments parses as an identifier.
+          return n.text if n.kind.identifier?
+        end
+        node = n.parent
+      end
+      nil
+    end
+
+    # The whole tree of *file* (open buffer, else the saved text).
+    private def full_tree(file : FileId) : Syntax::Tree?
+      if state = @vfs.file?(@vfs.uri(file))
+        return state.tree
+      end
+      text = file_text(file) || return nil
+      key = {file, 0_u64, TextRange.new(0, text.bytesize.to_u32)}
+      @trees[key]? || begin
+        @trees.shift if @trees.size >= MAX_TREES
+        @trees[key] = @parser.parse(text)
+      end
+    end
+
     private def def_node(site : Semantics::Site) : Syntax::Node?
       r = site.item.range
       if state = @vfs.file?(@vfs.uri(site.file))
