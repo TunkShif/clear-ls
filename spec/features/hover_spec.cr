@@ -484,3 +484,34 @@ describe "macro hover" do
     end
   end
 end
+
+private UNRESOLVED_APP = {
+  "src/app.cr" => <<-CR,
+    abstract class Base
+    end
+
+    class Sub < Base
+      property name = "x"
+    end
+
+    class User
+      def run(b : Base, p : Proc(Int32))
+        b.name = "y"
+        p.call
+      end
+    end
+    CR
+}
+
+describe "hover without a matching declaration" do
+  it "names the receiver instead of claiming a built-in" do
+    with_client(UNRESOLVED_APP, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      # The setter exists on Sub, not on the receiver's type; its value
+      # gives the type.
+      c.hover!("src/app.cr", "b.name = ", 2).should eq "```crystal\nBase#name= : String\n```\n\nno declaration found on `Base`"
+      # No declaration anywhere: a compiler-defined method.
+      c.hover!("src/app.cr", "p.call", 2).should contain "compiler-defined (no source declaration)"
+    end
+  end
+end

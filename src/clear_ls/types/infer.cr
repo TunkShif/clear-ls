@@ -84,6 +84,9 @@ module ClearLS::Types
     @main_pass = true
     # Consumer of each expression's value (`HIR` parent).
     @parent = {} of HIR::ExprId => HIR::ExprId
+    # Calls typed by a built-in rule with no declaration to show (number
+    # operators from macros, `Proc#call`).
+    @builtin_calls = Set(HIR::ExprId).new
 
     def initialize(@body : HIR::Body, @ctx : DefContext, @table : TypeTable)
       @types = {} of HIR::ExprId => TyId
@@ -94,6 +97,12 @@ module ClearLS::Types
 
     def map : Semantics::DefMap
       @table.def_map
+    end
+
+    # Whether the call *id* took its type from a built-in rule instead of
+    # a declaration (`1 + 2`, `proc.call`).
+    def builtin_typed?(id : HIR::ExprId) : Bool
+      @builtin_calls.includes?(id)
     end
 
     def run : self
@@ -1897,6 +1906,7 @@ module ClearLS::Types
       end
       @resolutions[e.id] = res
       if b = builtin_return(res, receiver_type, name, args)
+        @builtin_calls << e.id
         return b
       end
       if (u = type_union_op(receiver_type, name, args))
@@ -1908,6 +1918,7 @@ module ClearLS::Types
         # (`Float#//`, macro-generated `Int#/`), then comparisons: `==`,
         # `<`, ... are Bool in practice (declared returns win above).
         if prim = primitive_op(receiver_type, name, args)
+          @builtin_calls << e.id
           return prim
         end
         return @table.named!("Bool") if COMPARISONS.includes?(name) && args.size == 1 && !res.candidates.empty?

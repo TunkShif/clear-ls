@@ -313,3 +313,33 @@ describe "setter and operator completion" do
     end
   end
 end
+
+describe "completion on a narrowed return type" do
+  it "completes the body type over a wider annotation" do
+    source = <<-CR
+      abstract class Storage
+      end
+
+      class Disk < Storage
+        getter capacity = 1
+      end
+
+      class Holder
+        @s : Disk?
+
+        def storage : Storage
+          if s = @s
+            s
+          else
+            Disk.new
+          end
+        end
+      end
+
+      def run(h : Holder)
+        h.storage.|
+      end
+      CR
+    complete_in(source).map(&.["label"].as_s).should contain("capacity")
+  end
+end

@@ -477,10 +477,12 @@ class method: `self` is `" << owner << ".class`"
         return {c_md, call.name_range.not_nil!}
       end
       if matches.empty?
-        # Compiler-generated methods (`Proc#call`, enum `red?`, number
-        # primitives): no declaration, but the inferred result type.
+        # No declaration fits but the call is typed: a compiler-defined
+        # method (`Proc#call`, number primitives), or a member of a type
+        # the receiver was narrowed from (a setter's type is the value's).
         return nil unless ret && !table.unknown?(ret)
-        recv = call.receiver.try { |r| @typing.infer_at(@state, @bodies, offset).try { |(_, inf)| inf.type_of(r) } }
+        inf = @typing.infer_at(@state, @bodies, offset).try(&.[1])
+        recv = call.receiver.try { |r| inf.try(&.type_of(r)) }
         # `x.is_a?(T)`, `x.as(T)`, ...: documented as Object pseudo-methods.
         if call.receiver && (pe = PseudoDocs.lookup(@stdlib_dir, "Object##{call.name}"))
           md = PseudoDocs.markdown(pe)
@@ -497,7 +499,13 @@ class method: `self` is `" << owner << ".class`"
           io << "```crystal
 "
           io << table.to_s(recv) << '#' if recv && !table.unknown?(recv)
-          io << call.name << " : " << table.to_s(ret) << "\n```\n\nbuilt-in (no source declaration)"
+          io << call.name << " : " << table.to_s(ret) << "\n```\n\n"
+          if inf.try(&.builtin_typed?(call.id))
+            io << "compiler-defined (no source declaration)"
+          else
+            io << "no declaration found"
+            io << " on `" << table.to_s(recv) << '`' if recv && !table.unknown?(recv)
+          end
         end
         return {md, call.name_range.not_nil!}
       end
