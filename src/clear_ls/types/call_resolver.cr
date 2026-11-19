@@ -323,7 +323,9 @@ module ClearLS::Types
     end
 
     # Parsed restriction of parameter *pi* with the receiver's generic
-    # bindings applied; nil when unrestricted.
+    # bindings applied; nil when unrestricted. A class method called on a
+    # bare generic (`Set.new([1])`) leaves the receiver's own params free:
+    # the arguments bind them, so `Indexable(T)` fits any Indexable.
     def restriction(c : CallCandidate, pi : Int32) : TyId?
       return c.restrictions[pi] if c.restrictions.has_key?(pi)
       c.restrictions[pi] = begin
@@ -332,9 +334,21 @@ module ClearLS::Types
         if text
           owner = map[c.match.owner]
           t = TypeExprParser.parse(text, @table, c.match.owner, owner.type_params + sig.free_vars, c.self_type)
-          Subst.apply(@table, t, c.match.bindings)
+          Subst.apply(@table, t, free_owner_params(c, sig) || c.match.bindings)
         end
       end
+    end
+
+    # Bindings without the receiver's own type params, for a class method
+    # (or constructor) of the receiver's type called on it bare; nil for
+    # other calls.
+    private def free_owner_params(c : CallCandidate, sig : Items::Signature) : Hash(String, TyId)?
+      return nil unless sig.receiver || c.item.name == "initialize"
+      st = @table[c.self_type]
+      return nil unless st.kind.named? && st.args.empty? && st.def_id == c.match.owner
+      params = map[c.match.owner].type_params
+      return nil if params.empty?
+      c.match.bindings.reject { |k, _| params.includes?(k) }
     end
 
     # `matches` without autocasting: the value already has the

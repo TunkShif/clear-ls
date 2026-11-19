@@ -1884,15 +1884,10 @@ module ClearLS::Types
         return enum_base(rt.def_id.not_nil!)
       end
       res = resolve_call(e)
-      if name == "new" && res.candidates.empty?
-        # `Foo.new` without an explicit `self.new`: instance of Foo, with
-        # generic args bound from the `initialize` it calls
-        # (`MyBox.new(1)` → MyBox(Int32)).
-        rt = @table[receiver_type]
-        if rt.kind.metaclass?
-          @resolutions[e.id] = res
-          return instance_from_initialize(e, rt.args[0])
-        end
+      rt = @table[receiver_type]
+      if name == "new" && rt.kind.metaclass?
+        @resolutions[e.id] = res
+        return constructor_return(e, res, rt.args[0], block_ret)
       end
       @resolutions[e.id] = res
       if b = builtin_return(res, receiver_type, name, args)
@@ -1919,16 +1914,31 @@ module ClearLS::Types
       declared
     end
 
-    # The `initialize` overloads a `Foo.new(...)` without an explicit
-    # `self.new` reaches (nil for other calls).
+    # `Foo.new(...)`: a hand-written `self.new` returns what its body
+    # does, the `new` generated from an `initialize` the instance, with
+    # generic args bound from the arguments (`MyBox.new(1)` →
+    # MyBox(Int32)). When no constructor fits, still the instance (the
+    # compiler reports the call).
+    private def constructor_return(call : HIR::Expr, res : CallResolution, inst : TyId, block_ret : TyId?) : TyId
+      return instance_from_initialize(call, inst) if res.candidates.empty?
+      types = res.candidates.map do |c|
+        if c.item.name == "initialize"
+          instance_from_initialize(call, inst)
+        else
+          declared_return(c, block_ret) || return @table.unknown
+        end
+      end
+      union_or_unknown(types.uniq)
+    end
+
+    # The `initialize` overloads a `Foo.new(...)` reaches through
+    # generated constructors (nil for other calls).
     def initialize_resolution(call : HIR::Expr) : CallResolution?
-      return nil unless call.name == "new" && (r = call.receiver)
-      rt = @table[@types[r]? || return nil]
-      return nil unless rt.kind.metaclass?
-      return nil unless (res = @resolutions[call.id]?) && res.candidates.empty?
-      inst = @table[rt.args[0]]
-      return nil unless inst.kind.named?
-      resolver.resolve(method_groups(rt.args[0], "initialize"), call_site(call))
+      return nil unless call.name == "new"
+      res = @resolutions[call.id]? || return nil
+      inits = res.candidates.select(&.item.name.== "initialize")
+      return nil if inits.empty?
+      CallResolution.new(res.kind, inits, res.family.select(&.site.item.name.== "initialize"))
     end
 
     private def instance_from_initialize(call : HIR::Expr, inst : TyId) : TyId
@@ -1938,7 +1948,11 @@ module ClearLS::Types
       tparams = map[def_id].type_params
       return inst if tparams.empty?
       open = @table.named(def_id, tparams.map { |p| @table.type_param(p) })
-      res = resolver.resolve(method_groups(open, "initialize"), call_site(call))
+      gb = generic_bindings(def_id, @table[open].args)
+      inits = Constructors.of(map, def_id).select(&.generated?).compact_map do |ctor|
+        MethodMatch.new(ctor.site || next, ctor.owner, gb)
+      end
+      res = resolver.resolve([{open, inits}], call_site(call))
       bindings = {} of String => TyId
       res.candidates.each do |c|
         sig = c.match.site.item.signature || next
@@ -2508,9 +2522,16 @@ module ClearLS::Types
           next unless inst.kind.named?
           def_id = inst.def_id.not_nil!
           bindings = generic_bindings(def_id, inst.args)
-          sites = map.lookup_member(def_id, "self.#{name}")
-          map.extends(def_id).each { |ext| sites += map.lookup_member(ext, name) }
-          sites.each do |site|
+          if name == "new"
+            # Hand-written and generated (`initialize`) constructors.
+            Constructors.of(map, def_id).each do |ctor|
+              ms << MethodMatch.new(ctor.site || next, ctor.owner, bindings)
+            end
+          else
+            sites = map.lookup_member(def_id, "self.#{name}")
+          end
+          map.extends(def_id).each { |ext| (sites ||= [] of Semantics::Site).concat(map.lookup_member(ext, name)) }
+          sites.try &.each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
@@ -2698,6 +2719,9 @@ module ClearLS::Types
         # type returns what its implementations in concrete subtypes do.
         return virtual_return(c, block_ret)
       end
+      # The `new` generated from an `initialize` (a union of metaclasses
+      # as the receiver: `klass.new(...)`): the instance.
+      return self_t if item.name == "initialize" && sig.receiver.nil?
       if text.nil?
         # `getter x = [] of T`: the type of the ivar the macro declares.
         if item.origin.macro? && sig.params.empty? && item.name[0].letter?

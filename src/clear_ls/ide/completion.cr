@@ -388,6 +388,7 @@ module ClearLS::IDE
       end
       by_name = {} of String => {Array(Semantics::Site), Int32}
       depth_of = {} of String => Int32
+      ctors = nil.as(Array(Types::Constructor)?)
       table.members(recv_t).each do |member|
         t = table[member]
         owner, class_side = case t.kind
@@ -411,16 +412,15 @@ module ClearLS::IDE
             next if defs.empty?
             defs = defs.reject { |s| s.item.visibility.private? }
             next if defs.empty?
-            next if name == "initialize"
+            next if name == "initialize" || (class_side && name == "new")
             prev = by_name[name]?
             by_name[name] = {(prev.try(&.[0]) || [] of Semantics::Site) + defs, Math.min(prev.try(&.[1]) || depth, depth)}
           end
         end
         if class_side
-          # Every class responds to `.new`.
-          if "new".starts_with?(prefix) && !by_name.has_key?("new")
-            inits = map.lookup_member(owner, "initialize")
-            by_name["new"] = {inits, 0}
+          # Every class responds to `.new`: its constructors.
+          if "new".starts_with?(prefix) && ctors.nil?
+            ctors = Types::Constructors.of(map, owner).reject(&.private?)
           end
           map.extends(owner).each do |ext|
             map[ext].members.each do |key, sites|
@@ -438,7 +438,7 @@ module ClearLS::IDE
       if members.size > 1
         by_name.select! { |name, _| members.all? { |m| member_has?(m, name) } }
       end
-      by_name.map do |name, (sites, depth)|
+      items = by_name.map do |name, (sites, depth)|
         first = sites.first?
         sig = first.try(&.item.signature)
         detail = sig ? "#{name}#{sig}" : name
@@ -449,7 +449,25 @@ module ClearLS::IDE
           sort_text: "#{tier}#{depth.to_s.rjust(2, '0')}#{name}", overloads: sites.size,
           nullary: sites.any? { |s| s.item.signature.try(&.params.none? { |p| p.kind.positional? || p.kind.splat? }) || false },
           block_site: sites.all? { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false } ? first : nil)
-      end.sort_by!(&.sort_text.not_nil!).first(MAX_ITEMS)
+      end
+      if (list = ctors) && !list.empty? && members.all? { |m| table[m].kind.metaclass? }
+        items << constructor_item(list)
+      end
+      items.sort_by!(&.sort_text.not_nil!).first(MAX_ITEMS)
+    end
+
+    # `new` with each constructor of the type (generated ones as called:
+    # `new(x : Int32)` for `initialize(@x : Int32)`).
+    private def constructor_item(ctors : Array(Types::Constructor)) : CompletionItem
+      first = ctors.first
+      detail = first.call_signature
+      detail += "  (+#{ctors.size - 1} overloads)" if ctors.size > 1
+      blocks = ctors.all? { |c| c.params.any?(&.kind.block?) }
+      CompletionItem.new("new", CompletionKind::Method, detail: detail,
+        documentation: first.site.try { |s| Docs.for(@typing.def_map, s) },
+        sort_text: "#{member_tier("new", ctors.compact_map(&.site))}00new", overloads: ctors.size,
+        nullary: ctors.any? { |c| c.params.none? { |p| p.kind.positional? || p.kind.splat? } },
+        block_site: blocks ? first.site : nil)
     end
 
     # `LibX` (metaclass of a lib) as a receiver.

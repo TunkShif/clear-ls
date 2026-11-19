@@ -4391,6 +4391,25 @@ Steps (one commit each, patch bumps):
    each constructor (`new(s : String)`, `new(x : Int32)` for `A`;
    `new()` for `E`; `G.new` private, not offered outside). Specs: the
    table rows.
+   *Done (0.22.2):* `Types::Constructors.of` (`types/constructors.cr`);
+   `method_groups` for `new` on a metaclass takes its list, so the
+   generated entries are `initialize` sites. A call that resolves to
+   one gives the instance (generic args from `instance_from_initialize`),
+   also on a union of metaclasses (Marten `predicate_klass.new(...)`:
+   unknown before). `initialize_resolution` now filters the call's own
+   resolution. For a class method or constructor of a bare generic
+   (`Set.new([1])`) the receiver's own params stay free in restrictions
+   (`CallResolver#restriction`), so `self.new(other : Indexable(T))`
+   definitely matches and wins over the generated
+   `new(initial_capacity = nil)`, as in the compiler. Completion: one
+   `new` item from the list (`new(x : Int32)`, `@` dropped).
+   `spec/features/constructors_spec.cr`. Types diff against 0.22.1: no
+   regressions; stdlib 3 and Marten 2 improved.
+   Side effect until step 3: hover, signature help and definition on
+   `new` now see the generated entries as the `initialize` def (hover
+   `def A#initialize(@x : Int32)` → `A`, definition on `initialize`,
+   signature help label `initialize(@x : Int32)`), where they said
+   "built-in" or nothing.
 3. **Hover, signature help, definition on `new`** from constructors
    of T: `A.new(1)` hovers as `def A.new(x : Int32) : A`, "generated
    from `A#initialize`"; signature help lists both overloads; definition
