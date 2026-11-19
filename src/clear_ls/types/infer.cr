@@ -1254,15 +1254,79 @@ module ClearLS::Types
       when /\A\/.*\/[imx]*\z/                 then table.named!("Regex")
       when /\A((?:::)?[A-Z][\w:]*(?:\([^)]*\))?)\.new\b/
         # A bare generic (`Array.new(n) { ... }`) takes its args from the
-        # call: left to the full inference of the value.
+        # call, a custom `self.new` may return another type: both are
+        # left to the full inference of the value.
         t = TypeExprParser.parse($1, table, ns)
         ty = table[t]
         bare = ty.kind.named? && ty.args.empty? && !table.def_map[ty.def_id.not_nil!].type_params.empty?
-        bare ? table.unknown : t
+        bare || custom_new?(table, t, v) ? table.unknown : t
       when /\A\[\] of (.+)\z/          then table.named!("Array", [TypeExprParser.parse($1, table, ns)])
       when /\A\{\} of (.+?) => (.+)\z/ then table.named!("Hash", [TypeExprParser.parse($1, table, ns), TypeExprParser.parse($2, table, ns)])
       else                                  table.unknown
       end
+    end
+
+    # A `self.new` of *t* (or a superclass) that *text*'s call definitely
+    # matches and that may not return a *t*: its return type is another
+    # one, or its body doesn't end in `new(...)`. With argument types
+    # unknown, other overloads may match (the `self.new(pull :
+    # JSON::PullParser)` that `json/from_json.cr` adds to stdlib types):
+    # not custom.
+    private def self.custom_new?(table : TypeTable, t : TyId, text : String) : Bool
+      cur = table[t].def_id
+      map = table.def_map
+      resolver = CallResolver.new(table)
+      site = nil.as(CallSite?)
+      while id = cur
+        cur = map.superclass(id)
+        (map[id].members["self.new"]? || next).each do |s|
+          next unless s.item.kind.def?
+          next if s.item.annotations.any?(&.includes?("Primitive"))
+          site ||= value_call_site(table, text) || return false
+          c = resolver.bind(MethodMatch.new(s, id, {} of String => TyId), t, site) || next
+          next unless resolver.compat(c, site, c.arg_types).compatible?
+          custom = if r = s.item.signature.try(&.return_type)
+                     TypeExprParser.parse(r, table, id, map[id].type_params, t) != t
+                   else
+                     !class_method_news?(s)
+                   end
+          return true if custom
+        end
+      end
+      false
+    end
+
+    # Shape of the call that *text* is (`Foo.new(1, x: 2) { }`), with the
+    # literal arguments typed (`value_text_type`), the others unknown; nil
+    # when it doesn't parse as one call.
+    private def self.value_call_site(table : TypeTable, text : String) : CallSite?
+      return nil if text.size > 512
+      tree = Syntax::Parser.new.parse("__v = (#{text})")
+      rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs)) || return nil
+      return nil if rhs.has_error?
+      body = HIR::LowerBody.lower(rhs)
+      call = body.expr(body.root)
+      # `(...)` lowers to a one-statement Seq.
+      while call.kind.seq? && call.children.size == 1
+        call = body.expr(call.children[0])
+      end
+      return nil unless call.kind.call?
+      arg = ->(e : HIR::Expr) do
+        r = e.range
+        e.kind.literal? ? CallArg.new(value_text_type(tree.text.byte_slice(r.start, r.end - r.start), table, Semantics::DefMap::PROGRAM), literal: e.syntax) : CallArg.new(table.unknown)
+      end
+      args = [] of CallArg
+      dsplat = false
+      call.children.each do |c|
+        e = body.expr(c)
+        case e.kind
+        when .splat?        then args << CallArg.new(table.unknown, splat: true)
+        when .double_splat? then dsplat = true
+        else                     args << arg.call(e)
+        end
+      end
+      named = call.named_args.map { |(n, v)| {n, arg.call(body.expr(v))} }
+      CallSite.new(args, named, dsplat, !call.block.nil?)
     end
 
     private def scope_chain : Array(Semantics::TypeId)
@@ -1379,7 +1443,7 @@ module ClearLS::Types
         tr = table[tt]
         return table.unknown unless tr.kind.named?
         id = tr.def_id.not_nil!
-        return tt if m[2] == "new"
+        return custom_new?(table, tt, v) ? table.unknown : tt if m[2] == "new"
         map.lookup_member(id, "self.#{m[2]}").each do |site|
           r = site.item.signature.try(&.return_type) || next
           return TypeExprParser.parse(r, table, id, map[id].type_params, tt)
@@ -2641,8 +2705,16 @@ module ClearLS::Types
           t = Infer.ivar_type(map, @table, m.owner, ivar, !sig.receiver.nil?, @ctx)
           return Subst.apply(@table, t, m.bindings) unless @table.unknown?(t)
         end
-        # `def initialize` via `self.new`.
-        if item.name == "new"
+        # `def self.new` returns what its body does (`"custom"`). Bodies
+        # that end in `new(...)` / `allocate` (the stdlib's) summarise as
+        # the owner's instance, often with generic args left open: those
+        # take `self` with the args bound from the call.
+        if item.name == "new" && !primitive_name(item)
+          t = summary(c, block_ret).returns
+          unless t == @table.pending || @table.unknown?(t) || @table[self_for(t)].def_id == @table[self_t].def_id
+            r = Subst.apply(@table, t, free_var_bindings(c, block_ret))
+            return r unless still_open?(r)
+          end
           return bound_self(c, free_var_bindings(c, block_ret)) || self_t
         end
         # Compiler primitives have empty bodies: their type is known here

@@ -4371,6 +4371,21 @@ Steps (one commit each, patch bumps):
    Specs: `B.new(1)`, `E.new(1)` → `String`; `MyBox.wrap(1)`,
    `Array.new(3) { "x" }`, stdlib `File.new` unchanged. Types diff
    (repo, stdlib, Marten): no regressions.
+   *Done (0.22.1):* the body's summary wins unless it is unknown,
+   pending, still open, or the owner itself (also as a metaclass:
+   `uninitialized self` and `value : self` in a class method summarise
+   as `T.class`); primitives (`Pointer.new(address)`, empty body) keep
+   their own rule. `value_text_type` (constants, ivar initializers)
+   leaves `X.new` unknown only when the call definitely matches a
+   custom `self.new` of X or a superclass: argument types from
+   literals, overloads with unknown arguments not counted (else the
+   `self.new(pull : JSON::PullParser)` that JSON/YAML add to many stdlib
+   types would match every one-argument `new`); class methods of included
+   modules don't count (`Random.new` for `PCG32.new`).
+   `spec/features/constructors_spec.cr`. Types diff against 0.22.0: no
+   regressions; stdlib 13 unions in `yaml/` in another member order.
+   Gap: a class-level `@e = E.new(1)` is now unknown, not `E` (ivar
+   initializers are typed without call inference; compiler `String`).
 2. **Constructors of T** (decision 1) in inference and completion:
    `D2.new(5)` no longer matches C's `initialize`; completion lists
    each constructor (`new(s : String)`, `new(x : Int32)` for `A`;
