@@ -1,0 +1,4 @@
+name: macrocalls
+targets:
+  app:
+    main: src/app.cr

@@ -4,7 +4,12 @@ Where development stands; update at every phase boundary (and when work
 stops mid-phase). History and per-phase details are in
 [roadmap.md](roadmap.md).
 
-- **Done:** Phases 0–23 (last: `self.new` typed by its body,
+- **Done:** Phases 0–24 (last: macro calls of the enclosing type
+  resolve in a type body; a return annotation is a restriction, so the
+  body type wins when it is narrower; hover no longer claims a built-in
+  for an unmatched member, 0.23.2; macOS not verified;
+  [roadmap.md](roadmap.md#phase-24--macro-calls-in-type-bodies-return-annotations));
+  before that, Phase 23: `self.new` typed by its body,
   constructors of a type from `self.new` and `initialize` in inference,
   completion, hover, signature help and definition, inlay hints on ivar
   declarations, macro hover, generated-by notes, 0.23.0; verified on
@@ -115,6 +120,11 @@ Then read [architecture.md](architecture.md) for the code map and
 Known gaps relevant to the next phases (full lists under each phase in the
 roadmap and in [architecture.md](architecture.md#known-limitations)):
 
+- Phase 24 gap: a macro-generated getter keeps its annotated return
+  type, so `config.dian.` completes only the annotated base class
+  (`Marten`'s `namespace` macro returns `Marten::Conf::Settings` while
+  the body's ivar is the project's subclass). The ivar fact is there;
+  refining it is a heuristic, not taken.
 - Phase 23 gaps: a class-level `@e = E.new(1)` with a custom
   `self.new` is unknown (ivar initializers get no call inference); a
   compiler-fact def without a written return type has no type at its
