@@ -4,7 +4,13 @@ Where development stands; update at every phase boundary (and when work
 stops mid-phase). History and per-phase details are in
 [roadmap.md](roadmap.md).
 
-- **Done:** Phases 0–22 (last: constant hover with type and value,
+- **Done:** Phases 0–23 (last: `self.new` typed by its body,
+  constructors of a type from `self.new` and `initialize` in inference,
+  completion, hover, signature help and definition, inlay hints on ivar
+  declarations, macro hover, generated-by notes, 0.23.0; verified on
+  Linux, macOS skipped this round;
+  [roadmap.md](roadmap.md#phase-23--constructors-accessor-hints-macro-hover-done));
+  before that, constant hover with type and value,
   compiler-defined constants, owner type params from class-method
   calls, named args to `@ivar` params, doc directives, 0.22.0;
   before that, `{% if %}` branches as code, 0.21.0:
@@ -79,14 +85,9 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 23 macOS verification, then 0.23.0 (steps 1–7 done
-  on Linux, 0.22.7: `self.new` typed by its body, constructors of a
-  type from `self.new` and `initialize` in inference, completion,
-  hover, signature help and definition, inlay hints on ivar
-  declarations, macro hover, generated-by notes;
-  [roadmap.md](roadmap.md#phase-23--constructors-accessor-hints-macro-hover-done)).
-  Candidate after it: a fix round for blocks on a union receiver (open
-  threads below).
+- **Next:** no phase planned. Candidate: a fix round for blocks on a
+  union receiver (open threads below). Phase 23 was not run on macOS;
+  do it with the next phase's verification.
 - **Branch:** `dev/next` (Phase 19–23 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19

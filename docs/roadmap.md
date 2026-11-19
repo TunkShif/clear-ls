@@ -4482,6 +4482,8 @@ Steps (one commit each, patch bumps):
    no regressions; stdlib 3 improved, Marten 2 (plus union orders).
    `book_diff.py` unchanged (543/565, 22 accepted). **macOS not
    verified.**
+   *Released as 0.23.0* without the macOS run (skipped this round; to
+   do with the next phase's verification).
 
 ## Testing approach
 
