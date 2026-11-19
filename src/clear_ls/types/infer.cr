@@ -2808,11 +2808,15 @@ module ClearLS::Types
       # The annotation is a restriction: the compiler gives the call the
       # body's type when that one is narrower (`def f : Number; 1; end`
       # is Int32 at the call). Macro-generated and compiler-fact items
-      # have no body to summarise; the annotation stays.
-      if item.kind.def? && item.origin.source? && !sig.is_abstract && body_statements?(m.site)
+      # have no body to summarise; the annotation stays. Summarising every
+      # annotated def would blow the summary budget, so only when the
+      # annotation has subtypes in this program (nothing narrower exists
+      # otherwise).
+      if item.kind.def? && item.origin.source? && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site)
         body = summary(c, block_ret).returns
-        return body if body == @table.no_return
-        return body if !@table.unknown?(body) && subtypes?(body, declared)
+        if !@table.unknown?(body) && subtypes?(body, declared) && !subtype?(declared, body)
+          return body
+        end
       end
       declared
     end
@@ -2905,6 +2909,16 @@ module ClearLS::Types
     # restriction take the argument types bound to them.
     # *for_yields*: the caller wants the yield (block argument) types,
     # which depend on the argument types more than on the block value.
+    # Whether a narrower body type is possible: the declared return type
+    # has subtypes in this program (`Number` has Int32, `Marten::Conf::Settings`
+    # has its namespaces). A concrete leaf type cannot be narrowed.
+    private def narrowed_by_body?(declared : TyId) : Bool
+      ty = @table[declared]
+      return false unless ty.kind.named?
+      id = ty.def_id || return false
+      !map.subtypes(id).empty?
+    end
+
     # Whether the def at *site* has a body with statements. A stub
     # (`def f : T` with nothing in it, as the spec prelude writes) has no
     # body type to prefer over the annotation.
