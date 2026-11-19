@@ -21,9 +21,7 @@ module ClearLS::Types
     def call_signature : String
       sig = site.try(&.item.signature)
       return "new()" unless sig
-      return "new#{sig}" unless generated?
-      sig = sig.copy_with(params: sig.params.map { |p| p.copy_with(name: p.name.try(&.lchop("@@").lchop('@'))) })
-      "new#{sig}"
+      "new#{generated? ? Constructors.as_new(sig) : sig}"
     end
   end
 
@@ -83,6 +81,18 @@ module ClearLS::Types
     private def self.defs(map : Semantics::DefMap, id : Semantics::TypeId, key : String) : Array(Semantics::Site)
       sites = (map[id].members[key]? || return [] of Semantics::Site).select(&.item.kind.def?)
       sites.reject { |s| sites.any? { |o| o != s && same_params?(o.item.signature.try(&.params), s.item.signature.try(&.params)) && Infer.declared_after?(o, s) } }
+    end
+
+    # A match of a `new` call that is the `new` generated from an
+    # `initialize` (resolution lists those as the `initialize` def).
+    def self.generated?(m : MethodMatch) : Bool
+      m.site.item.name == "initialize" && m.site.item.signature.try(&.receiver).nil?
+    end
+
+    # The signature of the `new` generated from an `initialize`: params
+    # as named arguments call them (`@x` → `x`).
+    def self.as_new(sig : Items::Signature) : Items::Signature
+      sig.copy_with(params: sig.params.map { |p| p.copy_with(name: p.name.try(&.lchop("@@").lchop('@'))) })
     end
 
     # Same overload for the compiler: param kinds, restrictions, which

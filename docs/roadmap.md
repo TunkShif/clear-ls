@@ -4415,6 +4415,17 @@ Steps (one commit each, patch bumps):
    from `A#initialize`"; signature help lists both overloads; definition
    on `Bar.new` goes to `Bar#initialize`. Specs: the table rows, named
    args (`P1.new(1, flag: true)`), overloaded `initialize`.
+   *Done (0.22.3):* hover and signature help print an `initialize`
+   match of a `new` call as the generated `new`
+   (`Constructors.generated?`, `Constructors.as_new`): `def D.new(x :
+   Int32) : D`, "generated from `C#initialize`", then initialize's
+   doc; no `→` line when every overload is generated (the label ends
+   in the type). The type is the call's (`MyBox(Int32)`), else the
+   receiver as written. The `new()` of a type without `initialize`:
+   hover `def E.new() : E`, "generated (no `initialize`)"; signature
+   help adds `new()`. Definition already went to `initialize` (step
+   2). Signature help lists overloads in constructor order
+   (hand-written first). `spec/features/constructors_spec.cr`.
 4. **Inlay hints on ivar declarations** (decision 5). Specs: each
    accessor form, `@x = 1`, `@@x = 1`, written types (no hint),
    unknown values (no hint).

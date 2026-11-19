@@ -463,6 +463,12 @@ class method: `self` is `" << owner << ".class`"
           md += "\n\n→ `#{table.to_s(ret)}`" unless table.unknown?(ret)
           return {md, call.name_range.not_nil!}
         end
+        # `E.new` of a type without any `initialize`: the generated `new()`.
+        if call.name == "new" && recv && (rt = table[recv]).kind.metaclass? && (id = table[rt.args[0]].def_id) &&
+           Types::Constructors.of(@typing.def_map, id).any?(&.site.nil?)
+          md = "```crystal\ndef #{table.to_s(rt.args[0])}.new() : #{table.to_s(ret)}\n```\n\ngenerated (no `initialize`)"
+          return {md, call.name_range.not_nil!}
+        end
         md = String.build do |io|
           io << "```crystal
 "
@@ -474,19 +480,30 @@ class method: `self` is `" << owner << ".class`"
       map = @typing.def_map
       md = String.build do |io|
         io << "```crystal\n"
+        ctor_t = constructor_type(call, matches, ret)
         matches.first(5).each do |m|
           owner = map[m.owner].full_name
           sig = m.site.item.signature
           io << "def "
+          if ctor_t && sig && Types::Constructors.generated?(m)
+            # `def Bar.new(foo : Foo) : Bar` for `initialize(@foo : Foo)`.
+            io << ctor_t << ".new" << Types::Constructors.as_new(sig) << " : " << ctor_t << '\n'
+            next
+          end
           io << owner << (sig.try(&.receiver) ? "." : "#") unless owner.empty?
           io << m.site.item.name << sig << '\n'
         end
         io << "# … #{matches.size - 5} more overloads\n" if matches.size > 5
         io << "```"
-        if ret && !table.unknown?(ret)
+        # A generated `new`'s label already ends in the type.
+        if ret && !table.unknown?(ret) && !(ctor_t && matches.all? { |m| Types::Constructors.generated?(m) })
           io << "\n\n→ `" << table.to_s(ret) << '`'
         end
-        if doc = Docs.for(@typing.def_map, matches.first.site)
+        first = matches.first
+        if ctor_t && Types::Constructors.generated?(first)
+          io << "\n\ngenerated from `" << map[first.owner].full_name << "#initialize`"
+        end
+        if doc = Docs.for(@typing.def_map, first.site)
           io << "\n\n" << doc
         end
         if matches.first.site.item.origin.compiler?
@@ -494,6 +511,21 @@ class method: `self` is `" << owner << ".class`"
         end
       end
       {md, call.name_range.not_nil!}
+    end
+
+    # The instance type a `T.new(...)` call constructs (`T` as written on
+    # the receiver, `MyBox(Int32)` when the arguments bind it); nil for
+    # other calls.
+    private def constructor_type(call : HIR::Expr, matches : Array(Types::MethodMatch), ret : Types::TyId?) : String?
+      return nil unless call.name == "new" && matches.any? { |m| Types::Constructors.generated?(m) }
+      if ret && !table.unknown?(ret) && matches.all? { |m| Types::Constructors.generated?(m) }
+        return table.to_s(ret)
+      end
+      # `new(...)` inside a class method: the type that declares it.
+      r = call.receiver || return @typing.def_map[matches.first.owner].full_name
+      recv = @typing.infer_at(@state, @bodies, call.range.start).try { |(_, inf)| inf.type_of(r) } || return nil
+      rt = table[recv]
+      rt.kind.metaclass? ? table.to_s(rt.args[0]) : nil
     end
 
     # On the name in a C binding declaration (`fun cos`, `$errno`, a lib

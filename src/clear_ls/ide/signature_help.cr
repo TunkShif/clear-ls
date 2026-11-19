@@ -35,8 +35,13 @@ module ClearLS::IDE
       viable = res.matches
       rest = res.family.reject { |m| viable.any? { |v| same_site?(v, m) } }
       ordered = (viable + rest).uniq { |m| {m.site.file, m.site.item.object_id} }.first(MAX_SIGNATURES)
-      return nil if ordered.empty?
-      sigs = ordered.map { |m| signature_info(m, ctx) }
+      sigs = ordered.map { |m| signature_info(m, ctx, call.name == "new") }
+      # `E.new(` of a type without any `initialize`: the generated `new()`.
+      if call.name == "new" && (r = call.receiver) && (rt = @typing.table[inf.type_of(r)]).kind.metaclass? &&
+         (id = @typing.table[rt.args[0]].def_id) && Types::Constructors.of(@typing.def_map, id).any?(&.site.nil?)
+        sigs << SignatureInfo.new("new()", "generated (no `initialize`)", [] of ParameterInfo, nil)
+      end
+      return nil if sigs.empty?
       SignatureHelpResult.new(sigs, 0)
     end
 
@@ -94,12 +99,22 @@ module ClearLS::IDE
       false
     end
 
-    private def signature_info(m : Types::MethodMatch, ctx : CallContext) : SignatureInfo
+    # *new_call*: the call is `new` (an `initialize` match is the `new`
+    # generated from it).
+    private def signature_info(m : Types::MethodMatch, ctx : CallContext, new_call : Bool) : SignatureInfo
       item = m.site.item
       sig = item.signature
+      doc = Docs.for(@typing.def_map, m.site)
+      # The `new` generated from an `initialize` (`new(x : Int32)`).
+      generated = new_call && Types::Constructors.generated?(m)
+      if generated
+        sig = sig.try { |s| Types::Constructors.as_new(s) }
+        note = "generated from `#{@typing.def_map[m.owner].full_name}#initialize`"
+        doc = doc ? "#{note}\n\n#{doc}" : note
+      end
       params = [] of ParameterInfo
       label = String.build do |io|
-        io << item.name << '('
+        io << (generated ? "new" : item.name) << '('
         sig.try &.params.each_with_index do |p, i|
           io << ", " if i > 0
           # Offsets in UTF-16 code units (the default LSP encoding for
@@ -118,7 +133,7 @@ module ClearLS::IDE
           io << " : " << rt
         end
       end
-      SignatureInfo.new(label, Docs.for(@typing.def_map, m.site), params, sig.try { |s| active_param(s, ctx) })
+      SignatureInfo.new(label, doc, params, sig.try { |s| active_param(s, ctx) })
     end
 
     # Parameter the active argument binds to: by name, else by position

@@ -84,6 +84,7 @@ private TABLE_APP = {
     end
 
     class A
+      # Makes an A.
       def initialize(@x : Int32)
       end
 
@@ -135,14 +136,28 @@ private TABLE_APP = {
       end
     end
 
+    class O
+      def initialize(@n : Int32)
+      end
+
+      def initialize(s : String)
+        @n = s.size
+      end
+    end
+
+    record P1, x : Int32, flag : Bool = false
+
     a = A.new(1)
     bar = Bar.new(Foo.new)
     d = D.new(5)
     d2 = D2.new("s")
     e0 = E.new
+    e1 = E.new(1)
     same = Same.new(1)
     box = MyBox.new(1)
     g = G.new
+    o = O.new("s")
+    p1 = P1.new(1, flag: true)
 
     def pick(flag : Bool)
       klass = flag ? A : C
@@ -169,6 +184,43 @@ describe "constructors" do
       new_detail(c, "MyBox").should eq "new(v : T)"
       # A private `initialize` gives a private `new`.
       new_detail(c, "G").should be_nil
+    end
+  end
+
+  it "hover new as the constructor it calls" do
+    with_client(TABLE_APP, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "A.new(1", 2).should eq "```crystal\ndef A.new(x : Int32) : A\n```\n\ngenerated from `A#initialize`\n\nMakes an A."
+      c.hover!("src/app.cr", "Bar.new(Foo", 4).should start_with "```crystal\ndef Bar.new(foo : Foo) : Bar\n```"
+      # From the parent's `initialize`: the type is the receiver.
+      c.hover!("src/app.cr", "D.new(5", 2).should eq "```crystal\ndef D.new(x : Int32) : D\n```\n\ngenerated from `C#initialize`"
+      c.hover!("src/app.cr", "MyBox.new(1", 6).should start_with "```crystal\ndef MyBox(Int32).new(v : T) : MyBox(Int32)\n```"
+      c.hover!("src/app.cr", "O.new(\"s", 2).should start_with "```crystal\ndef O.new(s : String) : O\n```"
+      c.hover!("src/app.cr", "P1.new(1", 3).should start_with "```crystal\ndef P1.new(x : Int32, flag : Bool = false) : P1\n```"
+      # A hand-written `self.new` is shown as written.
+      c.hover!("src/app.cr", "E.new\n", 2).should eq "```crystal\ndef E.new() : E\n```\n\ngenerated (no `initialize`)"
+      c.hover!("src/app.cr", "Same.new(1", 5).should start_with "```crystal\ndef Same.new(x : Int32)\n```\n\n→ `String`"
+    end
+  end
+
+  it "give signature help and definition for each constructor" do
+    with_client(TABLE_APP, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      labels = ->(needle : String) do
+        sig = c.request("textDocument/signatureHelp", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, needle.size)})
+        sig["signatures"].as_a.map(&.["label"].as_s)
+      end
+      labels.call("A.new(").should eq ["new(s : String)", "new(x : Int32)"]
+      labels.call("O.new(").should eq ["new(n : Int32)", "new(s : String)"]
+      labels.call("E.new(").should eq ["new(x : Int32)", "new()"]
+      sig = c.request("textDocument/signatureHelp", {textDocument: {uri: u}, position: c.pos("src/app.cr", "flag: ", 6)})
+      sig["signatures"][0]["label"].as_s.should eq "new(x : Int32, flag : Bool = false)"
+      sig["signatures"][0]["documentation"]["value"].as_s.should eq "generated from `P1#initialize`"
+      sig["activeParameter"].as_i.should eq 1
+      # Definition: the `initialize` the `new` comes from.
+      c.locations("textDocument/definition", "src/app.cr", "Bar.new(Foo", 4).map(&.line).should eq [15]
+      c.locations("textDocument/definition", "src/app.cr", "D.new(5", 2).map(&.line).should eq [20]
+      c.locations("textDocument/definition", "src/app.cr", "A.new(1", 2).map(&.line).should eq [6]
     end
   end
 
