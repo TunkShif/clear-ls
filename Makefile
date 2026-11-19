@@ -27,8 +27,9 @@ TREE_SITTER_REPO ?= https://github.com/tree-sitter/tree-sitter
 TREE_SITTER_REV ?= v0.26.9
 # clear-ls's own grammar (Phase 19): the fork of crystal-lang-tools/
 # tree-sitter-crystal (upstream 50ca9e6 plus clear-ls's commits on `main`).
-# To try unpushed grammar commits, override GRAMMAR_REPO with a local
-# clone, e.g. `make grammar-update GRAMMAR_REPO=$PWD/../tree-sitter-crystal`.
+# To try unpushed grammar commits, override GRAMMAR_REPO with the path
+# of a local clone, e.g.
+#   make grammar-update GRAMMAR_REPO=/path/to/tree-sitter-crystal
 GRAMMAR_REPO ?= https://github.com/TunkShif/tree-sitter-crystal
 GRAMMAR_REV ?= 32319fe3d58d67ea83b98b7f46fa831aa4b4757f
 

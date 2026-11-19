@@ -16,8 +16,7 @@ neither: `src/parser.c` is committed in the grammar repository).
 
 1. `tools/grammar/coverage.sh save` (baseline of failing stdlib and
    external files; external = `lib/` and `tools/external.sh` projects).
-2. In a clone of the fork (`../tree-sitter-crystal`, a branch off
-   `origin/main`): edit `grammar.js`
+2. In a clone of the fork (a branch off `origin/main`): edit `grammar.js`
    (or `src/scanner.c`), add a corpus case under `test/corpus/`, then
    `tree-sitter generate` (~35 s) and `tree-sitter test` (all pass);
    commit grammar, generated `src/` and the test together. The CLI caches
@@ -27,7 +26,7 @@ neither: `src/parser.c` is committed in the grammar repository).
 3. Here: `GRAMMAR_REV` to the new commit, `make grammar-update` (fetches
    it into `vendor/`, rebuilds the archive), `make` relinks. Before the
    commit is on the fork, build against the clone with
-   `make grammar-update GRAMMAR_REPO=$PWD/../tree-sitter-crystal` (and
+   `make grammar-update GRAMMAR_REPO=/path/to/tree-sitter-crystal` (and
    the same override for `make`); the committed pin always names a
    commit on the fork, so a fresh clone builds without the local one.
 4. `make syntax-gen`; review the `kinds.cr` diff (a renamed or removed

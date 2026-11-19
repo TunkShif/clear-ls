@@ -1109,10 +1109,9 @@ refused by rename).
 
 ### Phase 12 — editing UX and feature gaps
 
-From usage feedback on Phase 11 (`../clearls-feedback.md`, items F1–F6
-below; the file numbers them C1–C6, renamed here to avoid confusion
-with the post-Phase-8 C1–C7). Each finding was checked against 0.11.0
-first.
+From usage feedback on Phase 11 (items F1–F6 below; that write-up
+numbered them C1–C6, renamed here to avoid confusion with the
+post-Phase-8 C1–C7). Each finding was checked against 0.11.0 first.
 
 **Measured / reproduced (0.11.0):**
 
@@ -1582,8 +1581,8 @@ goal):
    30 branches. Label `in … (3 missing)`, detail lists them.
 6. **Require completion (R1–R3).** Inside the string of a top-level
    `require` (also unterminated: `require "./fo|`). Rules from
-   resolving each form with Crystal 1.22 in a Marten project
-   (`/tmp/dorp`) and from `CrystalPath#each_file_expansion` (decided:
+   resolving each form with Crystal 1.22 in a local Marten clone and
+   from `CrystalPath#each_file_expansion` (decided:
    shards by name only, stdlib internals hidden, no globs):
    - **Local** (`./`, `../`): `.cr` files of the directory without the
      extension, subdirectories as `dir/` (completion continues inside).
@@ -1739,7 +1738,7 @@ Steps (one commit each; pause at the end of each):
    skip symlinked directories. Trigger characters `"` and `/` added; a
    `"`/`/` outside a require string returns no items. Round trip: every
    one of 386 offered stdlib strings resolves to its file (the rest are
-   prelude-loaded or internal). On `/tmp/dorp` (Marten): warm request
+   prelude-loaded or internal). On a Marten clone: warm request
    2–3 ms; `require "mar` → `marten` (shard 0.7.1), `marten/` → nothing.
    No per-directory cache: a listing is one `readdir` (0.8–2.3 ms in
    release).
@@ -1753,9 +1752,9 @@ Steps (one commit each; pause at the end of each):
    0.7.1`); documentation is the shard's `shard.yml` `description`,
    else the first paragraph of the first documented declaration.
    `Index#entry_for_path?`. Files not in the index (nothing requires
-   them) keep the plain detail: no parse per item. On `/tmp/dorp`,
-   `http`, `http/client`, `json`, `uri` had details (Marten requires
-   them); in a fixture that requires nothing, `http` had none.
+   them) keep the plain detail: no parse per item. On that Marten
+   clone, `http`, `http/client`, `json`, `uri` had details (Marten
+   requires them); in a fixture that requires nothing, `http` had none.
 7. **Verification and docs.** Neovim `editing` check: accept
    `xs.each do` (block params selected), an exhaustive `in` on an enum
    and a union, `require "./` → a file, `require "js` → `json`; with
@@ -2777,10 +2776,10 @@ there, offering fixes upstream where they fit. Branch `dev/next`.
   (`getter? select`, 1); hash/named-tuple literals in specific
   positions (4); misc (7).
 
-**Working copy (decided):** the grammar is developed in a local clone,
-`../tree-sitter-crystal` (next to this repository), on branch
-`clear-ls` from `50ca9e6`. The remote fork comes later (user creates
-it and says so); until then the Makefile points at the local clone.
+**Working copy (decided):** the grammar is developed in a local clone
+of the grammar repository, on branch `clear-ls` from `50ca9e6`. The
+remote fork comes later (user creates it and says so); until then the
+Makefile points at the local clone.
 Upstream PRs: not now.
 
 *Fork history rewritten (after step 4):* the clone's `clear-ls` commits
@@ -2857,7 +2856,7 @@ first error it is):
 | C6 error recovery for half-typed code | `@[` alone, `@[JSON::` eating the next `def`, unclosed `def foo(` swallowing defs | — | precedence / recovery tuning with unclear payoff; clear-ls works around (`AnnotationContext`, `lower_error`, previous item tree). Measure before touching |
 
 Steps (one commit each in this repository; grammar commits on
-`clear-ls` in `../tree-sitter-crystal` first; pause at the end of each):
+`clear-ls` in the clone first; pause at the end of each):
 
 1. **Local grammar and pin.** Grammar repo: CLI-0.26.9 regeneration
    commit. Makefile: `GRAMMAR_REPO` = the local clone (a path; fork URL
@@ -2870,7 +2869,7 @@ Steps (one commit each in this repository; grammar commits on
 
    *Done:* grammar `clear-ls` branch: `227cdf4 chore: regenerate with
    tree-sitter-cli 0.26.9` (`parser.c` banner, `tree_sitter/array.h`).
-   Makefile: `GRAMMAR_REPO` = `$(abspath ../tree-sitter-crystal)`,
+   Makefile: `GRAMMAR_REPO` = the clone's absolute path,
    `GRAMMAR_REV` = `227cdf4…`; `grammar-update` (fetches the pinned commit
    into the shallow `vendor/` clone, rebuilds the archive; `make`
    relinks); `grammar-test`; `grammar-check-ext` over `lib/`,

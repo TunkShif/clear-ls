@@ -2,7 +2,7 @@
 
 Status: design proposal  
 Last reviewed: 2026-09-11  
-Companion document: `docs/opal/crystal-lsp-semantic-architecture.md`
+Companion document: `docs/design/crystal-lsp-semantic-architecture.md`
 
 ## 1. Purpose
 

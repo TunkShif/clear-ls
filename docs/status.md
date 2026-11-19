@@ -22,7 +22,7 @@ stops mid-phase). History and per-phase details are in
   one macro location, ivar facts for every type, enum predicates as
   items, `forward_missing_to` resolved from source; verified on Linux
   and macOS; before that, clear-ls's own tree-sitter-crystal,
-  branch `clear-ls` in `../tree-sitter-crystal` pinned by commit: `self`
+  branch `clear-ls` of the fork, pinned by commit: `self`
   fun params, `&.x = v`, keyword accessor names, `#<` in regex, splats in
   literals, `.[i]` continuation lines, unnamed proc fun params, `_`
   arguments, `&.pos[i]?`, trailing commas after parenless calls, `}}` in
