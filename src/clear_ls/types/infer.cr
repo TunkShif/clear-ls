@@ -1728,6 +1728,12 @@ module ClearLS::Types
       map.ancestors(ta.def_id.not_nil!).includes?(tb.def_id.not_nil!)
     end
 
+    # Whether every member of *a* fits *b* (a union body against a wider
+    # annotation: `def f : Number; rand < 0.5 ? 1 : 1.0; end`).
+    private def subtypes?(a : TyId, b : TyId) : Bool
+      @table.members(a).all? { |m| subtype?(m, b) }
+    end
+
     private def bool?(t : TyId) : Bool
       ty = @table[t]
       ty.kind.named? && map[ty.def_id.not_nil!].full_name == "Bool"
@@ -2757,8 +2763,18 @@ module ClearLS::Types
       ret = TypeExprParser.parse(text, @table, m.owner, tparams, self_t)
       # `def f : Void` returns nil (the compiler's `Void` return).
       return nil_t if ret == @table.void
-      result = Subst.apply(@table, ret, free_var_bindings(c, block_ret))
-      still_open?(result) ? nil : result
+      declared = Subst.apply(@table, ret, free_var_bindings(c, block_ret))
+      return nil if still_open?(declared)
+      # The annotation is a restriction: the compiler gives the call the
+      # body's type when that one is narrower (`def f : Number; 1; end`
+      # is Int32 at the call). Macro-generated and compiler-fact items
+      # have no body to summarise; the annotation stays.
+      if item.kind.def? && item.origin.source? && !sig.is_abstract && body_statements?(m.site)
+        body = summary(c, block_ret).returns
+        return body if body == @table.no_return
+        return body if !@table.unknown?(body) && subtypes?(body, declared)
+      end
+      declared
     end
 
     # `:pointer_malloc` of `@[Primitive(:pointer_malloc)]`.
@@ -2849,6 +2865,15 @@ module ClearLS::Types
     # restriction take the argument types bound to them.
     # *for_yields*: the caller wants the yield (block argument) types,
     # which depend on the argument types more than on the block value.
+    # Whether the def at *site* has a body with statements. A stub
+    # (`def f : T` with nothing in it, as the spec prelude writes) has no
+    # body type to prefer over the annotation.
+    private def body_statements?(site : Semantics::Site) : Bool
+      node = @source_loader.try(&.call(site)) || return false
+      body = node.field(Syntax::Field::Body) || return false
+      body.named_children.any? { |c| !c.kind.comment? }
+    end
+
     private def summary(c : CallCandidate, block_ret : TyId? = nil, for_yields = false) : Summaries::Summary
       cache = @summaries || return Summaries::Summary.new(@table.unknown, [] of TyId)
       loader = @source_loader || return cache.unknown_summary

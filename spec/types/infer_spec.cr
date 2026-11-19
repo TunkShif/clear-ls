@@ -168,6 +168,42 @@ describe Types::Infer do
     type_of_local(r, "sum").should eq "?"
   end
 
+  it "gives a call the body's type when it is narrower than the annotation" do
+    r = infer(<<-CR, 4)
+      abstract class Animal
+      end
+      class Dog < Animal
+      end
+      class Kennel
+        @dog : Dog?
+        def dog : Animal
+          @dog ||= Dog.new
+        end
+        def count : Number
+          1
+        end
+        def mixed(flag : Bool) : Number
+          flag ? 1 : 1.0
+        end
+        def unknown : Animal
+          @dog.not_nil!
+        end
+      end
+      class Use
+        def m(k : Kennel, flag : Bool)
+          d = k.dog
+          n = k.count
+          u = k.mixed(flag)
+          x = k.unknown
+        end
+      end
+      CR
+    type_of_local(r, "d").should eq "Dog"
+    type_of_local(r, "n").should eq "Int32"
+    type_of_local(r, "u").should eq "Int32 | Float64"
+    type_of_local(r, "x").should eq "Dog"
+  end
+
   it "substitutes generics from the receiver, includes, and forall" do
     r = infer(<<-CR)
       def m(xs : Array(String), h : Hash(String, Int32))
