@@ -4484,6 +4484,84 @@ Steps (one commit each, patch bumps):
    *Released as 0.23.0* without the macOS run (skipped this round; to
    do with the next phase's verification).
 
+### Phase 24 — macro calls in type bodies, return annotations
+
+Found in use on a Marten 0.7.0 project (dian-reloaded, issue #1;
+0.23.1, Crystal 1.22.2). Probed with `tools/lsp_client.py` on the
+project, compiler facts off and on; compiler column from `crystal run`
+and `typeof`. Released as 0.24.
+
+**Today:**
+
+| case | clear-ls | compiler |
+|---|---|---|
+| `namespace :dian` in a class body (macro of the superclass) | no hover, no definition (completion lists it) | — |
+| `marker` in the class that declares it, `mod_macro` of an included module | no hover, no definition | — |
+| `property` / `def_clone` (macro of `Object`), a top-level macro, `def self.cm` called in a type body | hover and definition | — |
+| `def s : B; @s ||= S.new; end`, hover and `s.` completion | `B` (the annotation) | `S` |
+| `def num : Number; 1; end` | `Number` | `Int32` |
+| `config.dian`, annotated `::Marten::Conf::Settings` in Marten's `namespace` macro, body `@dian ||= ::Dian::Settings.new` | `→ Marten::Conf::Settings`; `config.dian.` lists only the base class | `Dian::Settings` (abstract base, so the setter only compiles with the subclass) |
+| `config.dian.napcat_base_url = "…"` (member of `Dian::Settings` only) | `Marten::Conf::Settings#napcat_base_url= : String`, "built-in (no source declaration)", no definition | member of the receiver's type |
+
+Causes:
+
+- **Macro lookup.** A type body's `self` is the metaclass
+  (`IDE::Typing#run`), and calls there resolve against members keyed
+  `self.<name>` (`Infer#method_groups_all`). Macro defs are stored under
+  the bare name (`DefMap.member_key`), so macros of the enclosing type,
+  its superclasses and its includes are never found. Crystal keeps
+  macros on the metaclass and walks `instance_type.parents`
+  (`Type#lookup_macro`, `Call#in_macro_target`). `Object` macros and
+  top-level macros resolve because the top-level scope includes them.
+- **Return annotations.** `Infer#declared_return` parses the annotation
+  and returns it as the call's type. The compiler uses it only as a
+  restriction and keeps the narrower body type.
+- **Hover fallback.** `TypeInfo#method_hover` prints "built-in (no
+  source declaration)" whenever no candidate matched but the call has
+  a type. A setter's type is the right-hand side's, so the branch says
+  "built-in" about a member that does have a declaration.
+
+**Decisions:**
+
+1. **A return annotation is a restriction.** For a source `def` with a
+   body, the body's summary decides the call's type when it is known
+   and a subtype of the annotation (unions checked member by member);
+   the annotation stays for abstract defs, macro-origin and
+   compiler-fact items, unknown/pending summaries and `Void`. A `NoReturn`
+   body stays `NoReturn`.
+2. **Macros follow the compiler.** For a metaclass receiver (a type
+   body's `self`, `Foo.macro`), a receiverless call also gets the macro
+   items named `name` of the receiver's instance ancestors, after the
+   `self.` defs and the `extend`ed ones. Instance calls are unchanged
+   (Crystal expands only a `Path` receiver).
+3. **No unproven "built-in".** When nothing matched, hover prints the
+   call and its type and says that no declaration was found on the
+   receiver type; "built-in" is kept only for the paths that know it
+   (`new` without `initialize`, `Proc#call`, `PseudoDocs`).
+4. **The facts getter refinement is out of scope.** `dian`'s body is
+   not lowered (macro body), so its call type stays the annotation. The
+   ivar fact (`@dian : (Dian::Settings | Nil)`) would allow a heuristic;
+   not taken this phase. Recorded as a limitation.
+
+Steps (one commit each, patch bumps):
+
+1. **Body type over a wider annotation** (decision 1) in
+   `Infer#declared_return`; specs: `def s : B` → `S`, `def num :
+   Number` → `Int32`, a union body, an abstract annotated def, a
+   facts-only def (annotation kept). Types diff (repo, stdlib, Marten).
+2. **Macro calls in type bodies** (decision 2) in
+   `Infer#method_groups_all`; specs: hover and definition on `namespace`
+   (superclass macro), a macro of the class itself, a macro of an
+   included module, `property`, `Foo.macro`, and an instance call that
+   must not resolve.
+3. **Hover fallback** (decision 3) in `TypeInfo#method_hover`; specs:
+   the Marten shape (setter of a subtype, with facts), `Proc#call`
+   unchanged.
+4. **Verification and docs.** dian-reloaded probes (hover, definition,
+   completion before/after), `make spec`, `make nvim-check`, types
+   diff, architecture.md if the lookup changes shape, status.md,
+   0.23.2.
+
 ## Testing approach
 
 - Snapshot tests for representations (`dump-cst`, later items and HIR).
