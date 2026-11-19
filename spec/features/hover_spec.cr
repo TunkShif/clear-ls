@@ -467,6 +467,16 @@ describe "macro hover" do
     end
   end
 
+  it "shows macros of the enclosing type, its superclass, and its includes" do
+    with_client(MACRO_CALL_APP, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "namespace :dian").should eq "```crystal\nmacro Base#namespace(ns)\n```\n\nSets a namespace."
+      c.hover!("src/app.cr", "mixed_in :m").should eq "```crystal\nmacro Mixin#mixed_in(x)\n```"
+      c.hover!("src/app.cr", "own :o").should eq "```crystal\nmacro Settings#own(x)\n```"
+      c.hover!("src/app.cr", "Base.namespace", 5).should start_with "```crystal\nmacro Base#namespace(ns)\n```"
+    end
+  end
+
   it "notes the macro at a generated def's use site" do
     with_client(MACRO_APP, PRELUDE_FILES) do |c|
       c.open("src/app.cr")

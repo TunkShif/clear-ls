@@ -118,6 +118,18 @@ describe "definition of overloaded calls" do
   end
 end
 
+describe "definition of macro calls" do
+  it "goes to macros of the enclosing type, its superclass, and its includes" do
+    with_client(MACRO_CALL_APP, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.locations("textDocument/definition", "src/app.cr", "namespace :dian").map(&.line).should eq [3]
+      c.locations("textDocument/definition", "src/app.cr", "mixed_in :m").map(&.line).should eq [8]
+      c.locations("textDocument/definition", "src/app.cr", "own :o").map(&.line).should eq [15]
+      c.locations("textDocument/definition", "src/app.cr", "Base.namespace", 5).map(&.line).should eq [3]
+    end
+  end
+end
+
 describe "implementation" do
   it "finds implementations of abstract defs, calls, and types" do
     with_client(NAV_APP, PRELUDE_FILES) do |c|

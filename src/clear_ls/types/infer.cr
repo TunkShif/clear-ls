@@ -2541,6 +2541,14 @@ module ClearLS::Types
             next unless site.item.kind.def? || site.item.kind.macro?
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
+          # Macros are metaclass members in the compiler (`Type#lookup_macro`
+          # walks the instance parents); here they are instance members, so a
+          # type-body call (`namespace :dian`) only finds them this way.
+          if name != "new"
+            macro_sites(def_id, name).each do |site, owner|
+              ms << MethodMatch.new(site, owner, bindings)
+            end
+          end
           # A type is also a `Class` instance (`Foo.name`, `Foo.class`).
           if ms.empty? && (cls = map.lookup_path("::Class"))
             map.lookup_member(cls, name).each do |site|
@@ -2556,6 +2564,27 @@ module ClearLS::Types
         groups << {self_for(member), ms} unless ms.empty?
       end
       groups
+    end
+
+    # The macros named *name* visible from a type body or a type receiver:
+    # the instance ancestors' macros, then `Object`'s for a module (the
+    # compiler's `Type#lookup_macro` and `Call#in_macro_target`). Only
+    # macros: instance defs are not callable there.
+    private def macro_sites(def_id : Semantics::TypeId, name : String) : Array({Semantics::Site, Semantics::TypeId})
+      result = [] of {Semantics::Site, Semantics::TypeId}
+      map.lookup_member(def_id, name).each do |site|
+        next unless site.item.kind.macro?
+        owner = owner_of(def_id, site)
+        result << {site, owner} unless result.any? { |(s, _)| s == site }
+      end
+      if map[def_id].kind.module? && (obj = map.lookup_path("::Object"))
+        map.lookup_member(obj, name).each do |site|
+          next unless site.item.kind.macro?
+          owner = owner_of(obj, site)
+          result << {site, owner} unless result.any? { |(s, _)| s == site }
+        end
+      end
+      result
     end
 
     # Top-level defs and macros named *name*, then those of modules

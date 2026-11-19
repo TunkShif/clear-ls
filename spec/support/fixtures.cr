@@ -210,6 +210,39 @@ CALLS_APP = {
     CR
 }
 
+# Macros reached from a type body: of the class itself, a superclass, an
+# included module, and with an explicit type receiver.
+MACRO_CALL_APP = {
+  "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+  "src/app.cr" => <<-CR,
+    abstract class Base
+      # Sets a namespace.
+      macro namespace(ns)
+      end
+    end
+
+    module Mixin
+      macro mixed_in(x)
+      end
+    end
+
+    class Settings < Base
+      include Mixin
+
+      macro own(x)
+      end
+
+      namespace :dian
+      mixed_in :m
+      own :o
+    end
+
+    class Explicit
+      Base.namespace :other
+    end
+    CR
+}
+
 NAV_APP = {
   "src/nav.cr" => <<-CR,
     abstract class Shape
