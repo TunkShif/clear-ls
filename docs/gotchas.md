@@ -112,6 +112,10 @@ changing it. Grammar quirks are in
 
 ## Compiler integration
 
+- A method fact's location is the call that expanded the macro
+  (`include Hook`, `make_greet` in the class), not the `def` in the
+  macro body; it has no inferred return type (the export runs at macro
+  time).
 - Errors are JSON on **stderr**; warnings stay text even with `-f json`.
   Columns are codepoints. "expanding macro" frames point to the call site.
   Exporter `puts` output goes to stdout.

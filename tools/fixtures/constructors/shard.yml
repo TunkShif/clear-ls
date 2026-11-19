@@ -1,0 +1,5 @@
+name: constructors
+version: 0.1.0
+targets:
+  constructors:
+    main: src/app.cr

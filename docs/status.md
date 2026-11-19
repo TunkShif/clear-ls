@@ -79,14 +79,15 @@ stops mid-phase). History and per-phase details are in
   items, and their calls are typed with the def's file open or closed
   (0.19.1, 0.19.3;
   [roadmap.md](roadmap.md#declarations-in--begin--and-macro-split-signatures-done)).
-- **Next:** Phase 23 — constructors (`self.new` return type from its
-  body first, then `new` from `initialize` in hover, signature help,
-  completion, definition), inlay hints on ivar declarations, macro
-  hover and generated-by notes
-  ([roadmap.md](roadmap.md#phase-23--constructors-accessor-hints-macro-hover)).
+- **Next:** Phase 23 macOS verification, then 0.23.0 (steps 1–7 done
+  on Linux, 0.22.7: `self.new` typed by its body, constructors of a
+  type from `self.new` and `initialize` in inference, completion,
+  hover, signature help and definition, inlay hints on ivar
+  declarations, macro hover, generated-by notes;
+  [roadmap.md](roadmap.md#phase-23--constructors-accessor-hints-macro-hover-done)).
   Candidate after it: a fix round for blocks on a union receiver (open
   threads below).
-- **Branch:** `dev/next` (Phase 19–22 work after the earlier phases were
+- **Branch:** `dev/next` (Phase 19–23 work after the earlier phases were
   merged into `main`), not merged into `main`. The grammar is the fork
   `TunkShif/tree-sitter-crystal` (`main` at `32319fe`, the Phase 19
   commits consolidated); `GRAMMAR_REPO`/`GRAMMAR_REV` pin it (0.19.4).
@@ -113,6 +114,10 @@ Then read [architecture.md](architecture.md) for the code map and
 Known gaps relevant to the next phases (full lists under each phase in the
 roadmap and in [architecture.md](architecture.md#known-limitations)):
 
+- Phase 23 gaps: a class-level `@e = E.new(1)` with a custom
+  `self.new` is unknown (ivar initializers get no call inference); a
+  compiler-fact def without a written return type has no type at its
+  call (`b = foo.hooked(1)`).
 - A block on a union receiver takes the block arguments of the union's
   first member (found in Phase 22 step 1; Marten `template/context.cr`,
   `v` changes between runs with the union order).
