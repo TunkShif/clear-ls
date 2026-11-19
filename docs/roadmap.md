@@ -4440,6 +4440,14 @@ Steps (one commit each, patch bumps):
    the typed generated defs; on `Hook` in `include Hook` the module
    hover. Specs: `property`, `getter?`, `class_property`, `record`,
    `forward_missing_to`, a user macro, `include`.
+   *Done (0.22.5):* `method_hover` writes `macro` for macro items;
+   `accessor_macro_hover` tries `method_hover` first on the macro name
+   (falls back to the generated defs when the macro doesn't resolve,
+   as with the spec prelude); on the declared name the generated defs
+   take the ivar's type (`typed_accessor`: getter return, setter
+   param; `getter!`'s `x?` nilable). `include Hook` already hovered as
+   the module; kept as a spec. Specs in `hover_spec.cr` ("macro
+   hover"); `references_spec.cr` accessor hover now expects the types.
 6. **Generated-by notes** (decision 4) at use sites and in signature
    help; for compiler facts the macro name from the fact's location.
    Look at the missing `→` type and inlay hint for compiler-fact defs

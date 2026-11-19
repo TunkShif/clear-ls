@@ -326,8 +326,8 @@ describe "accessor references and rename" do
       u = c.open("src/app.cr")
       h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/app.cr", "property name", 9)})
       md = h["contents"]["value"].as_s
-      md.should contain "def Item#name"
-      md.should contain "def Item#name=(name)"
+      md.should contain "def Item#name() : String"
+      md.should contain "def Item#name=(name : String)"
       md.should_not contain "local variable"
     end
   end
