@@ -4607,6 +4607,55 @@ Steps (one commit each, patch bumps):
    `Shape`". `book_diff.py` no mismatch; architecture.md and status.md
    updated. **macOS not verified** (skipped with Phase 23's run).
 
+**Review fixes (0.23.3).** Found reviewing the phase's commits; probed
+with `crystal run` and `typeof` (Crystal 1.22.2).
+
+| case | clear-ls 0.23.2 | compiler |
+|---|---|---|
+| `def storage : Storage; Disk.new; end` in `Holder`, overridden in `SubHolder` (`Ssd.new`); `h.storage` with `h : Holder` | `Disk` | `Storage` (`Disk \| Ssd` merged into `Storage+`) |
+| same, `s.storage` with `s : SubHolder` | `Ssd` | `Ssd` |
+| annotated generic return narrowed by its body (`def items : Coll(T)` returning `Box(T)`) | the body's summary without the receiver's bindings | `Box(Int32)` |
+| `def self.foo` in a class, `macro foo` in its superclass; `foo 1` in the body | both matched | the def (nearest first) |
+| `macro foo` in a class, `def self.foo` in its superclass, or both in one class | both matched | the macro |
+| `extend M` with `M#foo`, `macro foo` in the superclass | both matched | the macro (`extend` is not on the instance parents) |
+
+Decisions:
+
+5. **An override keeps the annotation.** The body of the matched def
+   decides only when no descendant of the receiver type sees a
+   different definition of the method (its own, an include's, a
+   reopening's or a macro's). With an override the annotation stays,
+   which is what the compiler shows for a virtual receiver. An exact
+   receiver (`Holder.new.storage`, `Disk` in the compiler) also keeps
+   the annotation: inference does not tell exact from virtual types.
+   Unannotated defs still take the matched body only; joining the
+   overrides there (as `virtual_return` does for abstract defs) is
+   recorded as a limitation, not taken.
+6. **Macro lookup stops at a def.** Walking the instance ancestors
+   nearest first, a macro wins at its level (also over a `self.` def of
+   the same type); a `self.` def at a nearer level hides the macro.
+   Extended modules do not hide macros.
+
+Steps (one commit each):
+
+5. **Generic substitution of a narrowed body type** in
+   `Infer#declared_return`: substitute the body's summary with the
+   call's bindings and keep the annotation when the result is still
+   open, as the unannotated path does. Bumps to 0.23.3 (fix round).
+6. **Overrides keep the annotation** (decision 5): no narrowing when a
+   descendant of the receiver type overrides the method. Specs: the
+   `Holder`/`SubHolder` shape (`Storage`, `Ssd`), an override from a
+   module included in the subclass, a subclass without an override
+   (still narrowed).
+7. **Macro or def** (decision 6) in `Infer#method_groups_all`; specs:
+   the three shapes above (hover and definition).
+8. **Cleanups:** the `summary` doc comment back on `summary`, the
+   `macrocalls` Neovim completion column, spec names.
+9. **Verification and docs.** `make spec`, `make nvim-check`, types diff
+   (repo, Marten), `book_diff.py`; architecture.md, status.md, the
+   limitation of decision 5; decision 1's `NoReturn` text (the
+   annotation stays, as step 1 found).
+
 ## Testing approach
 
 - Snapshot tests for representations (`dump-cst`, later items and HIR).
