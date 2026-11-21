@@ -4527,8 +4527,9 @@ Causes:
    body, the body's summary decides the call's type when it is known
    and a subtype of the annotation (unions checked member by member);
    the annotation stays for abstract defs, macro-origin and
-   compiler-fact items, unknown/pending summaries and `Void`. A `NoReturn`
-   body stays `NoReturn`.
+   compiler-fact items, unknown/pending summaries and `Void`, and for a
+   `NoReturn` body (step 1: the summary can reach `NoReturn` through a
+   virtual call where the compiler does not).
 2. **Macros follow the compiler.** For a metaclass receiver (a type
    body's `self`, `Foo.macro`), a receiverless call also gets the macro
    items named `name` of the receiver's instance ancestors, after the
@@ -4642,19 +4643,47 @@ Steps (one commit each):
    `Infer#declared_return`: substitute the body's summary with the
    call's bindings and keep the annotation when the result is still
    open, as the unannotated path does. Bumps to 0.23.3 (fix round).
+   *Done (0.23.3):* `Coll(T)` annotation, `Box(T)` body, receiver
+   `Box(Int32)`: the call was `Box(T)`, now `Box(Int32)`.
 6. **Overrides keep the annotation** (decision 5): no narrowing when a
    descendant of the receiver type overrides the method. Specs: the
    `Holder`/`SubHolder` shape (`Storage`, `Ssd`), an override from a
    module included in the subclass, a subclass without an override
    (still narrowed).
+   *Done (0.23.3):* `Infer#overridden_below?`: a descendant of the
+   receiver type whose `lookup_member` has a def site the receiver's
+   does not; cached per receiver and member key. `h.storage` is
+   `Storage` again (was `Disk`), `s.storage` stays `Ssd`, a subclass
+   without an override still narrows.
 7. **Macro or def** (decision 6) in `Infer#method_groups_all`; specs:
    the three shapes above (hover and definition).
+   *Done (0.23.3):* levels are indexes in `map.ancestors`; the macros
+   win when at least as near as the nearest `self.` def (extended defs
+   do not count), and replace the defs and extended defs; otherwise the
+   defs stay alone. Before, a subclass macro over a superclass
+   `def self.foo` went to the def; a nearer def already won by order.
+   Specs: `MACRO_DEF_APP` (the four shapes and `SubA.foo` from another
+   type) in `definition_spec.cr` and `hover_spec.cr`.
 8. **Cleanups:** the `summary` doc comment back on `summary`, the
    `macrocalls` Neovim completion column, spec names.
 9. **Verification and docs.** `make spec`, `make nvim-check`, types diff
    (repo, Marten), `book_diff.py`; architecture.md, status.md, the
    limitation of decision 5; decision 1's `NoReturn` text (the
    annotation stays, as step 1 found).
+   *Done (0.23.3):* `make spec` 495 examples, 0 failures (46.6 s,
+   macOS, M3 Pro); `make format-check` clean; `make nvim-check` 17
+   checks, `macrocalls` as expected (completion at the end of
+   `h.storage.` lists `rpm`). The `compiler` check shows a bare
+   `@label` before the check where the README expects `@label :
+   String`; the 0.23.2 binary does the same, so it predates this round
+   and is not looked into here. Types diff (a2fd569 against this
+   round): clear-ls repo 4627 locals, 0 changed; Marten 2544 locals, 0
+   regressions, 3 changed: two union orders and the block argument `v`
+   of `result.each` over that union in `Template::Context` (a block
+   argument over a union of `Hash` types takes one member's value
+   type, so it follows the order; known either way). Dump times unchanged
+   (repo 1.39 → 1.46 s, Marten 1.02 → 1.03 s). `book_diff.py` no
+   mismatch.
 
 ## Testing approach
 

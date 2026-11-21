@@ -355,15 +355,22 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   as the compiler's `Type#lookup_macro` / `Call#in_macro_target` do.
   Macros are instance members here but metaclass members in Crystal,
   and a type body's `self` is the metaclass, so a type-body call
-  (`namespace :dian`) only finds them this way.
+  (`namespace :dian`) only finds them this way. When both are found,
+  the nearer level in `map.ancestors` wins and a macro wins at its own
+  level; it then replaces the `self.` and extended defs (`extend` is
+  not on the instance parents, so it hides no macro).
 - `Infer#declared_return`: a return annotation is a restriction. A
   source def with a body returns the body's summary when the annotation
   has subtypes (`narrowed_by_body?`, so the summary budget stays safe)
   and the body is strictly narrower (`subtypes?(body, declared)` and
   not `subtype?(declared, body)`, which keeps a bare `Hash` from
-  replacing `Hash(String, JSON::Any)`). Abstract defs, macro/fact
-  items, bodyless stubs (`body_statements?`) and unknown/pending
-  summaries keep the annotation.
+  replacing `Hash(String, JSON::Any)`). The summary takes the call's
+  bindings (`free_var_bindings`) first; an open result keeps the
+  annotation. So do abstract defs, macro/fact items, bodyless stubs
+  (`body_statements?`), unknown/pending/`NoReturn` summaries, and defs
+  that a descendant of the receiver type overrides
+  (`overridden_below?`: inference does not tell exact from virtual
+  receivers, and only the annotation covers every override).
 - `Infer#builtin_typed?`: calls typed by `builtin_return` or the
   `primitive_op` fallback (number operators, `Proc#call`).
   `TypeInfo#method_hover` without a match prints
@@ -446,6 +453,12 @@ the roadmap):
   into what follows. A local assigned only in an inactive branch is
   one binding with the others, so a read after the `{% end %}` is a
   local with no type (the compiler sees a call).
+- Unannotated defs are typed by the matched def's body only: an
+  override in a subclass of the receiver type is not joined in
+  (`virtual_return` does that for abstract defs only), so `h.storage`
+  with `h : Holder` takes `Holder#storage`'s body type even when
+  `SubHolder#storage` returns another type. Annotated defs keep the
+  annotation in that case.
 - Module instance methods: `self` inside a module def is the module type,
   not "any includer".
 - Inlay hints don't cover parameters.

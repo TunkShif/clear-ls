@@ -7,7 +7,10 @@ stops mid-phase). History and per-phase details are in
 - **Done:** Phases 0–24 (last: macro calls of the enclosing type
   resolve in a type body; a return annotation is a restriction, so the
   body type wins when it is narrower; hover no longer claims a built-in
-  for an unmatched member, 0.23.2; macOS not verified;
+  for an unmatched member, 0.23.2; review fixes in 0.23.3: generic
+  bindings on a narrowed body type, the annotation kept when a subclass
+  overrides the def, the nearer of a def and a macro answers a
+  type-body call; verified on macOS, Linux not rerun;
   [roadmap.md](roadmap.md#phase-24--macro-calls-in-type-bodies-return-annotations));
   before that, Phase 23: `self.new` typed by its body,
   constructors of a type from `self.new` and `initialize` in inference,
@@ -124,7 +127,11 @@ roadmap and in [architecture.md](architecture.md#known-limitations)):
   type, so `config.dian.` completes only the annotated base class
   (`Marten`'s `namespace` macro returns `Marten::Conf::Settings` while
   the body's ivar is the project's subclass). The ivar fact is there;
-  refining it is a heuristic, not taken.
+  refining it is a heuristic, not taken. Unannotated defs take the
+  matched body only, without the receiver's subclass overrides
+  ([architecture.md](architecture.md#known-limitations)). The
+  `compiler` Neovim check shows a bare `@label` before the check on
+  macOS (README expects `@label : String`); seen with 0.23.2 too.
 - Phase 23 gaps: a class-level `@e = E.new(1)` with a custom
   `self.new` is unknown (ivar initializers get no call inference); a
   compiler-fact def without a written return type has no type at its
