@@ -225,6 +225,69 @@ describe Types::Infer do
     type_of_local(r, "i").should eq "Box(Int32)"
   end
 
+  it "keeps the annotation when a subclass overrides the def" do
+    r = infer(<<-CR, 2)
+      abstract class Storage
+      end
+      class Disk < Storage
+      end
+      class Ssd < Storage
+      end
+      class Holder
+        def storage : Storage
+          Disk.new
+        end
+      end
+      class SubHolder < Holder
+        def storage : Storage
+          Ssd.new
+        end
+      end
+      class Plain < Holder
+      end
+      class Use
+        def m(h : Holder, s : SubHolder, p : Plain)
+          a = h.storage
+          b = s.storage
+          c = p.storage
+        end
+      end
+      CR
+    type_of_local(r, "a").should eq "Storage"
+    type_of_local(r, "b").should eq "Ssd"
+    type_of_local(r, "c").should eq "Disk"
+  end
+
+  it "keeps the annotation when an included module overrides the def" do
+    r = infer(<<-CR, 2)
+      abstract class Storage
+      end
+      class Disk < Storage
+      end
+      class Ssd < Storage
+      end
+      class Holder
+        def storage : Storage
+          Disk.new
+        end
+      end
+      module Fast
+        def storage : Storage
+          Ssd.new
+        end
+      end
+      class SubHolder < Holder
+        include Fast
+      end
+      class Use
+        def m(h : Holder)
+          a = h.storage
+        end
+      end
+      CR
+    type_of_local(r, "a").should eq "Storage"
+  end
+
   it "substitutes generics from the receiver, includes, and forall" do
     r = infer(<<-CR)
       def m(xs : Array(String), h : Hash(String, Int32))

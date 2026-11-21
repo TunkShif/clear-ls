@@ -210,6 +210,9 @@ module ClearLS::Types
     # By file and item range (macro-generated items can share a start).
     @yields_cache = {} of {Int32, TextRange} => Bool
 
+    # By receiver type and member key (`#overridden_below?`).
+    @overridden_below = {} of {Semantics::TypeId, String} => Bool
+
     private def yields?(site : Semantics::Site) : Bool
       @yields_cache[{site.file.value.to_i32, site.item.range}] ||= begin
         node = @source_loader.try(&.call(site))
@@ -2812,7 +2815,7 @@ module ClearLS::Types
       # annotated def would blow the summary budget, so only when the
       # annotation has subtypes in this program (nothing narrower exists
       # otherwise).
-      if item.kind.def? && item.origin.source? && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site)
+      if item.kind.def? && item.origin.source? && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
         body = Subst.apply(@table, summary(c, block_ret).returns, free_var_bindings(c, block_ret))
         if !still_open?(body) && !@table.unknown?(body) && subtypes?(body, declared) && !subtype?(declared, body)
           return body
@@ -2917,6 +2920,26 @@ module ClearLS::Types
       return false unless ty.kind.named?
       id = ty.def_id || return false
       !map.subtypes(id).empty?
+    end
+
+    # Whether a descendant of the receiver's type overrides the called
+    # def (own defs, included modules, reopenings and macro-generated
+    # overrides count). Inference does not tell an exact receiver from a
+    # virtual one, and an override's body may return another subtype of
+    # the annotation; the annotation covers all of them.
+    private def overridden_below?(c : CallCandidate) : Bool
+      recv = @table[c.self_type]
+      return true unless recv.kind.named?
+      recv_id = recv.def_id.not_nil!
+      name = c.match.site.item.name
+      key = c.match.site.item.signature.try(&.receiver) ? "self.#{name}" : name
+      k = {recv_id, key}
+      @overridden_below.fetch(k) do
+        visible = map.lookup_member(recv_id, key)
+        @overridden_below[k] = map.descendants(recv_id).any? do |d|
+          map.lookup_member(d, key).any? { |s| s.item.kind.def? && !visible.includes?(s) }
+        end
+      end
     end
 
     # Whether the def at *site* has a body with statements. A stub
