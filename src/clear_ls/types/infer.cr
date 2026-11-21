@@ -2813,8 +2813,8 @@ module ClearLS::Types
       # annotation has subtypes in this program (nothing narrower exists
       # otherwise).
       if item.kind.def? && item.origin.source? && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site)
-        body = summary(c, block_ret).returns
-        if !@table.unknown?(body) && subtypes?(body, declared) && !subtype?(declared, body)
+        body = Subst.apply(@table, summary(c, block_ret).returns, free_var_bindings(c, block_ret))
+        if !still_open?(body) && !@table.unknown?(body) && subtypes?(body, declared) && !subtype?(declared, body)
           return body
         end
       end

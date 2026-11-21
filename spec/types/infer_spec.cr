@@ -204,6 +204,27 @@ describe Types::Infer do
     type_of_local(r, "x").should eq "Dog"
   end
 
+  it "substitutes generics in a narrowed body type" do
+    r = infer(<<-CR, 2)
+      module Coll(T)
+      end
+      class Box(T)
+        include Coll(T)
+        def initialize(@x : T)
+        end
+        def items : Coll(T)
+          Box(T).new(@x)
+        end
+      end
+      class Use
+        def m(b : Box(Int32))
+          i = b.items
+        end
+      end
+      CR
+    type_of_local(r, "i").should eq "Box(Int32)"
+  end
+
   it "substitutes generics from the receiver, includes, and forall" do
     r = infer(<<-CR)
       def m(xs : Array(String), h : Hash(String, Int32))
