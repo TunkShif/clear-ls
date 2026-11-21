@@ -432,8 +432,8 @@ module ClearLS::IDE
         end
       end
       # A union (`Bar | Baz`) offers what every member responds to, like
-      # the compiler's virtual type of the common ancestor (decision 1 in
-      # book-gaps.md): a method only one member has would not compile.
+      # the compiler's virtual type of the common ancestor: a method only
+      # one member has would not compile.
       members = table.members(recv_t).reject { |m| table.nil_type?(m) && table.members(recv_t).size > 1 }
       if members.size > 1
         by_name.select! { |name, _| members.all? { |m| member_has?(m, name) } }
@@ -755,10 +755,9 @@ module ClearLS::IDE
     MAX_BRANCHES = 30
 
     # Every branch missing from the `case` around the word `i`/`in` or
-    # `w`/`when` at the start of a line, from the subject's type (checked
-    # forms in docs/archive/roadmap.md, Phase 13 step 3). The word is replaced by
-    # `in <placeholder>` in a copy, so the clause parses whatever was
-    # typed; the subject is inferred there.
+    # `w`/`when` at the start of a line, from the subject's type. The word
+    # is replaced by `in <placeholder>` in a copy, so the clause parses
+    # whatever was typed; the subject is inferred there.
     private def case_snippet(text : String, start : UInt32, offset : UInt32, prefix : String) : CompletionItem?
       return nil unless @options.snippets && @options.case_snippets
       keyword = if !prefix.empty? && "in".starts_with?(prefix)

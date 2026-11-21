@@ -1,8 +1,8 @@
 require "../support/feature_client"
 
-# Phase 22 step 2: owner type params of a class method called on a bare
-# generic are bound from the arguments and the block's value. Each row
-# is the compiler's type (`typeof`, Crystal 1.22), or a listed gap.
+# Owner type params of a class method called on a bare generic are bound
+# from the arguments and the block's value. Each row is the compiler's
+# type (`typeof`, Crystal 1.22), or a listed gap.
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

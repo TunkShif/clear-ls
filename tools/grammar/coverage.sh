@@ -1,5 +1,5 @@
 #!/bin/sh
-# Grammar coverage gate (Phase 19): files that fail to parse (ERROR or
+# Grammar coverage gate: files that fail to parse (ERROR or
 # MISSING) in the stdlib (`make grammar-check`) and in lib/ +
 # tools/external (`make grammar-check-ext`), as sorted lists.
 #

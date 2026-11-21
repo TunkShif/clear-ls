@@ -1,7 +1,7 @@
 require "../semantics/def_map"
 
 module ClearLS::IDE
-  # Docs as `crystal docs` shows them (Phase 22). `:ditto:` is resolved
+  # Docs as `crystal docs` shows them. `:ditto:` is resolved
   # earlier, when items are lowered (`Items::Lower#doc_for`), like the
   # compiler's `TopLevelVisitor#check_ditto`. Here, where docs are shown:
   #

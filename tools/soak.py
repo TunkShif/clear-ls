@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Responsiveness and memory under load on a large project (Phase 10
-baseline and exit criteria).
+"""Responsiveness and memory under load on a large project.
 
     tools/external.sh && python3 tools/soak.py [--specs N] [--searches N]
 
@@ -12,7 +11,7 @@ CLEAR_LS_BIN). Reports:
 - hover latency while a long references search runs (p50/p99), and
   whether $/cancelRequest ends that search early;
 - memory after the searches.
-Prints `EXIT ok|FAIL <criterion>` lines for the Phase 10 exit criteria.
+Prints `EXIT ok|FAIL <criterion>` lines for each budget it checks.
 """
 import argparse, glob, os, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

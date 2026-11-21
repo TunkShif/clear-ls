@@ -1,5 +1,6 @@
 require "./h"
-# union_types.md, virtual_and_abstract_types.md: union-shape decisions 1-4, 6
+# union_types.md, virtual_and_abstract_types.md: union shape, virtual lookup,
+# metaclass unions.
 abstract class Animal
   abstract def talk
   def name : String; "a"; end

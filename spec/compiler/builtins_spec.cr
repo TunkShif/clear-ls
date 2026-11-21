@@ -2,10 +2,9 @@ require "../spec_helper"
 require "../support/feature_client"
 require "file_utils"
 
-# Methods the compiler defines with no location (Phase 20 decision 9):
-# they are in neither source nor facts, so each one must resolve through
-# a clear-ls rule or be a listed gap. A builtin added by a later Crystal
-# fails the first check.
+# Methods the compiler defines with no location: they are in neither
+# source nor facts, so each one must resolve through a clear-ls rule or be
+# a listed gap. A builtin added by a later Crystal fails the first check.
 private PROGRAM = <<-CR
   enum Color : UInt8
     Red

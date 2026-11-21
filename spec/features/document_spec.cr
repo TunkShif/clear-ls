@@ -12,7 +12,7 @@ private def decode(data : Array(JSON::Any)) : Array({Int32, Int32, Int32, Int32,
 end
 
 describe "server capabilities" do
-  it "advertises phase 1 capabilities" do
+  it "indexes the workspace" do
     with_client(APP) do |c|
       c.server.index.size.should eq 3
     end

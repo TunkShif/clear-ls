@@ -1,4 +1,4 @@
-# Runs the stdlib export (Phase 20) and prints its size: facts before and
+# Runs the stdlib facts export and prints its size: facts before and
 # after the gap filter, by file, and the encoded pack size. With --apply
 # ROOT: the GC heap and time of ROOT's index with and without them. With
 # --dump FILE: the gaps, one sorted line each (to diff two targets).

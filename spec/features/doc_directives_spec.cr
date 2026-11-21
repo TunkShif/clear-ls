@@ -1,7 +1,7 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Phase 22 step 5: doc directives as `crystal docs` resolves them.
+# Doc directives as `crystal docs` resolves them.
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

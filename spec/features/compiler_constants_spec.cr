@@ -1,7 +1,7 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Phase 22 step 4: constants the compiler defines with no source.
+# Constants the compiler defines with no source.
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

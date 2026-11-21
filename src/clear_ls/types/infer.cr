@@ -2133,13 +2133,13 @@ module ClearLS::Types
     end
 
     # Stdlib methods whose result type the compiler computes from macros or
-    # literal arguments, which summaries cannot see (architecture §19:
-    # block/collection contracts). Only applied to stdlib receivers.
+    # literal arguments, which summaries cannot see: `Tuple#[]` and
+    # `NamedTuple#[]` by literal index or key, `sum`, `flatten`, `zip`.
+    # Only applied to stdlib receivers.
     private def contract(e : HIR::Expr, recv : TyId, name : String, args : Array(TyId), block_ret : TyId?) : TyId?
       t = @table[recv]
-      # A union of (named) tuples: each member's answer, joined (decision
-      # 2: unions of tuples stay unions; indexing gives the per-position
-      # union).
+      # A union of (named) tuples answers per member, joined: unions of
+      # tuples stay unions, and indexing gives the per-position union.
       if t.kind.union? && t.args.all? { |m| k = @table[m].kind; k.tuple? || k.named_tuple? }
         parts = t.args.map { |m| contract(e, m, name, args, block_ret).as(TyId?) || return nil }
         return union_or_unknown(parts)
@@ -2777,8 +2777,8 @@ module ClearLS::Types
       self_t = c.self_type
       text = sig.return_type
       if text.nil? && sig.is_abstract
-        # Virtual dispatch (decision 1): an abstract def without a return
-        # type returns what its implementations in concrete subtypes do.
+        # An abstract def without a return type returns what its
+        # implementations in concrete subtypes do.
         return virtual_return(c, block_ret)
       end
       # The `new` generated from an `initialize` (a union of metaclasses

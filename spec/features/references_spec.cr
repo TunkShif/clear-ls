@@ -106,7 +106,7 @@ describe "references and rename of locals" do
       prep["placeholder"].should eq "message"
       edit = c.request("textDocument/rename", {textDocument: {uri: u}, position: c.pos("src/app.cr", "message ="), newName: "text"})
       edit["changes"][u].as_a.size.should eq 4
-      # Methods go through workspace rename (phase 9 specs).
+      # Methods go through workspace rename.
       c.request("textDocument/prepareRename", {textDocument: {uri: u}, position: c.pos("src/app.cr", "greet")})["placeholder"].should eq "greet"
       expect_raises(Exception, /not a valid local/) do
         c.request("textDocument/rename", {textDocument: {uri: u}, position: c.pos("src/app.cr", "message ="), newName: "Text"})
@@ -237,7 +237,7 @@ describe "workspace rename" do
     }
     with_client(files, PRELUDE_FILES) do |c|
       rename_error(c, "src/app.cr", "def +", 4).should contain("operators")
-      # Accessors are renamable since Phase 12: "accessor references and rename" below.
+      # Accessors are renamable: "accessor references and rename" below.
       rename_error(c, "src/app.cr", "def run", 4).should contain("can't be confirmed") # v.run
       # prepareRename only runs the static checks (no reference search):
       # it accepts `run`, and `rename` refuses.

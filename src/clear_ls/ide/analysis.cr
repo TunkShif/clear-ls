@@ -30,7 +30,8 @@ module ClearLS::IDE
 
   # Protocol-independent editor features over one file plus the index.
   #
-  # Phase 1 features use only declarations: no body analysis.
+  # These features read declarations only: no body inference (`IDE::Typing`
+  # does that, for completion, hints, and signature help).
   class Analysis
     def initialize(@state : FileState, @index : Workspace::Index, @def_map : Semantics::DefMap = index.def_map)
     end

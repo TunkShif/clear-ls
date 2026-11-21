@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 11 exit criteria on a large project: warm start and warm-up.
+"""Warm start and warm-up on a large project.
 
     tools/external.sh && python3 tools/warm.py
 

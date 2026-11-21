@@ -1,8 +1,8 @@
 require "../vfs"
 
 module ClearLS::IDE
-  # `{ ... }` ↔ `do ... end` for the block under the cursor (Phase 12,
-  # F5): a refactoring code action.
+  # `{ ... }` ↔ `do ... end` for the block under the cursor: a
+  # refactoring code action.
   #
   # Precedence differs: `foo bar do ... end` passes the block to `foo`,
   # `foo bar { ... }` to `bar`. A conversion is refused when it would

@@ -1,6 +1,6 @@
-# Counts `{% if/unless %}` branches (Phase 21): inside method bodies and
-# at declaration level, how many are plain Crystal text, parse alone,
-# have a `flag?`-only condition, and (declaration level) hold defs.
+# Counts `{% if/unless %}` branches in plain Crystal text: inside method
+# bodies and at declaration level, how many parse alone, have a
+# `flag?`-only condition, and (declaration level) hold defs.
 # `{% if %}` inside `macro` defs is left out.
 #
 #   bin/probes/macro_branches DIR...

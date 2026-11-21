@@ -1,8 +1,8 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Phase 22 step 1: a named argument matches an `@ivar` parameter by its
-# name without `@` (the compiler's external name).
+# A named argument matches an `@ivar` parameter by its name without `@`
+# (the compiler's external name).
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

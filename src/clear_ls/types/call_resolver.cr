@@ -89,8 +89,8 @@ module ClearLS::Types
     end
   end
 
-  # Overload resolution (architecture §20): structural argument binding,
-  # three-valued type compatibility, bounded specificity ranking.
+  # Overload resolution: structural argument binding, three-valued type
+  # compatibility, bounded specificity ranking.
   #
   # Union-typed arguments are expanded (up to `MAX_COMBOS` combinations) and
   # resolved per combination, like the compiler's runtime dispatch; the

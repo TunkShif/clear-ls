@@ -76,7 +76,8 @@ describe Syntax::Parser do
   end
 
   it "recovers an unclosed parameter list by swallowing following lines" do
-    # Known grammar behaviour (docs/dev/tree-sitter-grammar-notes.md).
+    # An unclosed parameter list swallows the following lines: known
+    # grammar behaviour, recorded so a grammar bump shows the change.
     tree = parser.parse("class A\n  def foo(\n  end\n  def bar; end\nend\n")
     missing = false
     tree.root.walk { |n| missing = true if n.missing?; true }

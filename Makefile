@@ -25,7 +25,7 @@ TREE_SITTER_CLI ?= tree-sitter
 
 TREE_SITTER_REPO ?= https://github.com/tree-sitter/tree-sitter
 TREE_SITTER_REV ?= v0.26.9
-# clear-ls's own grammar (Phase 19): the fork of crystal-lang-tools/
+# clear-ls's own grammar: the fork of crystal-lang-tools/
 # tree-sitter-crystal (upstream 50ca9e6 plus clear-ls's commits on `main`).
 # To try unpushed grammar commits, override GRAMMAR_REPO with the path
 # of a local clone, e.g.

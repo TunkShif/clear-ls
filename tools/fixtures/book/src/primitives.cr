@@ -82,4 +82,4 @@ when timeout(1.second)
   "t"
 end
 __t(sel)
-__t(spawn { }) # cls: ?  def inside {% begin %} with a macro in its params (book-gaps N)
+__t(spawn { }) # cls: ?  def inside {% begin %} with a macro in its params (not modelled)

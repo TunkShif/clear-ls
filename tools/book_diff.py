@@ -8,9 +8,8 @@ per-file match count. The compiler may print several types for one line
 (one per instantiation, or loop fixed-point steps); they are joined
 with ` / `.
 
-A marker line may carry `# cls: TYPE  reason` for an accepted deviation
-(docs/dev/book-gaps.md): clear-ls printing TYPE then counts as accepted, not
-as a mismatch.
+A marker line may carry `# cls: TYPE  reason` for an accepted deviation:
+clear-ls printing TYPE then counts as accepted, not as a mismatch.
 """
 import collections, os, re, shutil, subprocess, sys, tempfile
 

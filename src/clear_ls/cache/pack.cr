@@ -7,8 +7,8 @@ require "../version"
 module ClearLS::Cache
   Log = ::Log.for("clear-ls.cache")
 
-  # Bumped when the pack layout or any payload encoding changes (also bump
-  # the patch version, docs/dev/development.md#versions).
+  # Bumped when the pack layout or any payload encoding changes (bump the
+  # patch version too: an old pack must never be read by a new binary).
   SCHEMA = 3_u32
 
   MAGIC = "CLSC".to_slice

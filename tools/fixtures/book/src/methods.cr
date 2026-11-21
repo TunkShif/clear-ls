@@ -33,7 +33,7 @@ __t(ext(to: 3))
 def ret_restr : Int32 | String
   1
 end
-__t(ret_restr) # cls: (Int32 | String)  decision 4: the declared return is the contract
+__t(ret_restr) # cls: (Int32 | String)  the declared return is the contract
 def nil_ret : Nil
   1
 end
@@ -109,7 +109,7 @@ pr = ->(x : Int32) { x * 2 }
 __t([1].map(&pr))
 __t([{1, "a"}].map { |(a, b)| b })
 __t([{1, "a"}].map { |a, b| b })
-__t([1].each_with_index.map { |x, i| i }) # cls: Iterator::MapIterator(?, Int32, ?)  iterator chain generics (book-gaps N)
+__t([1].each_with_index.map { |x, i| i }) # cls: Iterator::MapIterator(?, Int32, ?)  iterator chain generics (not modelled)
 def with_y(&)
   with "str" yield
 end

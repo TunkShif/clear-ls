@@ -2,7 +2,7 @@ require "yaml"
 require "../workspace/project"
 
 module ClearLS::IDE
-  # Completion inside the string of a `require` (Phase 13, decision 6).
+  # Completion inside the string of a `require`.
   #
   # - Local (`./`, `../`): `.cr` files of the directory without the
   #   extension, subdirectories as `dir/`. A bare directory is never a

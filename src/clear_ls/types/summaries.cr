@@ -1,7 +1,7 @@
 require "./ty"
 
 module ClearLS::Types
-  # On-demand method summaries (architecture §19, tier 2).
+  # On-demand method summaries.
   #
   # The summary of a def for one call shape — (def, self type, argument
   # types) — is the result of inferring the def's body with its

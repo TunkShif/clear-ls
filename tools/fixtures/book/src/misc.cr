@@ -33,7 +33,7 @@ rescue ex
 end
 begin
 rescue ex2 : ArgumentError | KeyError
-  __t(ex2) # cls: (ArgumentError | KeyError)  decision 1: rescue unions stay exact
+  __t(ex2) # cls: (ArgumentError | KeyError)  rescue unions stay exact
 end
 d = begin
   1
@@ -106,7 +106,7 @@ when vv = Channel(Int32).new.receive?
   vv
 end
 __t(sel)
-__t(spawn { }) # cls: ?  def spawn is inside {% begin %} with a macro in its params (book-gaps N)
+__t(spawn { }) # cls: ?  def spawn is inside {% begin %} with a macro in its params (not modelled)
 __t(loop { break 1 })
 __t(1.tap { })
 __t(1.try { |v| v.to_s })

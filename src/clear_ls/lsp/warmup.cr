@@ -2,7 +2,7 @@ require "./server"
 require "../ide/references"
 
 module ClearLS::LSP
-  # Background warm-up (Phase 11): infers every body of the project's
+  # Background warm-up: infers every body of the project's
   # workspace files once, so the summary caches a references search needs
   # are filled before the first search.
   #

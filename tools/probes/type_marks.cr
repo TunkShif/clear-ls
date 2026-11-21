@@ -17,7 +17,7 @@ vfs = VFS.new
 idx = Workspace::Index.new(proj, vfs)
 ::Log.setup(:error)
 idx.load
-# STDLIB_FACTS=1: with the stdlib's compiler facts (Phase 20).
+# STDLIB_FACTS=1: with the stdlib's compiler facts.
 if ENV["STDLIB_FACTS"]?
   idx.stdlib_facts = Compiler::StdlibExport.new(ENV["CRYSTAL"]? || "crystal", proj.stdlib_dir.not_nil!).run || abort "stdlib facts export failed"
 end

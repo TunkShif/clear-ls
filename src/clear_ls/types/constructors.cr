@@ -25,7 +25,7 @@ module ClearLS::Types
     end
   end
 
-  # The constructors of a type (docs/archive/roadmap.md, Phase 23, decision 1):
+  # The constructors of a type:
   #
   # 1. the `self.new` defs of T and its superclasses (class methods of
   #    included modules are not inherited);

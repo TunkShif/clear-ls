@@ -95,7 +95,7 @@ module ClearLS::IDE
       md = "```crystal\n#{b.name}#{(aliased || ty) ? " : #{aliased || ty}" : ""}\n```\n\n#{KIND_NAMES[b.kind]}"
       md += "\n\n= `#{ty}`" if aliased && aliased != ty
       # `x : T = v`: the flow type above, the declaration as a note when it
-      # differs (decision 3).
+      # differs.
       if b.kind.type_decl? && (r = b.restriction) && ty && ty != r
         md += " (declared `#{r}`)"
       end

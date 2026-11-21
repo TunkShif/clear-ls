@@ -1,8 +1,8 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# `forward_missing_to` (Phase 20 decision 10): calls that no overload of
-# the wrapper fits go to the target.
+# `forward_missing_to`: calls that no overload of the wrapper fits go to
+# the target.
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

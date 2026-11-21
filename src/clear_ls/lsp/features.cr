@@ -13,8 +13,8 @@ require "../ide/navigation"
 require "../ide/references"
 
 module ClearLS::LSP
-  # Phase 1 language features: symbols, folding, selection, and
-  # declaration-based definition / hover / links.
+  # The language features: capability advertisement and the dispatch that
+  # maps LSP requests to `IDE` queries.
   class Server
     # LSP SymbolKind values.
     SYMBOL_KINDS = {

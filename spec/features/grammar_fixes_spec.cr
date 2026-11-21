@@ -1,9 +1,9 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Constructs that clear-ls's own tree-sitter-crystal grammar fixed (docs/archive/roadmap.md,
-# Phase 19), checked through lowering, types and navigation.
-private def p19_defs(c : FeatureClient, needle : String, shift = 0) : Array(Int32)
+# Constructs that clear-ls's own tree-sitter-crystal grammar handles,
+# checked through lowering, types and navigation.
+private def grammar_defs(c : FeatureClient, needle : String, shift = 0) : Array(Int32)
   c.locations("textDocument/definition", "src/app.cr", needle, shift).map(&.line)
 end
 
@@ -31,7 +31,7 @@ describe "self as a fun param" do
       c.open("src/app.cr")
       c.hover("src/app.cr", "symbol_type(lang").not_nil!.should start_with("```crystal\nfun LibTS.symbol_type(self : Language*, symbol : UInt16) : SymbolType\n```")
       c.hover("src/app.cr", "t = ").not_nil!.should start_with("```crystal\nt : LibTS::SymbolType\n```")
-      p19_defs(c, "symbol_type(lang").should eq [6]
+      grammar_defs(c, "symbol_type(lang").should eq [6]
     end
   end
 end
@@ -59,8 +59,8 @@ describe "short-block assignment" do
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       u = c.open("src/app.cr")
       c.hover("src/app.cr", "name = \"x\"").not_nil!.should start_with("```crystal\ndef Conn#name=(name : String)\n```")
-      p19_defs(c, "name = \"x\"").should eq [2]
-      p19_defs(c, "count += 1").should eq [3]
+      grammar_defs(c, "name = \"x\"").should eq [2]
+      grammar_defs(c, "count += 1").should eq [3]
       refs = c.request("textDocument/references", {textDocument: {uri: u}, position: c.pos("src/app.cr", "name : String"), context: {includeDeclaration: true}})
       refs.as_a.map { |l| l["range"]["start"]["line"].as_i + 1 }.sort.should eq [2, 7, 9]
       r = c.request("textDocument/rename", {textDocument: {uri: u}, position: c.pos("src/app.cr", "name : String"), newName: "title"})
@@ -116,7 +116,7 @@ describe "keywords as accessor names" do
       c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
       c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : String\n```")
       c.hover("src/app.cr", "c = ").not_nil!.should start_with("```crystal\nc : Int32\n```")
-      p19_defs(c, "begin\n  b =").should eq [2]
+      grammar_defs(c, "begin\n  b =").should eq [2]
     end
   end
 end
@@ -187,7 +187,7 @@ describe "underscore call argument" do
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
       c.hover("src/app.cr", "c = ").not_nil!.should start_with("```crystal\nc : Int32\n```")
-      p19_defs(c, "each_abbrev(bytes, _)").should eq [7]
+      grammar_defs(c, "each_abbrev(bytes, _)").should eq [7]
     end
   end
 end
@@ -216,7 +216,7 @@ describe "index on a short-block call" do
       c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Array(Int32)\n```")
       c.hover("src/app.cr", "d = ").not_nil!.should start_with("```crystal\nd : Array(Int32)\n```")
       c.hover("src/app.cr", "e = ").not_nil!.should start_with("```crystal\ne : Array(Int32?)\n```")
-      p19_defs(c, "pos[\"a\"]?").should eq [2]
+      grammar_defs(c, "pos[\"a\"]?").should eq [2]
     ensure
       c.cleanup
     end

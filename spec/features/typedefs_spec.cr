@@ -1,8 +1,7 @@
 require "../support/feature_client"
 
-# Fix round after Phase 21: a `lib` typedef acts as a subtype of its
-# target (as in the compiler: `self` is the typedef, and it matches the
-# target's restrictions).
+# A `lib` typedef acts as a subtype of its target (as in the compiler:
+# `self` is the typedef, and it matches the target's restrictions).
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

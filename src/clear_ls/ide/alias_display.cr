@@ -1,7 +1,7 @@
 require "./typing"
 
 module ClearLS::IDE
-  # Alias names for display (Phase 12, F6). Inference expands aliases like
+  # Alias names for display. Inference expands aliases like
   # the compiler does (`alias Names = Array(String)`: `typeof` is
   # `Array(String)`); this layer remembers where a type was *written* as an
   # alias and spells it that way in hints and hover. Type identity is

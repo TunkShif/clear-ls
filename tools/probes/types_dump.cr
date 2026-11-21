@@ -5,7 +5,7 @@
 #   bin/probes/types_dump ROOT PREFIX > out.txt
 #
 # With STDLIB_FACTS=1, the stdlib's compiler facts are exported first and
-# applied (Phase 20).
+# applied.
 #
 # Build the old revision in a `git worktree`, never with
 # `git checkout REV -- src` (it overwrites uncommitted work).

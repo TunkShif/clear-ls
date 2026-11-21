@@ -22,7 +22,8 @@ class Client:
         opts = dict(init_options or {})
         if not compiler:
             opts.setdefault("compiler", {"enabled": False})
-        # Phase 10 measurements are of a cold server; warm.py turns it on.
+        # A cold server, so a measurement is not helped by warm-up; warm.py
+        # turns it on.
         opts.setdefault("warmup", {"enabled": False})
         init = {"rootUri": "file://" + root, "initializationOptions": opts,
                 "capabilities": {"general": {"positionEncodings": ["utf-16"]}}}

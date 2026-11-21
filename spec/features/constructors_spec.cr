@@ -1,8 +1,8 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Constructors (docs/archive/roadmap.md, Phase 23): what `new` returns, against the
-# compiler's `typeof` (Crystal 1.22).
+# Constructors: what `new` returns, against the compiler's `typeof`
+# (Crystal 1.22).
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

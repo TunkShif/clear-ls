@@ -1,7 +1,7 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Phase 21: plain `{% if %}` branches are code for IDE features.
+# Plain `{% if %}` branches are code for IDE features, not macro-only.
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

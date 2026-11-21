@@ -80,7 +80,7 @@ module ClearLS::IDE
   class CandidateLimit < Exception
   end
 
-  # Workspace references by identity (Phase 9).
+  # Workspace references by identity.
   #
   # The target comes from the cursor: a def header or a call (methods), a
   # constant path (types and constants). Candidate files are the workspace

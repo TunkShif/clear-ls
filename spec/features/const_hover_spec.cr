@@ -1,8 +1,7 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Phase 22 step 3: constant hover shows the type, then the value text,
-# then the doc.
+# Constant hover shows the type, then the value text, then the doc.
 private APP = {
   "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
   "src/app.cr" => <<-CR,

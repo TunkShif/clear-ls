@@ -110,9 +110,9 @@ module ClearLS::HIR
 
   # One HIR expression.
   #
-  # The HIR is deliberately thin in Phase 2: it exists to carry scopes,
-  # bindings, and source maps; types and control flow arrive later. Fields
-  # are generic (`name`, `children`, ...) rather than one class per kind.
+  # The HIR is deliberately thin: it carries scopes, bindings, and source
+  # maps; types are computed from it separately (`Types`). Fields are
+  # generic (`name`, `children`, ...) rather than one class per kind.
   class Expr
     getter id : ExprId
     getter kind : ExprKind

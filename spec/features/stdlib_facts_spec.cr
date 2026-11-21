@@ -1,8 +1,8 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Stdlib compiler facts (Phase 20) applied to the index: methods that
-# stdlib macros generate, located at the generating `{% for %}`.
+# Stdlib compiler facts applied to the index: methods that stdlib macros
+# generate, located at the generating `{% for %}`.
 private GENERATED = <<-CR
   struct Int32
     {% for t in [Int32, Int64, Float32, Float64] %}
