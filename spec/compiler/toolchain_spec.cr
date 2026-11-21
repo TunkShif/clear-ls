@@ -128,6 +128,49 @@ describe Toolchain do
   ensure
     FileUtils.rm_rf(root) if root
   end
+
+  # The exporter keeps methods under both the client's (symlinked) root
+  # and its real path: the compiler reports files it resolves from the
+  # cwd (lib/ shards) by their physical path, while a single client-path
+  # root drops them all (github.com/TunkShif/clear-ls issue #4).
+  it "exports method facts for a workspace reached through a symlink", tags: "slow" do
+    real = File.tempname("clear-ls-facts")
+    link = File.tempname("clear-ls-link")
+    exporter = File.tempname("clear-ls-exporter", ".cr")
+    Dir.mkdir_p(File.join(real, "src"))
+    Dir.mkdir_p(File.join(real, "lib", "foo", "src"))
+    File.write(File.join(real, "shard.yml"), "name: app\ntargets:\n  app:\n    main: src/app.cr\n")
+    File.write(File.join(real, "lib", "foo", "src", "foo.cr"), "module Foo\n  def self.hello : String\n    \"hi\"\n  end\nend\n")
+    File.write(File.join(real, "src", "app.cr"), "require \"foo\"\n\nFoo.hello\n")
+    # The compiler reports real paths (macOS: /var is /private/var).
+    real = File.realpath(real)
+    File.symlink(real, link)
+    entry = File.join(link, "src", "app.cr")
+    tc = Toolchain.new(ENV["CRYSTAL"]? || "crystal", real)
+    hello = ->(roots : Array(String)) do
+      File.write(exporter, Exporter.source(roots))
+      result = tc.check(entry, [exporter]).wait
+      result.success?.should be_true
+      Exporter::Facts.parse(result.stdout).methods.not_nil!.find do |m|
+        m.owner == "Foo" && m.header.starts_with?("hello(")
+      end
+    end
+    hello.call([link, real]).should_not be_nil
+    # The old single client-path root form found no such fact.
+    hello.call([link]).should be_nil
+  ensure
+    FileUtils.rm_rf(real) if real
+    File.delete?(link) if link
+    File.delete?(exporter) if exporter
+  end
+end
+
+describe Exporter do
+  it "embeds each root with a trailing slash" do
+    source = Exporter.source(["/a", "/b/"])
+    source.should contain %("/a/")
+    source.should contain %("/b/")
+  end
 end
 
 describe Exporter::Facts do
@@ -269,7 +312,7 @@ describe "Exporter.stdlib_program" do
     Exporter.stdlib_files(dir).should eq ["json", "xml"]
     src = Exporter.stdlib_program(dir)
     src.should start_with %(require "json"\nrequire "xml"\n)
-    src.should contain %(__cl_root = "")
+    src.should contain %(__cl_roots = [""])
     Exporter.stdlib_program(dir, prelude_only: true).should_not contain %(require ")
   ensure
     FileUtils.rm_rf(dir) if dir

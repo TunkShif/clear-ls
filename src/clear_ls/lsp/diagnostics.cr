@@ -115,11 +115,14 @@ module ClearLS::LSP
     end
 
     # The facts exporter for programs compiled in *dir* (it keeps methods
-    # under that directory), written on first use.
+    # under that directory as the client and the real path name it, the
+    # compiler may report either for a workspace reached through a
+    # symlink), written on first use.
     private def exporter_for(dir : String) : String
       @exporter_files[dir] ||= begin
         path = File.join(Dir.tempdir, "clear-ls-facts-#{Process.pid}-#{@exporter_files.size}.cr")
-        File.write(path, Compiler::Exporter.source(dir))
+        roots = [dir, (File.realpath(dir) rescue dir)].uniq
+        File.write(path, Compiler::Exporter.source(roots))
         path
       end
     end
@@ -196,6 +199,9 @@ module ClearLS::LSP
     # reach (an error stopped it first) keeps the entry's previous facts.
     private def import_facts(entry : String, result : Compiler::Job::Result) : Nil
       parsed = Compiler::Exporter::Facts.parse(result.stdout)
+      if (ms = parsed.methods) && ms.empty? && (ivs = parsed.ivars) && !ivs.empty?
+        Log.warn { "compiler facts: no methods under #{compile_dir(entry)} for #{entry} (path form mismatch?)" }
+      end
       old = @entry_facts[entry]?
       methods = parsed.methods || old.try(&.methods) || [] of Compiler::Exporter::MethodFact
       ivars = parsed.ivars || old.try(&.ivars) || [] of Compiler::Exporter::IvarFact
