@@ -207,14 +207,16 @@ module ClearLS::Types
       names.includes?(name)
     end
 
-    # By file and item range (macro-generated items can share a start).
-    @yields_cache = {} of {Int32, TextRange} => Bool
+    # By file, item range and fact index (macro-generated and compiler
+    # items can share a start, and facts from one `{% for %}` share a start
+    # with different bodies).
+    @yields_cache = {} of {Int32, TextRange, UInt32} => Bool
 
     # By receiver type and member key (`#overridden_below?`).
     @overridden_below = {} of {Semantics::TypeId, String} => Bool
 
     private def yields?(site : Semantics::Site) : Bool
-      @yields_cache[{site.file.value.to_i32, site.item.range}] ||= begin
+      @yields_cache[{site.file.value.to_i32, site.item.range, site.item.fact_index}] ||= begin
         node = @source_loader.try(&.call(site))
         node ? node.tree.text.byte_slice(node.start_byte, node.end_byte - node.start_byte).matches?(/\byield\b/) : true
       end
@@ -884,11 +886,11 @@ module ClearLS::Types
         .min_by? { |id, _| @body.expr(id).range.size }.try(&.[1])
     end
 
-    @with_yield = {} of {Int32, UInt32, UInt32} => Bool
+    @with_yield = {} of {Int32, UInt32, UInt32, UInt32} => Bool
 
     private def with_yield_def?(site : Semantics::Site) : Bool
       r = site.item.range
-      @with_yield[{site.file.value.to_i32, r.start, r.end}] ||= begin
+      @with_yield[{site.file.value.to_i32, r.start, r.end, site.item.fact_index}] ||= begin
         node = @source_loader.try(&.call(site))
         !!node.try { |n| n.tree.text.byte_slice(n.start_byte, n.end_byte - n.start_byte).matches?(/\bwith\b[^\n]*\byield\b/) }
       end

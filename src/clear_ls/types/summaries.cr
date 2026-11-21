@@ -20,8 +20,11 @@ module ClearLS::Types
     # `self` for calls without a receiver), if any.
     record Summary, returns : TyId, yields : Array(TyId), with_self : TyId? = nil
 
-    # (file, def start, file revision, self type, argument types).
-    alias Key = {Int32, UInt32, UInt64, Int32, Array(Int32)}
+    # (file, def start, file revision, fact index, self type, argument
+    # types). The fact index tells apart items that share a location: the
+    # members one `{% for %}` generates, and the two overloads of one
+    # `delegate` (nil for source items, which the start identifies).
+    alias Key = {Int32, UInt32, UInt64, UInt32, Int32, Array(Int32)}
 
     # Nesting depth of summaries being computed at once. Results are
     # cached, so depth bounds stack use rather than total work.
@@ -43,7 +46,7 @@ module ClearLS::Types
     # Lowest stack level a recursion cut referred to while computing the
     # current summary.
     @lowest_cut = Int32::MAX
-    @shapes = Hash({ {Int32, UInt32, UInt64}, Int32 }, Int32).new(0)
+    @shapes = Hash({ {Int32, UInt32, UInt64, UInt32}, Int32 }, Int32).new(0)
     @depth = 0
 
     # Current revision of a file (open buffers change without a DefMap
@@ -63,7 +66,7 @@ module ClearLS::Types
     # unknown type). *compute* infers the body and returns the summary.
     def get(site : Semantics::Site, self_t : TyId, args : Array(TyId), fallback : Array(TyId)? = nil, & : Array(TyId) -> Summary?) : Summary
       rev = @revision_of.try(&.call(site.file)) || 0_u64
-      def_key = {site.file.value.to_i32, site.item.range.start, rev}
+      def_key = {site.file.value.to_i32, site.item.range.start, rev, site.item.fact_index}
       # Unknown args carry no information: normalise so shapes are shared.
       args = [] of TyId if args.all? { |a| @table.unknown?(a) }
       # Shape cap per (def, self): each receiver type is its own instance.
@@ -112,8 +115,8 @@ module ClearLS::Types
       result
     end
 
-    private def key(def_key : {Int32, UInt32, UInt64}, self_t : TyId, args : Array(TyId)) : Key
-      {def_key[0], def_key[1], def_key[2], self_t.value, args.map(&.value)}
+    private def key(def_key : {Int32, UInt32, UInt64, UInt32}, self_t : TyId, args : Array(TyId)) : Key
+      {def_key[0], def_key[1], def_key[2], def_key[3], self_t.value, args.map(&.value)}
     end
   end
 end
