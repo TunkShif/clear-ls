@@ -245,11 +245,18 @@ describe "compiler facts with bodies" do
         @y = 2
       end
 
+      class Headers2
+        delegate each, to: @pairs
+        @pairs = {"a" => 1}
+      end
+
       box = Crate2.new
       s = box.size
       w = box.width_wrap
       n = box.width_narrowed
       box.each { |i| s }
+      headers = Headers2.new
+      headers.each { |name, value| s2 = name }
       pt = Point.new
       eq = pt == pt
       h = pt.hash(Crystal::Hasher.new)
@@ -272,9 +279,109 @@ describe "compiler facts with bodies" do
       # The block-forwarding overload is its own fact, so `each` yields the
       # element type.
       hover.call("|i|", 1).should contain "i : Int32"
+      # Hash iteration through the same overload: the tuple the block
+      # receives splits into both parameters.
+      hover.call("|name, value|", 1).should contain "name : String"
+      hover.call("|name, value|", 7).should contain "value : Int32"
       # `def_equals` and `def_hash` generate plain bodies: typed too.
       hover.call("eq = pt", 0).should contain "eq : Bool\n"
       hover.call("h = pt", 0).should contain "h : Crystal::Hasher\n"
+    end
+  end
+
+  it "renders a generated overload once and types its block from the summary", tags: "slow" do
+    files = {
+      "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+      "src/x.cr"  => <<-CR,
+        class Box2
+          delegate size, each_with_index, to: @items
+          @items = [1, 2]
+        end
+
+        box = Box2.new
+        s = box.size
+        box.each_with_index do |e, i|
+          e + i
+        end
+        CR
+    }
+    caps = {completion: {completionItem: {snippetSupport: true}}}
+    c = FeatureClient.new(files, PRELUDE_FILES, COMPILER_ON, text_document_caps: caps)
+    begin
+      u = c.open("src/x.cr")
+      c.wait_compiler
+      deadline = Time.instant + 30.seconds
+      hover = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", "s = box.size")}).to_s
+      while !hover.includes?("Int32") && Time.instant < deadline
+        sleep 10.milliseconds
+        hover = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", "s = box.size")}).to_s
+      end
+      hover.should contain "s : Int32" # facts applied
+      text = File.read(File.join(c.root, "src/x.cr"))
+      # Without a block only the plain overload binds. The forwarding one is
+      # still in the family (signature help shows the rest), but both share
+      # a header, so the entry is not repeated.
+      buf = text.sub("s = box.size", "s = box.size(")
+      c.notify("textDocument/didChange", {textDocument: {uri: u, version: 2}, contentChanges: [{text: buf}]})
+      line = buf.lines.index! { |l| l.includes?("box.size(") }
+      ch = buf.lines[line].index!("box.size(") + "box.size(".size
+      sig = c.request("textDocument/signatureHelp", {textDocument: {uri: u}, position: {line: line, character: ch}})
+      sig["signatures"].as_a.map(&.["label"].as_s).should eq ["size(*args, **options)"]
+      # `yield *yield_args` has no textual arity; the summary types two.
+      buf = text.sub("box.each_with_index do |e, i|", "box.each_with_index d")
+      c.notify("textDocument/didChange", {textDocument: {uri: u, version: 3}, contentChanges: [{text: buf}]})
+      line = buf.lines.index! { |l| l.includes?("box.each_with_index d") }
+      ch = buf.lines[line].index!("box.each_with_index d") + "box.each_with_index d".size
+      items = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: ch}})["items"].as_a
+      items.find { |i| i["kind"] == 15 && i["label"] == "do" }.not_nil!["textEdit"]["newText"].should eq "do |${1:x}, ${2:y}|\n\t$0\nend"
+    ensure
+      c.cleanup
+    end
+  end
+
+  it "types a generated abstract def and a custom self.new from their bodies", tags: "slow" do
+    files = {
+      "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+      "src/x.cr"  => <<-CR,
+        macro make_abstract
+          abstract def speak
+        end
+
+        macro make_new
+          def self.new
+            "custom"
+          end
+        end
+
+        abstract class Animal
+          make_abstract
+        end
+
+        class Dog < Animal
+          def speak
+            "woof"
+          end
+        end
+
+        class Custom
+          make_new
+        end
+
+        a : Animal = Dog.new
+        spoken = a.speak
+        made = Custom.new
+        CR
+    }
+    with_client(files, PRELUDE_FILES, compiler: COMPILER_ON) do |c|
+      u = c.open("src/x.cr")
+      c.wait_compiler
+      hover = ->(at : String) do
+        c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", at)})["contents"]["value"].as_s
+      end
+      # R8: the fact keeps `abstract`, so its return joins `Dog#speak`'s.
+      hover.call("spoken = a.speak").should contain "spoken : String"
+      # R3: a generated `self.new` returns what its body does.
+      hover.call("made = Custom.new").should contain "made : String"
     end
   end
 end

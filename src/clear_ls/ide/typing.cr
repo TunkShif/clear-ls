@@ -271,7 +271,10 @@ module ClearLS::IDE
       body = item.fact_body || return nil
       sig = item.signature || return nil
       src = String.build do |io|
-        io << "def " << (sig.receiver ? "self." : "") << item.name << sig << '\n'
+        # The exporter's own header text when there is one: it parsed once
+        # already, so it cannot differ from what `signature.to_s` rebuilds.
+        head = item.fact_header || (item.name + sig.to_s)
+        io << "def " << (sig.receiver ? "self." : "") << head << '\n'
         io << body << "\nend\n"
       end
       tree = @parser.parse(src)
@@ -344,6 +347,10 @@ module ClearLS::IDE
     #
     # *implicit*: also for a def without a block parameter whose body
     # yields (`def each; yield 1; end`: the compiler adds the block).
+    #
+    # Nil when the arity comes from a splatted `yield *args`: the text
+    # does not say how many values it yields (`Infer#block_arity` reads it
+    # from the summary).
     def block_param_names(site : Semantics::Site, implicit = false) : Array(String?)?
       sig = site.item.signature || return nil
       blk = sig.params.find(&.kind.block?)
@@ -351,13 +358,18 @@ module ClearLS::IDE
       arity = blk.try(&.restriction).try { |r| restriction_arity(r) }
       names = [] of String?
       yielded = false
+      splat = false
       if node = def_node(site)
         node.walk do |n|
           next false if n.kind.method_def? && n != node
           if n.kind.yield? && names.empty?
             yielded = true
             args = n.named_children.find(&.kind.argument_list?).try(&.named_children) || [] of Syntax::Node
-            names = args.map { |a| a.kind.identifier? && a.text.matches?(/\A[a-z_][a-z0-9_]*\z/) ? a.text.as(String?) : nil }
+            names = args.map do |a|
+              # `yield *args` yields a count only the summary knows.
+              splat = true if a.kind.splat?
+              a.kind.identifier? && a.text.matches?(/\A[a-z_][a-z0-9_]*\z/) ? a.text.as(String?) : nil
+            end
             # `yield({k, v})`: one tuple argument.
             false
           else
@@ -366,7 +378,7 @@ module ClearLS::IDE
         end
       end
       return nil unless blk || yielded
-      arity ||= names.size if node
+      arity ||= names.size if node && !splat
       return nil unless arity
       (0...arity).map { |i| names[i]? }
     end

@@ -590,6 +590,25 @@ describe "Types::Infer splats" do
       CR
     type_of_local(r, "x").should eq "Int32"
   end
+
+  it "binds a block param after a splat from the end" do
+    # `|*a, b|`: the splat keeps the arguments before the trailing names
+    # and `b` takes the last one, as in the compiler.
+    r = infer(<<-CR, 1)
+      class C
+        def each3(& : Int32, String, Symbol ->)
+        end
+      end
+
+      def m(c : C)
+        c.each3 do |*a, b|
+          b
+        end
+      end
+      CR
+    type_of_local(r, "a").should eq "{Int32, String}"
+    type_of_local(r, "b").should eq "Symbol"
+  end
 end
 
 describe "Types::Infer closures and redefinitions" do

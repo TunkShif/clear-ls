@@ -91,13 +91,16 @@ changing it. Grammar quirks are in
 - Probes need a Typing per program view (`Index#def_map_for(file)`): a
   stdlib file outside the project's closure is seen through the library
   view (all indexed files), a script through its own.
-- A summary is keyed by (file, item start, revision, fact index, self,
+- A summary is keyed by (file, item start, revision, fact key, self,
   args). Members of one `{% for %}` and the two overloads of one
-  `delegate` share a start, so the fact index is what tells them apart;
-  drop it and they read each other's summaries.
+  `delegate` share a start, so the fact key (`Item#fact_key`) is what
+  tells them apart; drop it and they read each other's summaries. Facts
+  store `index + 1`, so the first fact is not taken for a source item.
 - A compiler fact's body is parsed as `def <header>` plus the body, in its
-  own text (`Typing#fact_node`). Ranges in it are offsets into that text,
-  never into the client's file: only its return/yield types may leave.
+  own text (`Typing#fact_node`). The header is the exporter's text, so it
+  cannot differ from what the parsed signature would rebuild. Ranges in
+  it are offsets into that text, never into the client's file: only its
+  return/yield types may leave.
 - `yield *xs` needed its own lowering: without a `Splat` node the yield
   types were unknown (the argument list is not always an `argument_list`).
   A block's `|*args|` binding collects a tuple of the block's arguments;
@@ -139,8 +142,12 @@ changing it. Grammar quirks are in
   `Nil`.
 - A fact's body only reaches inference when the item is typed: `delegate`'s
   forwarding overload has no `&block` param, so `CallResolver#bind` lets a
-  block bind a fact whose body yields. Both overloads still resolve at one
-  location; `shadows?` keeps the earlier one.
+  block bind a fact whose body yields (`fact_yields?`) and rejects it
+  without one. Both overloads still resolve at one location, so their
+  summaries stay apart through the fact key.
+- `yield *args` has no textual arity: the `do` snippet takes the count
+  from the call's yield summary (`Infer#block_arity`), and a block param
+  after a splat (`|*a, b|`) counts from the end of the arguments.
 - Errors are JSON on **stderr**; warnings stay text even with `-f json`.
   Columns are codepoints. "expanding macro" frames point to the call site.
   Exporter `puts` output goes to stdout.

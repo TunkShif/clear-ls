@@ -949,7 +949,10 @@ module ClearLS::IDE
         names = @typing.block_param_names(s, implicit: true)
         return names if names
       end
-      nil
+      # The body yields a splat, so its text has no arity; the summary
+      # that types the yield does (`delegate each_with_index` → two).
+      arity = inf.block_arity(res)
+      arity ? Array(String?).new(arity, nil) : nil
     end
 
     # `name:` for parameters of the enclosing call's viable overloads that

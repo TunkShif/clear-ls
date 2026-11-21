@@ -216,7 +216,7 @@ module ClearLS::Types
     @overridden_below = {} of {Semantics::TypeId, String} => Bool
 
     private def yields?(site : Semantics::Site) : Bool
-      @yields_cache[{site.file.value.to_i32, site.item.range, site.item.fact_index}] ||= begin
+      @yields_cache[{site.file.value.to_i32, site.item.range, site.item.fact_key}] ||= begin
         node = @source_loader.try(&.call(site))
         node ? node.tree.text.byte_slice(node.start_byte, node.end_byte - node.start_byte).matches?(/\byield\b/) : true
       end
@@ -890,7 +890,7 @@ module ClearLS::Types
 
     private def with_yield_def?(site : Semantics::Site) : Bool
       r = site.item.range
-      @with_yield[{site.file.value.to_i32, r.start, r.end, site.item.fact_index}] ||= begin
+      @with_yield[{site.file.value.to_i32, r.start, r.end, site.item.fact_key}] ||= begin
         node = @source_loader.try(&.call(site))
         !!node.try { |n| n.tree.text.byte_slice(n.start_byte, n.end_byte - n.start_byte).matches?(/\bwith\b[^\n]*\byield\b/) }
       end
@@ -1785,13 +1785,20 @@ module ClearLS::Types
       if param_types.size == 1 && args.size > 1 && @table[param_types[0]].kind.tuple?
         param_types = @table[param_types[0]].args
       end
+      splat_at = args.index { |b| splat_binding?(b) }
       args.each_with_index do |b, i|
         r = @body.binding(b).restriction
         assign(b, if r
           parse_type(r)
         elsif splat_binding?(b)
-          # `|*args|` collects the block's arguments into a tuple.
-          @table.tuple(param_types.size > i ? param_types[i..] : [] of TyId)
+          # `|*args|` collects the arguments up to the bindings after it
+          # (`|*a, b|`: `a` stops before `b`, which takes the last one).
+          stop = param_types.size - (args.size - i - 1)
+          @table.tuple(stop > i ? param_types[i...stop] : [] of TyId)
+        elsif splat_at && splat_at < i
+          # A binding after the splat counts from the end.
+          idx = param_types.size - (args.size - i)
+          idx >= i ? param_types[idx]? || @table.unknown : @table.unknown
         else
           param_types[i]? || @table.unknown
         end)
@@ -3142,6 +3149,22 @@ module ClearLS::Types
         r = Subst.apply(@table, t, m.bindings)
         still_open?(r) ? @table.unknown : r
       end
+    end
+
+    # Number of parameters the call's block takes, from the candidates'
+    # yield summaries. A body with `yield *args` has no textual arity
+    # (`Typing#block_param_names` returns nil for it), but its summary
+    # knows the count. Nil when no candidate yields or they disagree.
+    def block_arity(res : CallResolution) : Int32?
+      sizes = Set(Int32).new
+      res.candidates.each do |c|
+        ts = yield_summary(c.match, c.self_type, c)
+        next if ts.empty?
+        # A splat over an unknown tuple is one unknown yield: no count.
+        return nil if ts.size == 1 && @table.unknown?(ts[0])
+        sizes << ts.size
+      end
+      sizes.size == 1 ? sizes.first : nil
     end
 
     # Return type of `recv.name(args)` (used by op-assign).

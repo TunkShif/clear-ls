@@ -156,13 +156,13 @@ module ClearLS::Types
       structural = Compatibility::Compatible
       block_p = params.index(&.kind.block?)
       # A block parameter makes the block mandatory; without one a block is
-      # an error (all stdlib defs that yield declare `&`), except a compiler
-      # fact whose exported body yields: `delegate`'s forwarding overload
-      # has the same header as the plain one and no `&block`.
+      # an error. A compiler fact whose exported body yields is the same
+      # (`delegate`'s forwarding overload has the plain one's header and no
+      # `&block`): it needs a block and cannot be called without one.
       if site.block
         return nil unless block_p || fact_yields?(m.site.item)
       else
-        return nil if block_p
+        return nil if block_p || fact_yields?(m.site.item)
       end
 
       splat_idx = params.index(&.kind.splat?)

@@ -34,7 +34,7 @@ module ClearLS::IDE
       res = inf.resolutions[call.id]? || inf.resolve_call(call)
       viable = res.matches
       rest = res.family.reject { |m| viable.any? { |v| same_site?(v, m) } }
-      ordered = (viable + rest).uniq { |m| {m.site.file, m.site.item.object_id} }.first(MAX_SIGNATURES)
+      ordered = (viable + rest).uniq { |m| signature_key(m) }.first(MAX_SIGNATURES)
       sigs = ordered.map { |m| signature_info(m, ctx, call.name == "new") }
       # `E.new(` of a type without any `initialize`: the generated `new()`.
       if call.name == "new" && (r = call.receiver) && (rt = @typing.table[inf.type_of(r)]).kind.metaclass? &&
@@ -58,6 +58,17 @@ module ClearLS::IDE
     # share it.
     private def same_site?(a : Types::MethodMatch, b : Types::MethodMatch) : Bool
       a.site.file == b.site.file && a.site.item.same?(b.site.item)
+    end
+
+    # Entries that would render the same. Two compiler facts at one
+    # generating location can: `delegate`'s plain and block-forwarding
+    # overloads have the same header. Other items stay distinct by
+    # identity (a source def is never merged with a macro item).
+    private def signature_key(m : Types::MethodMatch) : {Bool, UInt64, UInt32, UInt32, String, String?}
+      item = m.site.item
+      compiler = item.origin.compiler?
+      {compiler, compiler ? 0_u64 : item.object_id, m.site.file.value, compiler ? item.range.start : 0_u32,
+       item.name, item.signature.try(&.to_s)}
     end
 
     # Parses the patched buffer and finds the call whose `(` is ctx's.

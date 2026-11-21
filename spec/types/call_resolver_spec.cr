@@ -179,4 +179,38 @@ describe Types::CallResolver do
     got["fl.f(i)"].should be_empty # Int32 loses precision in Float32
     got["fl.f(f64)"].should be_empty
   end
+
+  # `delegate`'s two overloads share a header; only the forwarding one has
+  # a `yield` in the body the compiler exported. A call without a block
+  # cannot reach that overload (the compiler rejects it), so binding must
+  # not depend on the order the export lists them in.
+  it "binds a block to a compiler fact only when it yields" do
+    map = Semantics::DefMap.new
+    map.add_file(FileId.new(0), Items::Lower.lower(Syntax::Parser.new.parse(PRELUDE)))
+    table = Types::TypeTable.new(map)
+    resolver = Types::CallResolver.new(table)
+    owner = map.lookup_path("Object").not_nil!
+    range = TextRange.new(0_u32, 1_u32)
+    params = [
+      Items::Param.new(Items::ParamKind::Splat, "args", nil, nil, nil, range),
+      Items::Param.new(Items::ParamKind::DoubleSplat, "options", nil, nil, nil, range),
+    ]
+    sig = Items::Signature.new(params, nil, [] of String, nil, false, false, nil)
+    fact = ->(body : String) do
+      Items::Item.new(Items::ItemKind::Def, "size", range, range,
+        origin: Items::Origin::Compiler, signature: sig, fact_body: body)
+    end
+    plain = fact.call("@items.size(*args, **options)")
+    forwarded = fact.call("@items.size(*args, **options) do |*yield_args|\n  yield *yield_args\nend")
+    no_block = Types::CallSite.new([] of Types::CallArg, [] of {String, Types::CallArg}, false, false)
+    with_block = Types::CallSite.new([] of Types::CallArg, [] of {String, Types::CallArg}, false, true)
+    bind = ->(item : Items::Item, site : Types::CallSite) do
+      match = Types::MethodMatch.new(Semantics::Site.new(FileId.new(0), item), owner, {} of String => Types::TyId)
+      resolver.bind(match, table.unknown, site)
+    end
+    bind.call(plain, no_block).should_not be_nil
+    bind.call(plain, with_block).should be_nil
+    bind.call(forwarded, no_block).should be_nil
+    bind.call(forwarded, with_block).should_not be_nil
+  end
 end

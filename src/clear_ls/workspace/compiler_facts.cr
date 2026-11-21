@@ -223,7 +223,7 @@ module ClearLS::Workspace
             end
       sig = parsed.signature.try { |s| f.abstract ? s.copy_with(is_abstract: true) : s }
       Items::Item.new(Items::ItemKind::Def, parsed.name, range, range, visibility: vis,
-        origin: Items::Origin::Compiler, signature: sig, fact_body: f.body, fact_index: index.to_u32)
+        origin: Items::Origin::Compiler, signature: sig, fact_body: f.body, fact_header: f.header, fact_index: index.to_u32)
     end
 
     # Already known from source: a member of the same name declared around

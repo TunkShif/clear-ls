@@ -20,10 +20,12 @@ module ClearLS::Types
     # `self` for calls without a receiver), if any.
     record Summary, returns : TyId, yields : Array(TyId), with_self : TyId? = nil
 
-    # (file, def start, file revision, fact index, self type, argument
-    # types). The fact index tells apart items that share a location: the
+    # (file, def start, file revision, fact key, self type, argument
+    # types). The fact key tells apart items that share a location: the
     # members one `{% for %}` generates, and the two overloads of one
-    # `delegate` (nil for source items, which the start identifies).
+    # `delegate`. Other items (source, macro) all use 0, and the start
+    # identifies them; facts use their index + 1, so the first fact is
+    # not confused with them (`Item#fact_key`).
     alias Key = {Int32, UInt32, UInt64, UInt32, Int32, Array(Int32)}
 
     # Nesting depth of summaries being computed at once. Results are
@@ -66,7 +68,7 @@ module ClearLS::Types
     # unknown type). *compute* infers the body and returns the summary.
     def get(site : Semantics::Site, self_t : TyId, args : Array(TyId), fallback : Array(TyId)? = nil, & : Array(TyId) -> Summary?) : Summary
       rev = @revision_of.try(&.call(site.file)) || 0_u64
-      def_key = {site.file.value.to_i32, site.item.range.start, rev, site.item.fact_index}
+      def_key = {site.file.value.to_i32, site.item.range.start, rev, site.item.fact_key}
       # Unknown args carry no information: normalise so shapes are shared.
       args = [] of TyId if args.all? { |a| @table.unknown?(a) }
       # Shape cap per (def, self): each receiver type is its own instance.

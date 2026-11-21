@@ -159,6 +159,10 @@ module ClearLS::Items
     # nil when it has none to parse. It is the source a summary reads,
     # like the body of a def written in a file.
     getter fact_body : String?
+    # Compiler fact only: the header the exporter parsed (`size(*args,
+    # **options)`), without `self.`. Typing rebuilds the synthetic def from
+    # it, so the original text is kept instead of `name + signature.to_s`.
+    getter fact_header : String?
     # Compiler fact only: its position among the facts of one export. Facts
     # generated at one location (`{% for %}`, the two `delegate` overloads)
     # share a range, so caches keyed by a site use this to tell them apart.
@@ -171,7 +175,14 @@ module ClearLS::Items
     def initialize(@kind, @name, @range, @name_range, *, @visibility = Visibility::Public,
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
                    @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil,
-                   @initializer = false, @fact_body = nil, @fact_index = 0_u32)
+                   @initializer = false, @fact_body = nil, @fact_header = nil, @fact_index = 0_u32)
+    end
+
+    # Discriminator for caches keyed by a site. Facts are numbered, other
+    # items (source, macro) have no number: storing the index + 1 keeps the
+    # first fact (index 0) apart from them.
+    def fact_key : UInt32
+      origin.compiler? ? fact_index + 1 : 0_u32
     end
 
     # Pre-order traversal of all nested items (iterative: yielding blocks
