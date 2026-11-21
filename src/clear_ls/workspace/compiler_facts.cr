@@ -119,7 +119,7 @@ module ClearLS::Workspace
         index || next
         next if visible && !visible.includes?(file)
         offset = index.offset(LineCol.new((f.line - 1).to_u32, (f.column - 1).to_u32), PositionEncoding::UTF32)
-        item = method_item(parsed, f, index, offset)
+        item = method_item(parsed, f, i, index, offset)
         next if declared?(map, owner, file, item, offset, f.file, index)
         map.add_synthetic(owner, file, item)
         added += 1
@@ -211,16 +211,19 @@ module ClearLS::Workspace
     end
 
     # A def item from the parsed header; its ranges are the generating
-    # code's identifier at *offset*.
-    private def method_item(parsed : Items::Item, f : ClearLS::Compiler::Exporter::MethodFact, index : LineIndex, offset : UInt32) : Items::Item
-      range = word_range(index.text, offset)
+    # code's identifier at *offset*. *index* is the fact's position among
+    # the facts: facts generated at one location share a range, so the
+    # index tells their bodies apart.
+    private def method_item(parsed : Items::Item, f : ClearLS::Compiler::Exporter::MethodFact, index : Int32, line_index : LineIndex, offset : UInt32) : Items::Item
+      range = word_range(line_index.text, offset)
       vis = case f.visibility
             when "private"   then Items::Visibility::Private
             when "protected" then Items::Visibility::Protected
             else                  Items::Visibility::Public
             end
+      sig = parsed.signature.try { |s| f.abstract ? s.copy_with(is_abstract: true) : s }
       Items::Item.new(Items::ItemKind::Def, parsed.name, range, range, visibility: vis,
-        origin: Items::Origin::Compiler, signature: parsed.signature)
+        origin: Items::Origin::Compiler, signature: sig, fact_body: f.body, fact_index: index.to_u32)
     end
 
     # Already known from source: a member of the same name declared around

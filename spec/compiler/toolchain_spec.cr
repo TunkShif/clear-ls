@@ -163,6 +163,52 @@ describe Toolchain do
     File.delete?(link) if link
     File.delete?(exporter) if exporter
   end
+
+  # Facts carry the materialised body: the two `delegate` overloads at one
+  # line stay apart (their bodies differ, so the duplicate filter keeps
+  # both), and a summary has code to read (issue #3).
+  it "exports the materialised body of generated methods", tags: "slow" do
+    root = File.tempname("clear-ls-body-facts")
+    exporter = File.tempname("clear-ls-exporter", ".cr")
+    Dir.mkdir_p(File.join(root, "src"))
+    File.write(File.join(root, "shard.yml"), "name: app\ntargets:\n  app:\n    main: src/app.cr\n")
+    File.write(File.join(root, "src", "app.cr"), <<-CR)
+      class Box
+        delegate size, to: @items
+        @items = [1, 2]
+
+        {% for name in %w(a b) %}
+          def {{name.id}}_wrap
+            {{name.id}}_impl
+          end
+        {% end %}
+
+        def a_impl : Int32
+          1
+        end
+
+        def b_impl : String
+          "b"
+        end
+      end
+      CR
+    root = File.realpath(root)
+    tc = Toolchain.new(ENV["CRYSTAL"]? || "crystal", root)
+    File.write(exporter, Exporter.source([root]))
+    result = tc.check(File.join(root, "src", "app.cr"), [exporter]).wait
+    result.success?.should be_true
+    methods = Exporter::Facts.parse(result.stdout).methods.not_nil!
+    methods.select { |m| m.owner == "Box" && m.header.starts_with?("size(") }.map(&.body).should eq [
+      "@items.size(*args, **options)",
+      "@items.size(*args, **options) do |*yield_args|\n  yield *yield_args\nend",
+    ]
+    # Both members of the `{% for %}` point at the loop and keep their body.
+    methods.find { |m| m.header.starts_with?("a_wrap(") }.not_nil!.body.should eq "a_impl"
+    methods.find { |m| m.header.starts_with?("b_wrap(") }.not_nil!.body.should eq "b_impl"
+  ensure
+    FileUtils.rm_rf(root) if root
+    File.delete?(exporter) if exporter
+  end
 end
 
 describe Exporter do
@@ -175,15 +221,33 @@ end
 
 describe Exporter::Facts do
   it "parses methods and ivars, and marks unfinished sections" do
-    text = "noise\nclear-ls:M\tFoo\tfalse\tpublic\t/w/a.cr:3:5\tbar(x : Int32) : String\nclear-ls:M\t\ttrue\tprivate\t/w/b.cr:1:1\tbaz()\nclear-ls:MEND\nclear-ls:I\tFoo\t@x\t(Int32 | Nil)\n"
+    text = "noise\n" \
+           "clear-ls:M\tFoo\tfalse\tpublic\t/w/a.cr:3:5\tfalse\t\"@x = x + 1\"\tbar(x : Int32) : String\n" \
+           "clear-ls:M\t\ttrue\tprivate\t/w/b.cr:1:1\ttrue\t\"\"\tbaz()\n" \
+           "clear-ls:MEND\nclear-ls:I\tFoo\t@x\t(Int32 | Nil)\n"
     facts = Exporter::Facts.parse(text)
     ms = facts.methods.not_nil!
     ms.map { |m| {m.owner, m.class_level, m.visibility, m.file, m.line, m.column, m.header} }.should eq [
       {"Foo", false, "public", "/w/a.cr", 3, 5, "bar(x : Int32) : String"},
       {"", true, "private", "/w/b.cr", 1, 1, "baz()"},
     ]
+    ms.map(&.body).should eq ["@x = x + 1", nil]
+    ms.map(&.abstract).should eq [false, true]
     facts.ivars.should be_nil # no IEND: the compile stopped before typing ivars
     Exporter::Facts.parse("clear-ls:MEND\nclear-ls:IEND\n").ivars.should eq [] of Exporter::IvarFact
+  end
+
+  it "unescapes the body literal" do
+    # Exactly what `m.body.stringify` prints for a body that holds a string
+    # literal, a tab, a newline, a backslash, an interpolation and unicode.
+    body = %q{"a = \"q\"\tb\nc\\d \#{x} \u00E9 \u{1F48E}"}
+    line = %(clear-ls:M\tFoo\tfalse\tpublic\t/w/a.cr:2:3\tfalse\t#{body}\tf()\nclear-ls:MEND\n)
+    Exporter::Facts.parse(line).methods.not_nil!.first.body.should eq "a = \"q\"\tb\nc\\d \#{x} é 💎"
+  end
+
+  it "drops a body that is not a literal" do
+    line = %(clear-ls:M\tFoo\tfalse\tpublic\t/w/a.cr:2:3\tfalse\tgarbage\tf()\nclear-ls:MEND\n)
+    Exporter::Facts.parse(line).methods.not_nil!.first.body.should be_nil
   end
 end
 

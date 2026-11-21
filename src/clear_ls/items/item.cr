@@ -154,6 +154,15 @@ module ClearLS::Items
     # An ivar/cvar from `@x = v` in a type body: `detail` is the value
     # text, not a type (`@x : T` declares the type).
     getter? initializer : Bool
+    # Compiler fact only: the body the compiler materialised for a
+    # generated def (`delegate size` → `headers.size(*args, **options)`),
+    # nil when it has none to parse. It is the source a summary reads,
+    # like the body of a def written in a file.
+    getter fact_body : String?
+    # Compiler fact only: its position among the facts of one export. Facts
+    # generated at one location (`{% for %}`, the two `delegate` overloads)
+    # share a range, so caches keyed by a site use this to tell them apart.
+    getter fact_index : UInt32
     getter children = [] of Item
     # `include`/`extend` directives directly in this namespace, as written.
     getter includes = [] of String
@@ -162,7 +171,7 @@ module ClearLS::Items
     def initialize(@kind, @name, @range, @name_range, *, @visibility = Visibility::Public,
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
                    @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil,
-                   @initializer = false)
+                   @initializer = false, @fact_body = nil, @fact_index = 0_u32)
     end
 
     # Pre-order traversal of all nested items (iterative: yielding blocks
