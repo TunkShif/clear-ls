@@ -9,7 +9,7 @@ per-file match count. The compiler may print several types for one line
 with ` / `.
 
 A marker line may carry `# cls: TYPE  reason` for an accepted deviation
-(docs/book-gaps.md): clear-ls printing TYPE then counts as accepted, not
+(docs/dev/book-gaps.md): clear-ls printing TYPE then counts as accepted, not
 as a mismatch.
 """
 import collections, os, re, shutil, subprocess, sys, tempfile

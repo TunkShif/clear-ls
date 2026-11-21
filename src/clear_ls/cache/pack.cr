@@ -8,7 +8,7 @@ module ClearLS::Cache
   Log = ::Log.for("clear-ls.cache")
 
   # Bumped when the pack layout or any payload encoding changes (also bump
-  # the patch version, docs/development.md#versions).
+  # the patch version, docs/dev/development.md#versions).
   SCHEMA = 3_u32
 
   MAGIC = "CLSC".to_slice

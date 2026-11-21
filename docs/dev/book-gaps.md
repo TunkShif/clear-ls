@@ -3,7 +3,7 @@
 Differences between clear-ls inference and the
 [Crystal 1.22 syntax and semantics book](https://github.com/crystal-lang/crystal-book/tree/release/1.22/docs/syntax_and_semantics),
 found by running the book's examples through both the compiler and
-clear-ls. Phase 8 in the [roadmap](roadmap.md) works through this list.
+clear-ls. Phase 8 in the [roadmap](../archive/roadmap.md) works through this list.
 
 ## Goal
 
@@ -61,7 +61,7 @@ Entries marked **fixed (step N)** stay in the tables as a record.
 
 ## Categories
 
-IDs are used by the roadmap steps. *Wrong* = known but incorrect;
+IDs are used by the archived roadmap steps. *Wrong* = known but incorrect;
 *unknown* = clear-ls prints `?`; *wider* = sound but less precise.
 
 ### A. Literals

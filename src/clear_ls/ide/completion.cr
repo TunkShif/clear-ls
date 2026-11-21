@@ -756,7 +756,7 @@ module ClearLS::IDE
 
     # Every branch missing from the `case` around the word `i`/`in` or
     # `w`/`when` at the start of a line, from the subject's type (checked
-    # forms in the roadmap, Phase 13 step 3). The word is replaced by
+    # forms in docs/archive/roadmap.md, Phase 13 step 3). The word is replaced by
     # `in <placeholder>` in a copy, so the clause parses whatever was
     # typed; the subject is inferred there.
     private def case_snippet(text : String, start : UInt32, offset : UInt32, prefix : String) : CompletionItem?

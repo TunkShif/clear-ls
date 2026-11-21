@@ -1,7 +1,7 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Constructs that clear-ls's own tree-sitter-crystal grammar fixed (roadmap
+# Constructs that clear-ls's own tree-sitter-crystal grammar fixed (docs/archive/roadmap.md,
 # Phase 19), checked through lowering, types and navigation.
 private def p19_defs(c : FeatureClient, needle : String, shift = 0) : Array(Int32)
   c.locations("textDocument/definition", "src/app.cr", needle, shift).map(&.line)

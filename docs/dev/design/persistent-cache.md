@@ -3,7 +3,7 @@
 Design for the cache that lets clear-ls skip parsing and lowering on
 start. Measured before writing it (October 2026, release build, Crystal
 1.22.0); the plan and its outcome are in the
-[roadmap](../roadmap.md#phase-11--startup-and-warm-caches).
+[roadmap](../../archive/roadmap.md#phase-11--startup-and-warm-caches).
 
 **As built** (differences from the design below):
 

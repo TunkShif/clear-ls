@@ -50,7 +50,7 @@ grammar change.
 ## Known gaps
 
 What fails today (the deferred list C of Phase 19 in
-[roadmap.md](roadmap.md#phase-19--own-tree-sitter-crystal)):
+[roadmap.md](../archive/roadmap.md#phase-19--own-tree-sitter-crystal)):
 
 | Construct | Example | Why deferred |
 |---|---|---|

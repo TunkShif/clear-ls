@@ -22,27 +22,55 @@ installs the shard into `lib/`. After a `GRAMMAR_REV` bump, `make
 grammar-update`; grammar workflow in
 [tree-sitter-grammar-notes.md](tree-sitter-grammar-notes.md#changing-the-grammar).
 
+### Getting back in
+
+```sh
+git log --oneline | head -3
+tools/external.sh             # Marten for soak.py / sweep.py
+crystal --version             # 1.22.x
+make && make spec             # all green
+make verify-static
+make release && make nvim-check
+python3 tools/warm.py         # warm-start criteria on Marten
+bin/clear-ls settings-doc > docs/settings.md   # after changing settings.cr
+```
+
+Then read [architecture.md](architecture.md) for the code map and
+[gotchas.md](gotchas.md) before touching an area.
+
 ## Workflow
 
-Work proceeds phase by phase ([roadmap.md](roadmap.md)):
+Every change starts from a [GitHub issue](https://github.com/TunkShif/clear-ls/issues):
 
-1. **Before a phase:** measure what blocks it (probes, compiler tools), then
-   split it into steps in the roadmap and commit that plan
-   (`docs: split phase N into steps`).
-2. **Each step is one commit.** Use conventional commits: a short subject,
+1. **File or pick an issue.** Use the `bug` template for defects (a
+   minimal repro, and the environment: clear-ls version or commit,
+   Crystal version, OS, editor; expected vs actual behaviour),
+   `enhancement` for features, or `question` for design decisions —
+   those must be settled in the issue before implementing.
+2. **Before code:** measure or probe what is involved, then post the
+   plan (the steps) as a comment on the issue.
+3. **Each step is one commit.** Use conventional commits: a short subject,
    and a body that says *why* (e.g. `feat(lsp): async compiler
-   diagnostics`). Run `make format` before committing; `make
-   format-check` passes on every commit ([Formatting](#formatting)).
-3. **Verify in a real client** before calling a phase done: `make
-   nvim-check`, plus a new check under `tools/nvim/` for the phase's
-   features.
-4. **Bump the version** with the change that needs it
+   diagnostics`). Reference the issue in the body (`Refs #N`; the
+   finishing commit `Fixes #N`). Run `make format` before committing;
+   `make format-check` passes on every commit
+   ([Formatting](#formatting)).
+4. **Verify in a real client** before closing: `make spec`, `make
+   nvim-check`, plus a new check under `tools/nvim/` for user-visible
+   behaviour.
+5. **Bump the version** with the change that needs it
    ([Versions](#versions)).
-5. **End of phase:** update the phase's *Status* and *Measurements* in the
-   roadmap and the feature list in `README.md`. Record new pitfalls in
-   [gotchas.md](gotchas.md) and structural changes in
-   [architecture.md](architecture.md).
-6. Stop and report at phase boundaries. Don't push.
+6. **After the change:** update `docs/features.md` and the README
+   feature table if a user-visible capability changed,
+   `docs/limitations.md` / [architecture.md](architecture.md#known-limitations)
+   for limitations, and record new pitfalls in [gotchas.md](gotchas.md)
+   and structural changes in [architecture.md](architecture.md). Close
+   the issue with a short summary comment (what changed, measurements,
+   version).
+7. Don't push.
+
+(The pre-issue, phase-based process is in
+[archive/roadmap.md](../archive/roadmap.md), kept for history.)
 
 ## Formatting
 
@@ -69,14 +97,14 @@ checks depend on) and `tools/external/` (third-party code).
 ([persistent-cache.md](design/persistent-cache.md#invalidation-key)), so
 a wrong version can make a new binary read caches written by an old one.
 
-While pre-1.0, `0.<phase>.<patch>`:
+While pre-1.0, `0.<minor>.<patch>`:
 
-- **Minor** = the last completed phase: set in the commit that closes the
-  phase (`chore: release 0.11.0`), patch reset to 0.
-- **Patch** bumped in any commit that changes what is cached or how it
-  is read: item lowering (`src/clear_ls/items/`), the grammar pin, the
-  cache codec, the stable hash, or the compiler facts exporter. Also once
-  per fix round. The bump goes in the same commit as the change.
+- **Minor** = user-visible features or behaviour changes: set in the
+  commit that lands the change (`chore: release 0.N.0`), patch reset to 0.
+- **Patch** = fixes. Also bumped in any commit that changes what is
+  cached or how it is read: item lowering (`src/clear_ls/items/`), the
+  grammar pin, the cache codec, the stable hash, or the compiler facts
+  exporter. The bump goes in the same commit as the change.
 - Bumping the cache `SCHEMA` (format change) also bumps the patch.
 
 ## Tests
@@ -104,12 +132,12 @@ Layout:
 Adding a spec:
 
 - Put it in the file of the feature it checks; a hover test goes to
-  `hover_spec.cr` even when a phase or a fix round added it. Make a new
+  `hover_spec.cr` whatever issue or fix added it. Make a new
   topic file only when one fixture is tested through several features.
 - `describe` names the feature or behaviour, `it` says what the user
-  sees ("hovers ivars, cvars, and def headers"). No phase numbers or
-  plan codes (F1, A2) in names, file names or describes; a comment can
-  point to the roadmap.
+  sees ("hovers ivars, cvars, and def headers"). No issue or plan codes
+  in names, file names or describes; a comment can point to the issue
+  (`#N`), or to `docs/archive/roadmap.md` for historical phase work.
 - Assert what an editor shows (labels, ranges, hover text, edits), not
   internals that repeat the code. A regression spec fails before the
   fix; check that once.
@@ -134,7 +162,7 @@ edits) and LineIndex round-trips.
 
 ## Tools
 
-See [tools/README.md](../tools/README.md): analysis probes (`make probes`),
+See [tools/README.md](../../tools/README.md): analysis probes (`make probes`),
 headless Neovim checks (`make nvim-check`), an LSP timing script, and a
 type-regression diff.
 
@@ -171,7 +199,8 @@ header (it then builds with `make probes`).
 ## Baselines
 
 Release build, this repository; compare against these when changing hot
-paths. Per-phase numbers are in the roadmap.
+paths. Per-phase numbers from earlier work are in
+[archive/roadmap.md](../archive/roadmap.md).
 
 | What | Value |
 |---|---|

@@ -1,23 +1,26 @@
 # clear-ls roadmap
 
+> Archived 2026-11-21: development tracking moved to [GitHub issues](https://github.com/TunkShif/clear-ls/issues). Kept for history; not updated.
+
+
 clear-ls is an experimental Crystal language server written in Crystal. It
 parses with Tree-sitter and answers editor queries from an approximate,
 editor-oriented semantic model. The Crystal compiler stays authoritative for
 diagnostics and final semantics.
 
 Current state: [status.md](status.md). Code map:
-[architecture.md](architecture.md); workflow and tools:
-[development.md](development.md); pitfalls: [gotchas.md](gotchas.md).
+[architecture.md](../dev/architecture.md); workflow and tools:
+[development.md](../dev/development.md); pitfalls: [gotchas.md](../dev/gotchas.md).
 
 Design background:
 
-- [Semantic architecture](design/crystal-lsp-semantic-architecture.md):
+- [Semantic architecture](../dev/design/crystal-lsp-semantic-architecture.md):
   CST/HIR split, IDs, DefMap, CFG, inference, overloads, macros, queries.
-- [Cursor position lookup](design/cursor-position-semantic-lookup.md):
+- [Cursor position lookup](../dev/design/cursor-position-semantic-lookup.md):
   position encoding, cursor bias, syntax→HIR mapping, program points.
-- [Persistent cache](design/persistent-cache.md) (Phase 11): layers,
+- [Persistent cache](../dev/design/persistent-cache.md) (Phase 11): layers,
   invalidation, file format, compiler facts.
-- [Tree-sitter grammar notes](tree-sitter-grammar-notes.md): known parse gaps.
+- [Tree-sitter grammar notes](../dev/tree-sitter-grammar-notes.md): known parse gaps.
 
 The first two design docs were written for the earlier "Opal" prototype; the names
 differ but the architecture applies unchanged.
@@ -417,7 +420,7 @@ completion ranking beyond normal member lookup.
 
 The Crystal 1.22 syntax and semantics book's examples, run through both
 the compiler and clear-ls, found wrong and missing types. The gaps are
-grouped in [book-gaps.md](book-gaps.md) (IDs A1–M5). clear-ls stays
+grouped in [book-gaps.md](../dev/book-gaps.md) (IDs A1–M5). clear-ls stays
 best-effort and DX-first, not a copy of the compiler. This phase fixes
 wrong results, fills in unknowns where a cheap local rule exists, and
 records any deliberate deviation.
@@ -430,7 +433,7 @@ stdlib).
 Steps (one commit each, wrong results first):
 
 0. **Harness.** `type_marks` probe, `book_diff.py`, book fixtures,
-   [book-gaps.md](book-gaps.md).
+   [book-gaps.md](../dev/book-gaps.md).
 1. **Literals and autocasting** (A1–A3, B1–B4). Integer literal ranges;
    begin-less ranges; pseudo-constants; float literals no longer
    autocast to integers; exact matches rank above autocast ones.
@@ -944,7 +947,7 @@ definition leads on to the target. Inference keeps `lookup_path`
 
 ### Phase 11 — startup and warm caches
 
-Design and measurements: [persistent-cache.md](design/persistent-cache.md).
+Design and measurements: [persistent-cache.md](../dev/design/persistent-cache.md).
 Marten today: `Index#load` 1.1 s for 1955 files (stdlib 460, shards 149,
 project 1346); decoding all their item trees from a binary pack takes
 15–25 ms, and statting every file ~10 ms.
@@ -971,7 +974,7 @@ Steps (one commit each):
 
 1. **Version and measurement.** Bump `ClearLS::VERSION` to 0.10.1 for
    the fix round after Phase 10 and start the version workflow
-   ([development.md](development.md#versions)). Add a startup probe that
+   ([development.md](../dev/development.md#versions)). Add a startup probe that
    splits `Index#load` into stat/read, parse+lower, require resolution
    and DefMap build, so each later step has a baseline.
 2. **Stable hashes.** `String#hash` is seeded per process. A fixed
@@ -2189,7 +2192,7 @@ Steps (one commit each):
    get different mtimes; on ext4 files written back to back mostly
    share one (93 of 100), so `b`'s copy was taken by stat (failed 3 of
    4 full runs). The spec now sets it a minute back (10 of 10). The
-   multi-folder compiler flakes (gotchas.md) didn't show in 4 Linux
+   multi-folder compiler flakes (../dev/gotchas.md) didn't show in 4 Linux
    full runs; still open.
 
 Exit criteria: every tool, probe and Neovim check runs unchanged on
@@ -2204,7 +2207,7 @@ soak within noise) and a faster warm start (235–254 → 209–239 ms).
 0.15.0.
 
 Not yet: the two multi-folder compiler specs that failed once each in
-~10 full macOS runs ([gotchas.md](gotchas.md#macos)).
+~10 full macOS runs ([gotchas.md](../dev/gotchas.md#macos)).
 
 ### Phase 16 — type definition, declaration, range formatting
 
@@ -2727,7 +2730,7 @@ Status: done. `make spec` 415 examples; every Neovim check passes;
 ### Phase 19 — own tree-sitter-crystal
 
 Replaces the policy in
-[tree-sitter-grammar-notes.md](tree-sitter-grammar-notes.md) ("fixes
+[tree-sitter-grammar-notes.md](../dev/tree-sitter-grammar-notes.md) ("fixes
 belong upstream; clear-ls does not patch it locally"): clear-ls
 maintains its own grammar as a vendored dependency and fixes gaps
 there, offering fixes upstream where they fit. Branch `dev/next`.

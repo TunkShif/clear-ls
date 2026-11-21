@@ -1,5 +1,8 @@
 # Status
 
+> Archived 2026-11-21: development tracking moved to [GitHub issues](https://github.com/TunkShif/clear-ls/issues). Kept for history; not updated.
+
+
 Where development stands; update at every phase boundary (and when work
 stops mid-phase). History and per-phase details are in
 [roadmap.md](roadmap.md).
@@ -65,7 +68,7 @@ stops mid-phase). History and per-phase details are in
   references, rename, incoming calls, type hierarchy and quick fixes by
   resolved identity; earlier: every Crystal book
   example matches the compiler or is a recorded deviation,
-  [book-gaps.md](book-gaps.md)), plus the post-Phase-8 usage-feedback
+  [book-gaps.md](../dev/book-gaps.md)), plus the post-Phase-8 usage-feedback
   fixes C1–C4, C7 ([roadmap.md](roadmap.md#usage-feedback-after-phase-8-done)).
 - **Also done:** fix round after Phase 10 — top-level `include` and the
   file-body namespace ([roadmap.md](roadmap.md#fix-round-after-phase-10-top-level-include-done)).
@@ -115,13 +118,13 @@ python3 tools/warm.py         # Phase 11 criteria on Marten
 bin/clear-ls settings-doc > docs/settings.md   # after changing settings.cr
 ```
 
-Then read [architecture.md](architecture.md) for the code map and
-[gotchas.md](gotchas.md) before touching an area.
+Then read [architecture.md](../dev/architecture.md) for the code map and
+[gotchas.md](../dev/gotchas.md) before touching an area.
 
 ## Open threads
 
 Known gaps relevant to the next phases (full lists under each phase in the
-roadmap and in [architecture.md](architecture.md#known-limitations)):
+roadmap and in [architecture.md](../dev/architecture.md#known-limitations)):
 
 - Phase 24 gap: a macro-generated getter keeps its annotated return
   type, so `config.dian.` completes only the annotated base class
@@ -129,7 +132,7 @@ roadmap and in [architecture.md](architecture.md#known-limitations)):
   the body's ivar is the project's subclass). The ivar fact is there;
   refining it is a heuristic, not taken. Unannotated defs take the
   matched body only, without the receiver's subclass overrides
-  ([architecture.md](architecture.md#known-limitations)). The
+  ([architecture.md](../dev/architecture.md#known-limitations)). The
   `compiler` Neovim check shows a bare `@label` before the check on
   macOS (README expects `@label : String`); seen with 0.23.2 too.
 - Phase 23 gaps: a class-level `@e = E.new(1)` with a custom
@@ -143,7 +146,7 @@ roadmap and in [architecture.md](architecture.md#known-limitations)):
   new deviations need a `# cls:` marker and a book-gaps.md entry.
 - Diagnostics describe saved files only (compiler limitation).
 - Multi-root: references and rename stay in one project's index (see
-  [architecture.md](architecture.md#known-limitations)). Requires are
+  [architecture.md](../dev/architecture.md#known-limitations)). Requires are
   resolved on every start; cached
   compiler facts may be stale until the first check (see
-  [architecture.md](architecture.md#known-limitations)).
+  [architecture.md](../dev/architecture.md#known-limitations)).

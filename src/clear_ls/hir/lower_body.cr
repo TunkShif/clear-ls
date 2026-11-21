@@ -274,7 +274,7 @@ module ClearLS::HIR
     # -- names ----------------------------------------------------------------
 
     # The grammar parses `x || return` / `x || return 1` with `return` as an
-    # identifier / call (see docs/tree-sitter-grammar-notes.md).
+    # identifier / call (see docs/dev/tree-sitter-grammar-notes.md).
     JUMP_WORDS = {"return" => ExprKind::Return, "next" => ExprKind::Next, "break" => ExprKind::Break}
 
     private def lower_identifier(node : Syntax::Node) : ExprId

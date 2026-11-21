@@ -1,7 +1,7 @@
 # clear-ls architecture
 
 How the code is organised and why. Phase plans and status live in
-[roadmap.md](roadmap.md); pitfalls in [gotchas.md](gotchas.md); known
+[roadmap.md](../archive/roadmap.md); pitfalls in [gotchas.md](gotchas.md); known
 differences from the language reference in [book-gaps.md](book-gaps.md). The design
 background is in [design/](design/) (written for the earlier "Opal"
 prototype; names differ, architecture applies).
@@ -103,7 +103,7 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions, conte
 
 ## Internals by area
 
-### Flow and inference (Phase 4)
+### Flow and inference
 
 `HIR::LowerBody` gives fixed child shapes: `If` = [cond, then, else] with
 `Nop`; `Case` = [subject|Nop, When..., else]; tagged `Rescue` clauses.
@@ -115,7 +115,7 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions, conte
 `narrowing`/`case_facts` per edge; `env_before`/`env_at` replay a block to
 a program point (hover, completion).
 
-### Call resolution (Phase 5)
+### Call resolution
 
 `Types::CallResolver`: `bind` (structural: positional, named, defaults,
 splats, block), `compat`/`matches` (three-valued; `autocast?` has the
@@ -128,7 +128,7 @@ least as specific). `Infer#resolve_call`/`method_groups`/`resolutions`;
 IDE: `CallContext` (textual enclosing-call scan), `SignatureHelp`,
 `Navigation` (implementation, outgoing calls).
 
-### Summaries and generics (Phase 6)
+### Summaries and generics
 
 `Types::Summaries` caches (def, file revision, self, args[, block value])
 → return and yield types. `Infer#summary` binds params (`param_args`) and
@@ -152,7 +152,7 @@ Budgets: depth 12, 16 shapes per (def, receiver), 20k summaries per
 generation. `Infer#contract` covers stdlib methods whose types come from
 macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 
-### Workspace identity (Phase 9)
+### Workspace identity
 
 - `Index::View`: project (shard targets or `src/`), nested projects,
   spec programs (spec files grouped by their top `spec_helper`, like
@@ -173,7 +173,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   body (cancel, budget, `Fiber.yield`). Cancelled by `$/cancelRequest`,
   by edits of files the job read, and by any declaration edit.
 
-### Multi-root (Phase 14)
+### Multi-root
 
 - `Server#indexes`: one `Workspace::Index` per workspace root (folders
   mapped to their project; the primary one first). `Server#index` is
@@ -203,7 +203,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   its other name. Compiler diagnostics are published under canonical
   URIs; `@published_uris` clears a file's old URI when its name changes.
 
-### Snippets and require completion (Phase 13)
+### Snippets and require completion
 
 - `IDE::StatementSite` (`statement_site.cr`): is the word at a statement
   start, and in which scope (top level, type, enum, def, dynamic)? On a
@@ -220,7 +220,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   through `RequireResolver`. `Completion#file_summary` describes indexed
   files only.
 
-### Editing UX (Phase 12)
+### Editing UX
 
 - `LSP::Settings` (`lsp/settings.cr`): one key table → defaults, type
   checks, `didChangeConfiguration`, `docs/settings.md`.
@@ -237,7 +237,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - `IDE::AliasDisplay`: alias spellings for hints/hover, from written
   types through flow; never part of inference.
 
-### Startup and caches (Phase 11)
+### Startup and caches
 
 - `Index#load` → `index_files`: a work queue over a parallel execution
   context; workers read, look up the cache (`Store#lookup_unchanged` by
@@ -265,7 +265,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   `References#method_refs` reads instead of keeping each body's `Infer`
   (460 MB on Marten).
 
-### Type definition and range formatting (Phase 16)
+### Type definition and range formatting
 
 - `IDE::TypeInfo#type_at`: the type under the cursor through the hover
   paths (`local_type`, `ivar_type`, `self_type_at`, `literal_type`,
@@ -280,7 +280,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   window over each kept hunk. `formatting` still sends one
   prefix/suffix edit (`line_diff`).
 
-### Annotations (Phase 17)
+### Annotations
 
 - `IDE::Annotations` (`annotations.cr`): the compiler's annotations
   (doc, targets, arguments with type and position). `Analysis` hovers a
@@ -299,7 +299,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - `DefMap#lookup_path_raw` follows an alias in the middle of a path
   (`ADI::Register`), as the compiler does.
 
-### Constants, docs, generic class methods (Phase 22)
+### Constants, docs, generic class methods
 
 - `TypeInfo#const_hover` (first in the hover chain): `NAME : T` from
   `Infer#constant_type`, the value's first line, the doc.
@@ -318,7 +318,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   for everything shown (`:nodoc:`, `:showdoc:`, `:inherit:`, a
   doc-less def from the previous overload or the ancestor).
 
-### Constructors, ivar hints, macro hover (Phase 23)
+### Constructors, ivar hints, macro hover
 
 - `Types::Constructors.of(map, id)` (`types/constructors.cr`): the
   `self.new` defs of the type and its superclasses, one generated `new`
@@ -347,7 +347,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   `TypeInfo#generated_note` and signature help add "generated by
   `X`".
 
-### Macro calls and return annotations (Phase 24)
+### Macro calls and return annotations
 
 - `Infer#method_groups_all`, metaclass receiver: after the `self.`
   defs and the `extend`ed modules, `macro_sites` adds the macro items
@@ -378,7 +378,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   "no declaration found on `T`" otherwise: a setter's type is its
   value's, so a type alone does not prove a built-in.
 
-### C bindings (Phase 18)
+### C bindings
 
 - `Project.with_target_path` / `lib_c_target`: `lib_c/<arch>-<os>` on
   `crystal_path`, as the compiler's `CrystalPath#add_target_path`.
@@ -394,7 +394,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   `NoReturn` docs read from the stdlib's `docs_pseudo_methods.cr`.
   `TyKind::Void` for an undeclared `Void`.
 
-### `{% if %}` branches (Phase 21)
+### `{% if %}` branches
 
 - `Syntax::Tree#macro_branch(body)`: a branch body holding only
   `macro_content` is parsed as code once (`parse_ranges`) and kept in
@@ -420,7 +420,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   `Infer#binding_type` counts an unreachable assignment only for a
   local with no reachable one.
 
-### Compiler integration (Phase 7)
+### Compiler integration
 
 - `Compiler::Job`: subprocess with timeout and cancel. `wait` yields, so
   only spawned fibers call it.
@@ -439,7 +439,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 ## Known limitations
 
 Not tied to a phase (phase-specific gaps are listed under each phase in
-the roadmap):
+the archived [roadmap](../archive/roadmap.md)):
 
 - Items: `delegate`/`def_equals*` not synthesised from source; file-private
   types not scoped. `@x = v` in def bodies and `def f(@x)` params become
