@@ -2921,10 +2921,6 @@ module ClearLS::Types
       t.kind.metaclass? ? t.args[0] : receiver_type
     end
 
-    # Summary of a candidate's body for this call: params without a
-    # restriction take the argument types bound to them.
-    # *for_yields*: the caller wants the yield (block argument) types,
-    # which depend on the argument types more than on the block value.
     # Whether a narrower body type is possible: the declared return type
     # has subtypes in this program (`Number` has Int32, `Marten::Conf::Settings`
     # has its namespaces). A concrete leaf type cannot be narrowed.
@@ -2964,6 +2960,10 @@ module ClearLS::Types
       body.named_children.any? { |c| !c.kind.comment? }
     end
 
+    # Summary of a candidate's body for this call: params without a
+    # restriction take the argument types bound to them.
+    # *for_yields*: the caller wants the yield (block argument) types,
+    # which depend on the argument types more than on the block value.
     private def summary(c : CallCandidate, block_ret : TyId? = nil, for_yields = false) : Summaries::Summary
       cache = @summaries || return Summaries::Summary.new(@table.unknown, [] of TyId)
       loader = @source_loader || return cache.unknown_summary

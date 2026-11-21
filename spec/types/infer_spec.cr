@@ -185,7 +185,7 @@ describe Types::Infer do
         def mixed(flag : Bool) : Number
           flag ? 1 : 1.0
         end
-        def unknown : Animal
+        def forced : Animal
           @dog.not_nil!
         end
       end
@@ -194,7 +194,7 @@ describe Types::Infer do
           d = k.dog
           n = k.count
           u = k.mixed(flag)
-          x = k.unknown
+          x = k.forced
         end
       end
       CR
