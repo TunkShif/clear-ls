@@ -211,7 +211,7 @@ paths. Per-phase numbers from earlier work are in
 | Compiler check | ~1.9 s this repo, ~0.7 s small project; hover during a check: median 0.2 ms |
 | DefMap rebuild | ~4 ms; with compiler facts 5–7 ms |
 | Grammar (`make grammar-check`, `grammar-check-ext`) | 1645/1646 stdlib files parse cleanly (Phase 19; 1635 before); external set (`lib/`, Marten, Athena) 2068/2068 |
-| Spec suite (`make spec`) | 351 examples, ~1.7–2 min (Phase 13 case fixtures run the real compiler, the stdlib require round trip) |
+| Spec suite (`make spec`) | 502 examples, ~1.7–2 min (Phase 13 case fixtures run the real compiler, the stdlib require round trip) |
 | Block form round trip (full stdlib) | 5195 blocks: 5109 convert, 86 refused, ~4 min with `BLOCK_FILES=9999 BLOCKS_PER_FILE=9999` |
 | Book parity (`tools/book_diff.py`) | 565 markers: 540 match, 25 accepted, 0 mismatches |
 | Marten soak (`tools/soak.py`) | index 0.82–0.90 s cold (`CLEAR_LS_ARGS=--no-cache`) / ~130 MB RSS; 100 specs + 10 searches 234–261 MB; hover p99 during a search 38–80 ms |
@@ -233,4 +233,4 @@ see [gotchas.md](gotchas.md#macos) before comparing):
 | Marten soak (`--no-cache`) | index ~0.5 s (a new binary's first run ~1.2 s), 102 MB (151 MB); 100 specs + 10 searches 224–228 MB (274–278 MB); hover p99 during a search 43 ms |
 | Marten `warm.py` | warm start 174–237 ms; warm-up ~5.6 s, 295 MB (302 MB); first references after it 48 ms (cold 787 ms, warm 17–20 ms) |
 | Marten sweep (60 s) | 64,696 requests, 0 errors, 0 answers over 300 ms |
-| Spec suite | 351 examples, ~50 s |
+| Spec suite | 502 examples, ~50 s |

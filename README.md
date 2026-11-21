@@ -29,7 +29,7 @@ guessing from names. Wrong answers do more damage than missing ones.
 | Signature help | Overloads matching the arguments so far, including `Foo.new(` |
 | Completion | Members, paths, constants, ivars, keywords, snippets, `require` paths, exhaustive `case` |
 | Refactoring & code actions | Rename by identity, quick fixes from diagnostics, `{ }` ↔ `do end` rewrite |
-| Compiler integration | Diagnostics from `crystal build`, formatting, macro expansion, macro-generated members |
+| Compiler integration | Diagnostics from `crystal build`, formatting, macro expansion, macro-generated members typed from the code the compiler generated |
 | Language coverage | Flow narrowing, generics, splats, `{% if %}` branches, C bindings, `forward_missing_to` |
 | Workspaces & performance | Multi-root, per-program views, ~200 ms warm start on large projects |
 

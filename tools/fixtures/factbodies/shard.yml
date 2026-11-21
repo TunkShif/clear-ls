@@ -1,0 +1,5 @@
+name: factbodies
+version: 0.1.0
+targets:
+  factbodies:
+    main: src/app.cr

@@ -91,6 +91,18 @@ changing it. Grammar quirks are in
 - Probes need a Typing per program view (`Index#def_map_for(file)`): a
   stdlib file outside the project's closure is seen through the library
   view (all indexed files), a script through its own.
+- A summary is keyed by (file, item start, revision, fact index, self,
+  args). Members of one `{% for %}` and the two overloads of one
+  `delegate` share a start, so the fact index is what tells them apart;
+  drop it and they read each other's summaries.
+- A compiler fact's body is parsed as `def <header>` plus the body, in its
+  own text (`Typing#fact_node`). Ranges in it are offsets into that text,
+  never into the client's file: only its return/yield types may leave.
+- `yield *xs` needed its own lowering: without a `Splat` node the yield
+  types were unknown (the argument list is not always an `argument_list`).
+  A block's `|*args|` binding collects a tuple of the block's arguments;
+  `splat_binding?` reads the `*` before the name because the HIR keeps no
+  flag for it.
 
 ## Editors and LSP tests
 
@@ -114,8 +126,21 @@ changing it. Grammar quirks are in
 
 - A method fact's location is the call that expanded the macro
   (`include Hook`, `make_greet` in the class), not the `def` in the
-  macro body; it has no inferred return type (the export runs at macro
-  time).
+  macro body.
+- A fact's body is `m.body.stringify`, an escaped literal, so keep it
+  before the header on the `M` line (a header may contain tabs) and
+  unescape it in `Facts.parse` (Crystal has no `String#unescape`, hence
+  `Exporter.unescape_body`). Macro-land `StringLiteral` supports `==`,
+  `%("")`, `includes?` and `starts_with?` inside `{% %}`, but `next` is an
+  error; filter bodies with those.
+- `m.body` of a primitive def is a comment (`# primitive: int_add`), of an
+  abstract or empty def `""`, and of a `{% for %}` body the loop source.
+  All three are left out of the export: a comment body would summarise as
+  `Nil`.
+- A fact's body only reaches inference when the item is typed: `delegate`'s
+  forwarding overload has no `&block` param, so `CallResolver#bind` lets a
+  block bind a fact whose body yields. Both overloads still resolve at one
+  location; `shadows?` keeps the earlier one.
 - Errors are JSON on **stderr**; warnings stay text even with `-f json`.
   Columns are codepoints. "expanding macro" frames point to the call site.
   Exporter `puts` output goes to stdout.

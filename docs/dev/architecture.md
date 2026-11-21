@@ -95,6 +95,14 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions, conte
   apart (compiler sites never count as declared). When every candidate
   of a call is a fact, the built-in rules type it first
   (`Infer#builtin_return`: `1 + x`, `Proc#call`).
+  A method fact carries the body the compiler materialised (`m.body`
+  inside `macro finished`), as an escaped literal on the `M` line; the
+  body is nil when it is macro code (`{% %}`, `{{ }}`), a primitive stub
+  or empty. Bodies are the only source for `{% for %}` members and for
+  `delegate`'s unannotated forwarding, so inference reads them like a
+  source def's body (`Infer#declared_return`, `yield_summary`). The
+  stdlib export sends bodies only for headers without a return type: its
+  annotations are already exact and the pack stays near 280 KiB.
 - **`forward_missing_to`** lowers to a `macro method_missing` item with
   the target in `detail`; `Infer#forwarded` resolves a call on the
   target when no overload of the receiver fits (`forward_target`:
@@ -130,10 +138,12 @@ IDE: `CallContext` (textual enclosing-call scan), `SignatureHelp`,
 
 ### Summaries and generics
 
-`Types::Summaries` caches (def, file revision, self, args[, block value])
-→ return and yield types. `Infer#summary` binds params (`param_args`) and
-the block value (`yield_value`), then runs an inner `Infer` in
-`summarising` mode. `Pending` (`ty.cr`) is the fixed-point seed: it
+`Types::Summaries` caches (def, file revision, fact index, self, args[,
+block value]) → return and yield types. The fact index keeps the summaries
+of items that share a location apart: the members one `{% for %}` generates,
+and the two overloads of one `delegate`. `Infer#summary` binds params
+(`param_args`) and the block value (`yield_value`), then runs an inner
+`Infer` in `summarising` mode. `Pending` (`ty.cr`) is the fixed-point seed: it
 vanishes from unions, doesn't end control flow, and reads as unknown.
 Over the shape cap, return summaries keep the block value (a missing one
 makes `yield` Pending) and yield summaries keep the argument types.
@@ -429,7 +439,10 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   shard targets.
 - `Checker`: debounces and supersedes per entry point, merges per file,
   and clears files that became clean.
-- `Exporter`: the `macro finished` source plus `Facts.parse`.
+- `Exporter`: the `macro finished` source plus `Facts.parse`; each method
+  line has its header, `abstract?` and the materialised body as an escaped
+  literal. `Facts.parse` unescapes the body and drops one that is not a
+  literal.
 - `Workspace::CompilerFacts` merges facts into the DefMap
   (`DefMap#add_synthetic`), parsing headers once per facts object.
 - LSP side: `diagnostics.cr`, `formatting.cr`, `expand.cr`, `context.cr`.
@@ -470,10 +483,14 @@ the archived [roadmap](../archive/roadmap.md)):
   `macro finished` in another file iterates); the first check fixes them.
 - Stdlib members made by macros come from the stdlib facts: none before
   the first check of the first session (then from the global pack), and
-  none with `compiler.enabled` or `compiler.facts` off. A fact has no
-  body: a generated method without a written return type has no type
-  (`"x".colorize.red`). Facts from a loop point to the loop (`{%`) and
-  have no doc.
+  none with `compiler.enabled` or `compiler.facts` off. Only a header
+  without a return type keeps its body in the stdlib export, so
+  `"x".colorize.red` (an annotated, body-less fact) is still untyped.
+  A body the compiler prints as macro code (`{% for %}`, `{{ }}`) or as a
+  primitive stub is not exported either: such a method keeps its
+  annotation or stays unknown. Nothing is published from a generated
+  body: no inlay hint, no outgoing calls. Facts from a loop point to the
+  loop (`{%`) and have no doc.
 - A proc typedef (`type Cb = Int32 -> Void`) has the `Proc` struct's
   methods, but `cb.call` has no type. Other typedefs act as subtypes
   of their target (`DefMap.typedef_target`); completion also lists

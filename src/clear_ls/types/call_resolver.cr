@@ -156,8 +156,14 @@ module ClearLS::Types
       structural = Compatibility::Compatible
       block_p = params.index(&.kind.block?)
       # A block parameter makes the block mandatory; without one a block is
-      # an error (all stdlib defs that yield declare `&`).
-      return nil if site.block != !block_p.nil?
+      # an error (all stdlib defs that yield declare `&`), except a compiler
+      # fact whose exported body yields: `delegate`'s forwarding overload
+      # has the same header as the plain one and no `&block`.
+      if site.block
+        return nil unless block_p || fact_yields?(m.site.item)
+      else
+        return nil if block_p
+      end
 
       splat_idx = params.index(&.kind.splat?)
       positional = params.each_index.select { |i| params[i].kind.positional? && (splat_idx.nil? || i < splat_idx) }.to_a
@@ -260,6 +266,13 @@ module ClearLS::Types
       ensure
         @cast = saved
       end
+    end
+
+    # A compiler fact has no `&block` parameter even when the code the
+    # compiler generated yields (`delegate`'s block-forwarding overload), so
+    # a call with a block still binds it.
+    private def fact_yields?(item : Items::Item) : Bool
+      item.origin.compiler? && item.fact_body.try(&.matches?(/\byield\b/)) || false
     end
 
     # Does definite candidate *d* hide *c*: at least as specific, and

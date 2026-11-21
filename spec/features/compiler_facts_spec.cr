@@ -209,3 +209,72 @@ describe "compiler facts" do
     end
   end
 end
+
+describe "compiler facts with bodies" do
+  # The compiler types the materialised body of a generated def, so a fact
+  # without a return type is typed by that body (`delegate size` is Int32)
+  # and a fact's annotation narrows to it (`: Object` holding a String).
+  files = {
+    "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
+    "src/x.cr"  => <<-CR,
+      class Crate2
+        delegate size, each, to: @items
+        @items = [1, 2]
+
+        {% for n in %w(width) %}
+          def {{n.id}}_wrap
+            {{n.id}}_impl
+          end
+
+          def {{n.id}}_narrowed : Object
+            "narrow"
+          end
+        {% end %}
+
+        def width_impl : Int32
+          1
+        end
+      end
+
+      # Stdlib macros: the generated bodies are plain code, so the facts
+      # type them (`def_clone`'s body is a `{% if @type %}` template: none).
+      class Point
+        def_equals @x, @y
+        def_hash @x, @y
+        @x = 1
+        @y = 2
+      end
+
+      box = Crate2.new
+      s = box.size
+      w = box.width_wrap
+      n = box.width_narrowed
+      box.each { |i| s }
+      pt = Point.new
+      eq = pt == pt
+      h = pt.hash(Crystal::Hasher.new)
+      CR
+  }
+
+  it "types the generated member from the compiler's body", tags: "slow" do
+    with_client(files, PRELUDE_FILES, compiler: COMPILER_ON) do |c|
+      u = c.open("src/x.cr")
+      c.wait_compiler
+      hover = ->(at : String, shift : Int32) do
+        c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/x.cr", at, shift)})["contents"]["value"].as_s
+      end
+      # `def size(*args, **options)` → `@items.size(*args, **options)`.
+      hover.call("s = box.size", 0).should contain "s : Int32\n"
+      # Unannotated, from a `{% for %}`: the body calls a typed def.
+      hover.call("w = box.width_wrap", 0).should contain "w : Int32\n"
+      # Annotated `: Object`, body returns a String: the body is narrower.
+      hover.call("n = box.width_narrowed", 0).should contain "n : String\n"
+      # The block-forwarding overload is its own fact, so `each` yields the
+      # element type.
+      hover.call("|i|", 1).should contain "i : Int32"
+      # `def_equals` and `def_hash` generate plain bodies: typed too.
+      hover.call("eq = pt", 0).should contain "eq : Bool\n"
+      hover.call("h = pt", 0).should contain "h : Crystal::Hasher\n"
+    end
+  end
+end

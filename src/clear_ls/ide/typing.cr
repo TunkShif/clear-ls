@@ -236,6 +236,9 @@ module ClearLS::IDE
     end
 
     private def def_node(site : Semantics::Site) : Syntax::Node?
+      # A compiler fact's range is the code that generated the def, not a
+      # def; its body comes from the facts.
+      return fact_node(site.item) if site.item.origin.compiler?
       r = site.item.range
       if state = @vfs.file?(@vfs.uri(site.file))
         if node = node_at(state.tree, r)
@@ -248,6 +251,32 @@ module ClearLS::IDE
         return nil if r.end > text.bytesize
         node_at(parsed_range({site.file, 0_u64, r}, text), r)
       end
+    end
+
+    # Synthetic def of a compiler fact, by item: `def <header>` followed by
+    # the body the compiler materialised. Positions in it belong to this
+    # text, never to the client's file, so nothing here can be published.
+    @fact_nodes = {} of Items::Item => Syntax::Node?
+
+    private def fact_node(item : Items::Item) : Syntax::Node?
+      @fact_nodes.fetch(item) do
+        @fact_nodes.shift if @fact_nodes.size >= MAX_TREES
+        @fact_nodes[item] = parse_fact_node(item)
+      end
+    end
+
+    # Nil when the fact has no usable body or the body does not parse as
+    # code; the annotation (or unknown) then types the call, as before.
+    private def parse_fact_node(item : Items::Item) : Syntax::Node?
+      body = item.fact_body || return nil
+      sig = item.signature || return nil
+      src = String.build do |io|
+        io << "def " << (sig.receiver ? "self." : "") << item.name << sig << '\n'
+        io << body << "\nend\n"
+      end
+      tree = @parser.parse(src)
+      return nil if tree.has_error?
+      tree.root.named_children.first?
     end
 
     # The def or constant node spanning exactly *r* in *tree*.

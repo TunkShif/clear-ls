@@ -774,7 +774,7 @@ module ClearLS::Types
              @jump_values[id] = e.children.size > 1 ? @table.tuple(e.children.map { |c| operand(c) }) : nil_t
              @table.no_return
            when .yield?
-             ts = e.children.map { |c| operand(c) }
+             ts = yield_arg_types(e)
              ts = [] of TyId if @replaying
              if (r = e.receiver) && !@replaying
                rt = operand(r)
@@ -1787,8 +1787,23 @@ module ClearLS::Types
       end
       args.each_with_index do |b, i|
         r = @body.binding(b).restriction
-        assign(b, r ? parse_type(r) : (param_types[i]? || @table.unknown))
+        assign(b, if r
+          parse_type(r)
+        elsif splat_binding?(b)
+          # `|*args|` collects the block's arguments into a tuple.
+          @table.tuple(param_types.size > i ? param_types[i..] : [] of TyId)
+        else
+          param_types[i]? || @table.unknown
+        end)
       end
+    end
+
+    # `|*args|`: the binding collects the block's arguments; its name is
+    # right after the `*` (the HIR keeps no flag for it).
+    private def splat_binding?(b : HIR::BindingId) : Bool
+      src = @source || return false
+      start = @body.binding(b).name_range.start
+      start > 0 && src.byte_at(start - 1) == '*'.ord
     end
 
     private def k_in_scope?(b : HIR::BindingId, scope : HIR::ScopeId) : Bool
@@ -1804,6 +1819,26 @@ module ClearLS::Types
     # covering exactly the block; `&.foo` / `&block` arguments do not.
     private def own_scope?(blk : HIR::Expr) : Bool
       blk.scope.value != 0 && @body.scope(blk.scope).range == blk.range && @body.scope(blk.scope).kind.block?
+    end
+
+    # Types of the values one `yield` yields, `*xs` expanded over the
+    # positions (one unknown position when the tuple is unknown).
+    private def yield_arg_types(e : HIR::Expr) : Array(TyId)
+      ts = [] of TyId
+      e.children.each do |c|
+        x = @body.expr(c)
+        if x.kind.splat?
+          st = x.children[0]?.try { |v| operand(v) }
+          if st && @table[st].kind.tuple?
+            ts.concat(@table[st].args)
+          else
+            ts << (st || @table.unknown)
+          end
+        else
+          ts << operand(c)
+        end
+      end
+      ts
     end
 
     # Value a call's block produces: its body's value, or for `&proc` /
@@ -2825,18 +2860,24 @@ module ClearLS::Types
       return nil if still_open?(declared)
       # The annotation is a restriction: the compiler gives the call the
       # body's type when that one is narrower (`def f : Number; 1; end`
-      # is Int32 at the call). Macro-generated and compiler-fact items
-      # have no body to summarise; the annotation stays. Summarising every
-      # annotated def would blow the summary budget, so only when the
+      # is Int32 at the call). A compiler fact has the body the compiler
+      # typed, when it could be exported; macro items have none. Summarising
+      # every annotated def would blow the summary budget, so only when the
       # annotation has subtypes in this program (nothing narrower exists
       # otherwise).
-      if item.kind.def? && item.origin.source? && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
+      if item.kind.def? && body_source?(item) && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
         body = Subst.apply(@table, summary(c, block_ret).returns, free_var_bindings(c, block_ret))
         if !still_open?(body) && !@table.unknown?(body) && subtypes?(body, declared) && !subtype?(declared, body)
           return body
         end
       end
       declared
+    end
+
+    # A def whose body a summary can read: written in a file, or a compiler
+    # fact that carries the materialised body.
+    private def body_source?(item : Items::Item) : Bool
+      item.origin.source? || (item.origin.compiler? && !item.fact_body.nil?)
     end
 
     # `:pointer_malloc` of `@[Primitive(:pointer_malloc)]`.

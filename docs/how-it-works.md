@@ -25,8 +25,11 @@ crystal build / tool (background) → diagnostics, macro facts, expansions, form
 - **Compiler facts fill gaps.** After each background check, an exporter
   collects methods and instance variables that macros generated. These are
   added only where the source has no declaration, labeled as coming from the
-  compiler, and dropped for files saved since the check. The stdlib's
-  macro-generated methods come from one stdlib-only export, cached globally.
+  compiler, and dropped for files saved since the check. A method fact also
+  carries the body the compiler materialised (`m.body` after
+  `macro finished`), so inference types a generated method from the code the
+  compiler typed instead of guessing. The stdlib's macro-generated methods
+  come from one stdlib-only export, cached globally.
 - **Static Tree-sitter.** The Tree-sitter runtime and Crystal grammar are
   compiled from pinned sources and linked into the binary. There's no
   dynamic dependency to install.

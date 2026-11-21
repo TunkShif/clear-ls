@@ -123,9 +123,9 @@ module ClearLS::HIR
         node.named_children.each do |c|
           next if c.kind.comment? || c == with_recv
           if c.kind.argument_list?
-            c.named_children.each { |a| kids << lower(a) unless a.kind.comment? }
+            c.named_children.each { |a| kids << lower_yield_arg(a) unless a.kind.comment? }
           else
-            kids << lower(c)
+            kids << lower_yield_arg(c)
           end
         end
         add(kind, node.range, syntax: node.kind, children: kids, receiver: recv)
@@ -345,6 +345,17 @@ module ClearLS::HIR
         inner = node.named_child(0)
         t = inner ? lower_target(inner) : add(ExprKind::Missing, node.range)
         add(ExprKind::Splat, node.range, children: [t])
+      else
+        lower(node)
+      end
+    end
+
+    # One `yield` argument: `yield *xs` spreads its elements over the
+    # yielded positions, so the splat gets the same node a call's does.
+    private def lower_yield_arg(node : Syntax::Node) : ExprId
+      if node.kind.splat? || node.kind.double_splat?
+        inner = node.named_child(0).try { |x| lower(x) } || add(ExprKind::Missing, node.range)
+        add(node.kind.splat? ? ExprKind::Splat : ExprKind::DoubleSplat, node.range, children: [inner])
       else
         lower(node)
       end

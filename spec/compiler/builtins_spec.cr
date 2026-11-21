@@ -50,8 +50,8 @@ private def fileless_shapes : Set(String)
   shapes = Set(String).new
   stdout.to_s.each_line do |line|
     f = line.split('\t')
-    next unless f[0] == "clear-ls:M" && f.size >= 6
-    shapes << (f[2] == "true" ? "self." : "") + f[5].sub(/value : ::\w+/, "value : <base>")
+    next unless f[0] == "clear-ls:M" && f.size >= 8
+    shapes << (f[2] == "true" ? "self." : "") + f[7..].join('\t').sub(/value : ::\w+/, "value : <base>")
   end
   shapes
 ensure

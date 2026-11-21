@@ -573,6 +573,23 @@ describe "Types::Infer splats" do
       type_of_local(r, name).should eq ty
     end
   end
+
+  it "types a splat block param as a tuple and forwards it through yield" do
+    # `each` yields one Int32, so `*ys` is `{Int32}` and `yield *ys` yields
+    # an Int32: `x` is typed from the relay's summary.
+    r = infer(<<-CR, 1)
+      def relay(&)
+        [1].each do |*ys|
+          yield *ys
+        end
+      end
+
+      def m
+        relay { |x| x }
+      end
+      CR
+    type_of_local(r, "x").should eq "Int32"
+  end
 end
 
 describe "Types::Infer closures and redefinitions" do

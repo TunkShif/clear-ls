@@ -33,8 +33,16 @@ PRELUDE = <<-CR
   struct Bool; end
   struct Char; end
   struct Symbol; end
+  class Crystal::Hasher
+    def self.new
+    end
+    def result : UInt64
+    end
+  end
   struct Int32 < Int
     def +(other : Int32) : Int32
+    end
+    def hash(hasher : Crystal::Hasher) : Crystal::Hasher
     end
     def times(& : Int32 ->) : Nil
     end
