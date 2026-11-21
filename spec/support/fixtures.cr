@@ -243,6 +243,68 @@ MACRO_CALL_APP = {
     CR
 }
 
+# A `self.` def and a macro of the same name: the nearer level wins
+# (`Type#lookup_macro` stops at a defining type), a macro ties its level;
+# extended modules do not hide a macro.
+MACRO_DEF_APP = {
+  "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+  "src/app.cr" => <<-CR,
+    class BaseA
+      macro foo(x)
+      end
+    end
+
+    class SubA < BaseA
+      def self.foo(x)
+      end
+
+      foo 1
+    end
+
+    class BaseB
+      def self.foo(x)
+      end
+    end
+
+    class SubB < BaseB
+      macro foo(x)
+      end
+
+      foo 2
+    end
+
+    class Same
+      def self.bar(x)
+      end
+
+      macro bar(x)
+      end
+
+      bar 3
+    end
+
+    module Ext
+      def foo(x)
+      end
+    end
+
+    class BaseD
+      macro foo(x)
+      end
+    end
+
+    class SubD < BaseD
+      extend Ext
+
+      foo 4
+    end
+
+    class Caller
+      SubA.foo 5
+    end
+    CR
+}
+
 NAV_APP = {
   "src/nav.cr" => <<-CR,
     abstract class Shape

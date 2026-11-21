@@ -477,6 +477,22 @@ describe "macro hover" do
     end
   end
 
+  it "shows the nearer one when a def and a macro share a name" do
+    with_client(MACRO_DEF_APP, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      # A subclass def hides the superclass's macro.
+      c.hover!("src/app.cr", "foo 1").should start_with "```crystal\ndef "
+      # A subclass macro hides the superclass's def.
+      c.hover!("src/app.cr", "foo 2").should start_with "```crystal\nmacro "
+      # Same level: the macro wins.
+      c.hover!("src/app.cr", "bar 3").should start_with "```crystal\nmacro "
+      # An extended module's def does not hide a macro.
+      c.hover!("src/app.cr", "foo 4").should start_with "```crystal\nmacro "
+      # The same from an explicit type receiver.
+      c.hover!("src/app.cr", "SubA.foo 5", 5).should start_with "```crystal\ndef "
+    end
+  end
+
   it "notes the macro at a generated def's use site" do
     with_client(MACRO_APP, PRELUDE_FILES) do |c|
       c.open("src/app.cr")

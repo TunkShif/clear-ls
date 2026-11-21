@@ -130,6 +130,24 @@ describe "definition of macro calls" do
   end
 end
 
+describe "definition with a def and a macro of the same name" do
+  it "goes to the nearer one, a macro winning at its own level" do
+    with_client(MACRO_DEF_APP, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      # A subclass def hides the superclass's macro.
+      c.locations("textDocument/definition", "src/app.cr", "foo 1").map(&.line).should eq [7]
+      # A subclass macro hides the superclass's def.
+      c.locations("textDocument/definition", "src/app.cr", "foo 2").map(&.line).should eq [19]
+      # Same level: the macro wins.
+      c.locations("textDocument/definition", "src/app.cr", "bar 3").map(&.line).should eq [29]
+      # An extended module's def does not hide a macro.
+      c.locations("textDocument/definition", "src/app.cr", "foo 4").map(&.line).should eq [41]
+      # The same from an explicit type receiver.
+      c.locations("textDocument/definition", "src/app.cr", "SubA.foo 5", 5).map(&.line).should eq [7]
+    end
+  end
+end
+
 describe "implementation" do
   it "finds implementations of abstract defs, calls, and types" do
     with_client(NAV_APP, PRELUDE_FILES) do |c|

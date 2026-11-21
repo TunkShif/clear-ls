@@ -2549,6 +2549,7 @@ module ClearLS::Types
             end
           else
             sites = map.lookup_member(def_id, "self.#{name}")
+            self_sites = sites.dup
           end
           map.extends(def_id).each { |ext| (sites ||= [] of Semantics::Site).concat(map.lookup_member(ext, name)) }
           sites.try &.each do |site|
@@ -2557,10 +2558,22 @@ module ClearLS::Types
           end
           # Macros are metaclass members in the compiler (`Type#lookup_macro`
           # walks the instance parents); here they are instance members, so a
-          # type-body call (`namespace :dian`) only finds them this way.
+          # type-body call (`namespace :dian`) only finds them this way. That
+          # walk stops at a type that defines the method: the nearer level
+          # wins and a macro wins at its own level. `self.` defs count;
+          # extended modules are not on that path.
           if name != "new"
-            macro_sites(def_id, name).each do |site, owner|
-              ms << MethodMatch.new(site, owner, bindings)
+            macros = macro_sites(def_id, name).map { |site, owner| MethodMatch.new(site, owner, bindings) }
+            unless macros.empty?
+              ancestors = map.ancestors(def_id)
+              level = ->(owner : Semantics::TypeId) { ancestors.index(owner) || ancestors.size }
+              macro_level = macros.min_of { |m| level.call(m.owner) }
+              def_level = self_sites.try(&.select { |s| s.item.kind.def? }
+                .compact_map { |s| ancestors.index(owner_of(def_id, s)) }
+                .min?)
+              if def_level.nil? || macro_level <= def_level
+                ms = macros
+              end
             end
           end
           # A type is also a `Class` instance (`Foo.name`, `Foo.class`).
