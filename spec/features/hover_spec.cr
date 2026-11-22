@@ -235,6 +235,36 @@ describe "hover on overloaded calls" do
 end
 
 describe "declaration hover" do
+  it "does not print an ivar's initializer value as its type" do
+    with_client({"src/app.cr" => <<-CR}, PRELUDE_FILES) do |c|
+      class Widget
+      end
+
+      def make_widget
+        Widget.new
+      end
+
+      class Panel
+        @widget = make_widget
+        getter items = [1, 2]
+        @count : Int32 = 0
+
+        def show
+          {@widget, @items, @count}
+        end
+      end
+      CR
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "{@widget", 1).should eq "```crystal\n@widget\n```\n\ninstance variable of `Panel`"
+      c.hover!("src/app.cr", "@items").should eq "```crystal\n@items\n```\n\ninstance variable of `Panel`"
+      # The declaration types its initializer from the expression (#6
+      # keeps the map-level type unknown; the use shows no type).
+      c.hover!("src/app.cr", "@widget =").should contain "@widget : Widget"
+      # A written type keeps its detail.
+      c.hover!("src/app.cr", "@count}").should contain "@count : Int32"
+    end
+  end
+
   it "hovers ivars, cvars, and def headers" do
     with_client(FEEDBACK_APP, PRELUDE_FILES) do |c|
       c.hover("src/fb.cr", "@count\n", open: true).not_nil!.should contain("@count : Int32")

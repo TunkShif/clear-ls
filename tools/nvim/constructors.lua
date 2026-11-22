@@ -15,6 +15,8 @@ print("hover property (21):    " .. hover(21, "property"))
 print("hover foo.name (29):    " .. hover(29, "name"))
 print("hover allocate (31):    " .. hover(31, "allocate"))
 print("hover al (31):          " .. hover(31, "al ="))
+print("hover @made decl (34):  " .. hover(34, "@made"))
+print("hover @made use (37):   " .. hover(37, "@made"))
 
 local hints = H.req("textDocument/inlayHint", { textDocument = H.td(), range = { start = { line = 19, character = 0 }, ["end"] = { line = 24, character = 0 } } })
 local labels = {}

@@ -29,3 +29,15 @@ foo = Foo.new
 n = foo.name
 A.new(2)
 al = Foo.allocate
+
+class Panel
+  @made = make_a
+
+  def made
+    @made
+  end
+end
+
+def make_a
+  A.new(1)
+end
