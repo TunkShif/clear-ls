@@ -28,3 +28,4 @@ a = A.new(1)
 foo = Foo.new
 n = foo.name
 A.new(2)
+al = Foo.allocate

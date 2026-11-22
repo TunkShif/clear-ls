@@ -35,7 +35,7 @@ private PROGRAM = <<-CR
 
 # Shape (owner-independent) => how clear-ls handles it.
 private KNOWN = {
-  "self.allocate()"          => "gap: Foo.allocate is unknown",
+  "self.allocate()"          => "Infer: `allocate` on a metaclass is the instance",
   "self.new(value : <base>)" => "Infer: enum `new` from the base type",
   "value()"                  => "Infer: enum `value` is the base type",
 }
@@ -66,8 +66,7 @@ describe "builtins without a location" do
     c.open("src/main.cr")
     c.hover!("src/main.cr", "v = ").should contain "v : UInt8\n"
     c.hover!("src/main.cr", "n = ").should contain "n : Color\n"
-    # The listed gap: when `allocate` resolves, move it to the rules.
-    c.hover!("src/main.cr", "al = ").should_not contain "al :"
+    c.hover!("src/main.cr", "al = ").should contain "al : Foo\n"
   ensure
     c.try(&.cleanup)
   end

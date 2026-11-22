@@ -530,4 +530,17 @@ describe "hover without a matching declaration" do
       c.hover!("src/app.cr", "p.call", 2).should contain "compiler-defined (no source declaration)"
     end
   end
+
+  it "types `T.allocate` as `T` and calls the method compiler-defined" do
+    with_client({"src/app.cr" => <<-CR}, PRELUDE_FILES) do |c|
+      class Foo
+      end
+
+      al = Foo.allocate
+      CR
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "al = ").should contain "al : Foo\n"
+      c.hover!("src/app.cr", "allocate").should contain "compiler-defined (no source declaration)"
+    end
+  end
 end

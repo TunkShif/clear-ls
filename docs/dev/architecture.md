@@ -505,8 +505,6 @@ the archived [roadmap](../archive/roadmap.md)):
   with arguments) is not followed either. Forwarding needs an explicit
   receiver of one named type: not for unions, implicit `self` calls or
   operator assignments.
-- `allocate` (every class, no location) is not resolved
-  (`spec/compiler/builtins_spec.cr` lists it).
 - One thread: long requests (references, rename, incoming calls) are
   `LSP::Job`s that yield at checkpoints; other requests still run one
   at a time.
