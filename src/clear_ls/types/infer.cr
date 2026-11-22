@@ -1964,7 +1964,10 @@ module ClearLS::Types
         # Number operators whose resolved stdlib bodies don't summarise
         # (`Float#//`, macro-generated `Int#/`), then comparisons: `==`,
         # `<`, ... are Bool in practice (declared returns win above).
-        if prim = primitive_op(receiver_type, name, args)
+        # `generated_method` covers a `call`/`arity` resolved to a proc
+        # typedef's `Proc` methods: `R` cannot bind through the typedef,
+        # so the proc kind answers instead.
+        if prim = primitive_op(receiver_type, name, args) || generated_method(receiver_type, name, args)
           @builtin_calls << e.id
           return prim
         end
@@ -2167,6 +2170,12 @@ module ClearLS::Types
     # (Enum member predicates are items: `Items::Lower#enum_predicates`.)
     private def generated_method(recv : TyId, name : String, args : Array(TyId)) : TyId?
       t = @table[recv]
+      # A `lib` typedef answers them through its target: `type Cb =
+      # Int32 -> Void` is `Proc(Int32, Void)`, so `cb.call` types like a
+      # proc call.
+      if t.kind.named? && (d = t.def_id) && (target = typedef_target(d))
+        t = @table[target]
+      end
       if t.kind.proc? && name == "call"
         return t.args.last
       end
@@ -2174,6 +2183,24 @@ module ClearLS::Types
         return @table.named!("Int32")
       end
       nil
+    end
+
+    # A `lib` typedef's target as a `Ty` (`type Cb = Int32 -> Void` →
+    # `Int32 -> Void`); chained typedefs keep walking (`type Sem2 =
+    # Sem`). The superclass ref text is parsed rather than
+    # `DefMap#superclass` so generic arguments survive. Nil for a
+    # non-typedef.
+    private def typedef_target(id : Semantics::TypeId, depth = 0) : TyId?
+      return nil unless depth < 4 && map[id].kind.type_def?
+      text = map[id].superclass_refs.first?.try(&.[0]) || return nil
+      ns = map[id].namespace || Semantics::DefMap::PROGRAM
+      target = TypeExprParser.parse(text, @table, ns)
+      t = @table[target]
+      if t.kind.named? && (d = t.def_id)
+        typedef_target(d, depth + 1) || target
+      else
+        target
+      end
     end
 
     # Stdlib methods whose result type the compiler computes from macros or

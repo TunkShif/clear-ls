@@ -33,6 +33,7 @@ def cname(table : Types::TypeTable, map : Semantics::DefMap, id : Types::TyId, n
   case t.kind
   when .unknown?, .pending? then "?"
   when .no_return?          then "NoReturn"
+  when .void?               then "Void"
   when .type_param?         then t.param.not_nil!
   when .named?
     name = map[t.def_id.not_nil!].full_name

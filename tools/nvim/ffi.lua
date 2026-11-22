@@ -38,6 +38,9 @@ print("references y (12):      " .. jump(vim.lsp.buf.references, 12, 4, true))
 print("hover empty (31):   " .. hover(31, 3))
 print("hover null? (31):   " .. hover(31, 12))
 print("definition null? (31):  " .. jump(vim.lsp.buf.definition, 31, 12))
+-- A proc typedef types `call` through the proc kind, not `Proc#call` (#9).
+print("hover cb (40):      " .. hover(40, 3))
+print("hover call (40):    " .. hover(40, 6))
 
 local last = vim.api.nvim_buf_line_count(0)
 local function ask(text)

@@ -31,4 +31,13 @@ def handle
   empty = h.null?
 end
 
+lib LibCb
+  type Cb = Int32 -> Void
+end
+
+def cb_ret
+  cb = uninitialized LibCb::Cb
+  cb.call(1)
+end
+
 x = 1

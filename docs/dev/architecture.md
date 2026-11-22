@@ -491,10 +491,9 @@ the archived [roadmap](../archive/roadmap.md)):
   annotation or stays unknown. Nothing is published from a generated
   body: no inlay hint, no outgoing calls. Facts from a loop point to the
   loop (`{%`) and have no doc.
-- A proc typedef (`type Cb = Int32 -> Void`) has the `Proc` struct's
-  methods, but `cb.call` has no type. Other typedefs act as subtypes
-  of their target (`DefMap.typedef_target`); completion also lists
-  target methods that fail through the typedef (`abs`).
+- Typedefs act as subtypes of their target (`DefMap.typedef_target`);
+  completion also lists target methods that fail through the typedef
+  (`abs`).
 - The stdlib export compiles the whole stdlib at once: a stdlib
   `{% if %}` that depends on another loaded file could give a fact that
   is wrong for a program that doesn't load that file (not seen yet). A

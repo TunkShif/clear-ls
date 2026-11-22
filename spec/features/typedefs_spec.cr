@@ -26,6 +26,9 @@ private APP = {
     s = uninitialized LibX::Sem
     b = uninitialized LibX::Buf
     s2 = uninitialized LibX::Sem2
+    cb = uninitialized LibX::Cb
+    called = cb.call(1)
+    argc = cb.arity
     nul = h.null?
     addr = h.address
     inner = hp.value
@@ -65,7 +68,7 @@ describe "lib typedefs" do
       c.open("src/app.cr")
       {"nul" => "Bool", "addr" => "UInt64", "inner" => "Pointer(Void)", "sum" => "LibX::Sem",
        "wide" => "Int64", "elem" => "UInt8", "size" => "Int32", "taken" => "LibX::Sem",
-       "wide2" => "Int64", "narrowed" => "LibX::Sem"}.each do |name, type|
+       "wide2" => "Int64", "narrowed" => "LibX::Sem", "called" => "Void", "argc" => "Int32"}.each do |name, type|
         c.hover!("src/app.cr", "#{name} = ").should contain "#{name} : #{type}\n"
       end
       c.hover!("src/app.cr", "null?").should contain "def Pointer#null?() : Bool"
