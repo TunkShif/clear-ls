@@ -444,7 +444,8 @@ module ClearLS::Items
           if owner
             ivar = (class_level ? "@@" : "@") + name
             dest << Item.new(class_level ? ItemKind::ClassVar : ItemKind::InstanceVar, ivar, node.range, name_range,
-              visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: type || default)
+              visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: type || default,
+              initializer: type.nil? && !default.nil?)
           end
         end
       elsif method == "record" && (name_node = args.first?) && name_node.kind.constant?
@@ -494,7 +495,8 @@ module ClearLS::Items
         params << Param.new(ParamKind::Positional, name, nil, type, default, f.range)
         sig = Signature.new([] of Param, type, [] of String, nil, false, false, nil)
         rec.children << Item.new(ItemKind::Def, name, f.range, name_range2, origin: Origin::Macro, signature: sig)
-        rec.children << Item.new(ItemKind::InstanceVar, "@#{name}", f.range, name_range2, origin: Origin::Macro, detail: type || default)
+        rec.children << Item.new(ItemKind::InstanceVar, "@#{name}", f.range, name_range2, origin: Origin::Macro, detail: type || default,
+          initializer: type.nil? && !default.nil?)
       end
       init = Signature.new(params, nil, [] of String, nil, false, false, nil)
       rec.children.unshift Item.new(ItemKind::Def, "initialize", node.range, name_node.range, origin: Origin::Macro, signature: init)

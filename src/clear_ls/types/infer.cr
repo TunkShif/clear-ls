@@ -2167,17 +2167,20 @@ module ClearLS::Types
     end
 
     # Methods the compiler defines without source: `Proc#call`, `#arity`,
-    # `T.allocate` on every metaclass.
+    # `T.allocate` on class/struct metaclasses.
     # (Enum member predicates are items: `Items::Lower#enum_predicates`.)
     private def generated_method(recv : TyId, name : String, args : Array(TyId)) : TyId?
       t = @table[recv]
       if t.kind.metaclass? && name == "allocate" && args.empty?
-        return t.args[0]
+        inst = @table[t.args[0]]
+        if inst.kind.named? && (d = inst.def_id) && (map[d].kind.class? || map[d].kind.struct?)
+          return t.args[0]
+        end
       end
       # A `lib` typedef answers them through its target: `type Cb =
       # Int32 -> Void` is `Proc(Int32, Void)`, so `cb.call` types like a
       # proc call.
-      if t.kind.named? && (d = t.def_id) && (target = typedef_target(d))
+      if name.in?("call", "arity") && t.kind.named? && (d = t.def_id) && (target = typedef_target(d))
         t = @table[target]
       end
       if t.kind.proc? && name == "call"

@@ -222,6 +222,15 @@ describe Lower do
     rec.origin.should eq Origin::Macro
     rec.children.select(&.kind.def?).map(&.name).should eq ["initialize", "x", "y"]
     rec.children[0].signature.not_nil!.to_s.should eq "(x : Int32, y = 0)"
+    rec.children.find { |i| i.name == "@y" }.not_nil!.initializer?.should be_true
+    rec.children.find { |i| i.name == "@x" }.not_nil!.initializer?.should be_false
+  end
+
+  it "marks value-text details on accessor defaults" do
+    t = items_of("class A\n  getter items = [1, 2]\n  getter x : Int32 = 0\nend")
+    a = t.items[0]
+    a.children.find { |i| i.name == "@items" }.not_nil!.initializer?.should be_true
+    a.children.find { |i| i.name == "@x" }.not_nil!.initializer?.should be_false
   end
 
   it "lowers declarations inside macro conditionals with conditions" do

@@ -196,10 +196,10 @@ changing it. Grammar quirks are in
   parent assignment's (`Infer#setter_value`). Code that looks for `name=`
   by word must search `name` (`References.setter?`).
 - **`Item#detail` is a type only for written declarations**: `@x = v` in a
-  type body and accessor defaults store the value text (`initializer?`
-  marks the first case only). Parse it before showing it as a type
-  (`TypeInfo#declared_text`); a value like `make_widget` printed as
-  `@x : make_widget` reads as an answer.
+  type body, accessor defaults, and record defaults store the value text
+  (`initializer?` marks all value-text details). Check it before showing
+  `detail` as a type (`TypeInfo#declared_text`); a value like
+  `make_widget` printed as `@x : make_widget` reads as an answer.
 - **`Node#parent` is O(depth)** (Tree-sitter walks down from the root).
   Per-node ancestor walks inside a whole-file walk are quadratic; keep a
   scope stack during the walk instead (`SemanticTokens#tokens`).

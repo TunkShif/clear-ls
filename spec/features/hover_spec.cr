@@ -248,9 +248,18 @@ describe "declaration hover" do
         @widget = make_widget
         getter items = [1, 2]
         @count : Int32 = 0
+        @missing : Missing
 
         def show
-          {@widget, @items, @count}
+          {@widget, @items, @count, @missing}
+        end
+      end
+
+      record Rec, val = make_widget
+
+      struct Rec
+        def get
+          @val
         end
       end
       CR
@@ -260,8 +269,11 @@ describe "declaration hover" do
       # The declaration types its initializer from the expression (#6
       # keeps the map-level type unknown; the use shows no type).
       c.hover!("src/app.cr", "@widget =").should contain "@widget : Widget"
-      # A written type keeps its detail.
-      c.hover!("src/app.cr", "@count}").should contain "@count : Int32"
+      # A written type keeps its detail, even one that does not resolve.
+      c.hover!("src/app.cr", "@count,").should contain "@count : Int32"
+      c.hover!("src/app.cr", "@missing}").should contain "@missing : Missing"
+      # A record default's detail is the value text, never shown as a type.
+      c.hover!("src/app.cr", "@val").should_not contain "make_widget"
     end
   end
 
@@ -566,11 +578,17 @@ describe "hover without a matching declaration" do
       class Foo
       end
 
+      module Mod
+      end
+
       al = Foo.allocate
+      m = Mod.allocate
       CR
       c.open("src/app.cr")
       c.hover!("src/app.cr", "al = ").should contain "al : Foo\n"
       c.hover!("src/app.cr", "allocate").should contain "compiler-defined (no source declaration)"
+      # Modules have no `allocate`: the call leaves `m` untyped.
+      c.hover!("src/app.cr", "m = Mod").should_not contain "m :"
     end
   end
 end

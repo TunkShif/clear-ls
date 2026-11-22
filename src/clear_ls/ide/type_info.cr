@@ -252,18 +252,16 @@ module ClearLS::IDE
     end
 
     # Restriction text of a declaration when it does not parse to a type.
-    # `detail` is a written type only for `@x : T`: `@x = v` in a type
-    # body and accessor defaults store the value text, so it is kept
-    # only when it parses as a type where it was declared.
+    # `detail` is a written type only for `@x : T`: initializer sites
+    # (`@x = v`, accessor and record defaults) store the value text, so
+    # they are skipped.
     private def declared_text(owner : Semantics::TypeId?, name : String, cvar : Bool) : String?
       owner || return nil
       map = @typing.def_map
       kind = cvar ? Items::ItemKind::ClassVar : Items::ItemKind::InstanceVar
       site = map.lookup_member(owner, name).find(&.item.kind.==(kind)) || return nil
-      detail = site.item.detail || return nil
-      decl = map.ancestors(owner).find { |a| map[a].members[name]?.try(&.includes?(site)) } || owner
-      t = Types::TypeExprParser.parse(detail, table, decl, map[decl].type_params)
-      table.unknown?(t) ? nil : detail
+      return nil if site.item.initializer?
+      site.item.detail
     end
 
     # `self` in a body: the instance type, or the metaclass inside
