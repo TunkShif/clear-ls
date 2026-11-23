@@ -2824,25 +2824,7 @@ module ClearLS::Types
     # → T = String), plus bindings inherited through generic superclasses
     # and includes such as `Indexable(T)`.
     private def generic_bindings(def_id : Semantics::TypeId, args : Array(TyId)) : Hash(String, TyId)
-      bindings = {} of String => TyId
-      info = map[def_id]
-      info.type_params.each_with_index { |p, i| bindings[p] = args[i]? || @table.unknown }
-      # Propagate through `include Enumerable(T)` / `< Base(T)` refs.
-      refs = info.include_refs.map(&.[0]) + info.superclass_refs.map(&.[0])
-      refs.each do |text|
-        next unless text.includes?('(')
-        pattern = TypeExprParser.parse(text, @table, info.namespace || Semantics::DefMap::PROGRAM, info.type_params)
-        pt = @table[pattern]
-        next unless pt.kind.named?
-        target = map[pt.def_id.not_nil!]
-        target.type_params.each_with_index do |tp, i|
-          next if bindings.has_key?(tp)
-          if a = pt.args[i]?
-            bindings[tp] = Subst.apply(@table, a, bindings)
-          end
-        end
-      end
-      bindings
+      @table.generic_bindings(def_id, args)
     end
 
     # Block arg types from `& : T, U -> R` / `&block : T -> R` restrictions,

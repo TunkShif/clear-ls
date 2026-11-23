@@ -123,6 +123,10 @@ private APP = {
       Foo.new
     end
 
+    def c : Bool
+      true
+    end
+
     def sh : Shape
       Sq.new
     end
@@ -141,6 +145,8 @@ private APP = {
 
     s = ab
     r = s.each { |x| x }
+    m = c ? Foo.new : Bar.new
+    m2 = m.each { |y| y }
     shp = sh
     ar = shp.area { |f| f }
     e = eb
@@ -165,6 +171,16 @@ describe "calls on an abstract receiver" do
       r.should contain "Char"
       r.should contain "Int32"
       r.should contain "String"
+      # The merged receiver still dispatches to every concrete descendant.
+      c.hover!("src/app.cr", "m = ").should contain "m : Base\n"
+      y = c.hover!("src/app.cr", "y }")
+      y.should contain "Char"
+      y.should contain "Int32"
+      y.should contain "String"
+      m2 = c.hover!("src/app.cr", "m2 = ")
+      m2.should contain "Char"
+      m2.should contain "Int32"
+      m2.should contain "String"
     end
   end
 

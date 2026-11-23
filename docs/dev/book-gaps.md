@@ -216,9 +216,11 @@ These are not wrong, just shaped differently from the compiler's types.
 How each is handled: [Decisions](#decisions). Implemented in step 9; the
 book's examples are marked as accepted deviations (`# cls:`).
 
-- M1: unions stay exact; completion on a union offers only methods every
-  member responds to (the non-nil members of a nilable union), and an
-  abstract def without a return type returns the join of its
+- M1: unions merge to the members' least common ancestor, as the
+  compiler does. Completion on a union offers only methods every member
+  responds to (the non-nil members of a nilable union); calls on a
+  merged abstract receiver dispatch to every concrete descendant, and
+  an abstract def without a return type returns the join of its
   implementations in concrete descendants (up to 8).
 - M2: same-size tuples and same-key named tuples merge element by
   element, as the compiler does. `t[i]`, `nt[:k]` and `a, b = t` on the
@@ -230,7 +232,7 @@ book's examples are marked as accepted deviations (`# cls:`).
 
 | ID | Example | Compiler | clear-ls |
 |---|---|---|---|
-| M1 | `cond ? Bar.new : Baz.new` (both `< Foo`), `rescue ex : A \| B` | `Foo+` (printed `Foo`), `Exception+` | `Bar \| Baz`, `A \| B` |
+| M1 | `cond ? Bar.new : Baz.new` (both `< Foo`), `rescue ex : A \| B` | `Foo+` (printed `Foo`), `Exception+` | `Foo`, `Exception` |
 | M2 | `cond ? {1, "a"} : {true, nil}`, same-key named tuples | `Tuple(Bool \| Int32, String \| Nil)` | merged, same as the compiler; other tuple unions stay unions |
 | M3 | `nn : Int32 \| Float64 = 1`, `n : Int32? = nil` | `Int32`, `Nil` (assigned type) | declared type |
 | M4 | `def f : Int32 \| String` whose body returns `1` | `Int32` | `Int32 \| String` |
@@ -264,11 +266,18 @@ These came up in the comparison but are not about inference. They stay in
 
 Agreed before step 1. Steps 7 and 8 implement them.
 
-1. **Virtual types (M1).** Keep exact unions (`Bar | Baz`) for hover and
-   narrowing. Method lookup and completion fall back to the nearest common
-   ancestor (not `Reference`/`Value`/`Int`/`Float`) when a method is not
-   on every member; an abstract parent then resolves through its
-   subclasses' implementations. `rescue ex : A | B` stays `A | B`.
+1. **Virtual types (M1).** Follow the compiler's merge: union members
+   combine to the least common ancestor, unless that ancestor is Object,
+   Reference, Value, Struct, Number, Int or Float — everywhere, written
+   unions (`as(A | B)`, `[] of A | B`, `rescue ex : A | B`) included.
+   The merged member is the plain ancestor type, not a virtual identity:
+   a non-abstract parent dispatches only to its own def (the compiler
+   would include the subclasses' overrides), and `x.class` on a merged
+   value gives the ancestor, not a virtual class. Abstract parents
+   dispatch to their concrete subclasses (up to 8). Method lookup and
+   completion still fall back to the nearest common ancestor (not
+   `Reference`/`Value`/`Int`/`Float`) when a method is not on every
+   member.
 2. **Tuple unions (M2).** Follow the compiler: same-size tuples and
    same-key named tuples merge element by element (recursively); other
    tuple unions stay unions. Indexing by a literal and destructuring

@@ -814,6 +814,93 @@ describe "Types::Infer union shape" do
     # An unknown element makes that element unknown, not the tuple.
     type_of_local(r, "open").should eq "Tuple(Int32, ?)"
   end
+
+  it "merges class types to their least common ancestor like the compiler" do
+    r = infer(<<-CR)
+      abstract class Base
+      end
+      class Foo < Base
+      end
+      class Bar < Base
+      end
+      class Deep < Foo
+      end
+      module M
+      end
+      class I1
+        include M
+      end
+      class I2
+        include M
+      end
+      abstract struct S
+      end
+      struct S1 < S
+      end
+      struct S2 < S
+      end
+      class E1 < Exception
+      end
+      class E2 < Exception
+      end
+      class G(T)
+      end
+      class G1(T) < G(T)
+      end
+      class G2(T) < G(T)
+      end
+      class Plain
+      end
+      class P1 < Plain
+      end
+      enum Color1
+        A
+      end
+      enum Color2
+        B
+      end
+      def m(c : Bool, w : Foo | Bar, i1 : I1, i2 : I2, mod : M)
+        same = c ? Foo.new : Bar.new
+        deep = c ? Deep.new : Bar.new
+        parent = c ? Plain.new : P1.new
+        arr = [Foo.new, Bar.new]
+        metas = [Foo, Bar]
+        strcts = c ? S1.new : S2.new
+        mods = c ? I1.new : I2.new
+        modl = c ? mod : I1.new
+        ints = c ? 1 : 1_i64
+        nums = c ? 1 : 1.0
+        ch = c ? 1 : 'a'
+        ss = c ? "s" : :sym
+        exs = c ? E1.new : E2.new
+        cols = c ? Color1::A : Color2::B
+        gen_same = c ? G1(Int32).new : G2(Int32).new
+        gen_diff = c ? G1(Int32).new : G2(String).new
+        with_nil = c ? Foo.new : (c ? Bar.new : nil)
+        casted = w.as(Foo | Bar)
+        of_arr = [] of Foo | Bar
+        if w.is_a?(Foo)
+          then_t = w
+        else
+          else_t = w
+        end
+      end
+      CR
+    {"same" => "Base", "deep" => "Base", "parent" => "Plain",
+     "arr" => "Array(Base)", "metas" => "Array(Base.class)",
+     "strcts" => "S", "modl" => "M", "exs" => "Exception",
+     "gen_same" => "G(Int32)", "with_nil" => "Base?", "casted" => "Base",
+     "of_arr" => "Array(Base)", "w" => "Base", "then_t" => "Foo", "else_t" => "Base"}.each do |name, ty|
+      type_of_local(r, name).should eq ty
+    end
+    # Union member order follows interning order.
+    {"mods" => ["I1 | I2", "I2 | I1"], "ints" => ["Int32 | Int64", "Int64 | Int32"],
+     "nums" => ["Int32 | Float64", "Float64 | Int32"], "ch" => ["Int32 | Char", "Char | Int32"],
+     "ss" => ["String | Symbol", "Symbol | String"], "cols" => ["Color1 | Color2", "Color2 | Color1"],
+     "gen_diff" => ["G1(Int32) | G2(String)", "G2(String) | G1(Int32)"]}.each do |name, tys|
+      tys.should contain(type_of_local(r, name))
+    end
+  end
 end
 
 describe "Types::Infer C bindings" do

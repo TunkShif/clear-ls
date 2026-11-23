@@ -33,7 +33,7 @@ rescue ex
 end
 begin
 rescue ex2 : ArgumentError | KeyError
-  __t(ex2) # cls: (ArgumentError | KeyError)  rescue unions stay exact
+  __t(ex2)
 end
 d = begin
   1

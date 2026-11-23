@@ -133,9 +133,151 @@ module ClearLS::Types
       return flat.first if flat.size == 1
       flat.sort_by! { |id| {nil_type?(id) ? 1 : 0, id.value} }
       flat = merge_tuples(flat)
+      flat = merge_ancestors(flat)
       return flat.first if flat.size == 1
       flat.sort_by! { |id| {nil_type?(id) ? 1 : 0, id.value} }
       intern(Ty.new(TyKind::Union, args: flat))
+    end
+
+    # Compiler's `type_combine`: a member merges into the first earlier
+    # member whose least common ancestor is a virtual root (`Foo | Bar` →
+    # `Base`). One pass, no re-merge afterwards.
+    private def merge_ancestors(members : Array(TyId)) : Array(TyId)
+      return members if members.count { |m| mergeable?(self[m]) } < 2
+      combined = [members[0]]
+      members[1..].each do |t2|
+        merged = false
+        combined.each_with_index do |t1, i|
+          if (l = lca(t1, t2)) && virtual_root?(l)
+            combined[i] = l
+            merged = true
+            break
+          end
+        end
+        combined << t2 unless merged
+      end
+      combined
+    end
+
+    # Can take part in ancestor merging: a named class, struct or module,
+    # or the metaclass of a named class or struct.
+    private def mergeable?(t : Ty) : Bool
+      return mergeable_named?(t) if t.kind.named?
+      t.kind.metaclass? && (inner = self[t.args[0]]).kind.named? && class_or_struct?(inner.def_id)
+    end
+
+    private def mergeable_named?(t : Ty) : Bool
+      t.kind.named? && !!(k = t.def_id) && (class_or_struct?(k) || @def_map[k].kind.module?)
+    end
+
+    private def class_or_struct?(def_id : Semantics::TypeId?) : Bool
+      !!(def_id && {Semantics::TypeKind::Class, Semantics::TypeKind::Struct}.includes?(@def_map[def_id].kind))
+    end
+
+    # The compiler's `virtual_root?`: every class but Object, Reference,
+    # Value, Struct, Number, Int and Float (for metaclasses, the instance).
+    private def virtual_root?(id : TyId) : Bool
+      t = self[id]
+      t = self[t.args[0]] if t.kind.metaclass?
+      return false unless t.kind.named?
+      !@def_map[t.def_id.not_nil!].full_name.in?("Object", "Reference", "Value", "Struct", "Number", "Int", "Float")
+    end
+
+    @lca_cache = {} of {TyId, TyId} => TyId?
+
+    # Least common ancestor of two types, or nil when they have none or
+    # cannot merge (different shapes, module only shared, enum, ...).
+    def lca(a : TyId, b : TyId) : TyId?
+      key = {a, b}
+      return @lca_cache[key] if @lca_cache.has_key?(key)
+      @lca_cache[key] = compute_lca(a, b)
+    end
+
+    private def compute_lca(a : TyId, b : TyId) : TyId?
+      ta, tb = self[a], self[b]
+      if ta.kind.metaclass? && tb.kind.metaclass?
+        ia, ib = self[ta.args[0]], self[tb.args[0]]
+        return nil unless class_or_struct?(ia.def_id) && class_or_struct?(ib.def_id)
+        inner = lca_named(ta.args[0], tb.args[0])
+        return inner && metaclass(inner)
+      end
+      return nil unless mergeable_named?(ta) && mergeable_named?(tb)
+      lca_named(a, b)
+    end
+
+    # lca of two named types: the module when one is a module type of the
+    # other, else the nearest common instantiated superclass.
+    private def lca_named(a : TyId, b : TyId) : TyId?
+      ta, tb = self[a], self[b]
+      da, db = ta.def_id.not_nil!, tb.def_id.not_nil!
+      ka, kb = @def_map[da].kind, @def_map[db].kind
+      if ka.module? || kb.module?
+        # One member IS the module; two types sharing an included module
+        # do not merge (their superclass chains only meet at Reference).
+        return a if ka.module? && @def_map.ancestors(db).includes?(da)
+        return b if kb.module? && @def_map.ancestors(da).includes?(db)
+        return nil
+      end
+      achain = instantiated_chain(da, ta.args)
+      bchain = instantiated_chain(db, tb.args).to_set
+      achain.each do |(d, args)|
+        return named(d, args) if bchain.includes?({d, args})
+      end
+      nil
+    end
+
+    # The type and its superclasses as (def_id, concrete args) pairs,
+    # each superclass's params instantiated from the subclass's.
+    private def instantiated_chain(def_id : Semantics::TypeId, args : Array(TyId)) : Array({Semantics::TypeId, Array(TyId)})
+      chain = [{def_id, args}]
+      seen = Set{def_id}
+      cur_id, cur_args = def_id, args
+      # Cyclic superclasses (half-typed code) end the chain.
+      while (sup = @def_map.superclass(cur_id)) && seen.add?(sup)
+        sup_args = superclass_args(cur_id, cur_args, sup) || @def_map[sup].type_params.map { unknown }
+        chain << {sup, sup_args}
+        cur_id, cur_args = sup, sup_args
+      end
+      chain
+    end
+
+    # Args the superclass declaration gives *sup*'s params, in terms of
+    # *def_id*'s args (`G1(Int32) < G(T)` → `[Int32]`).
+    private def superclass_args(def_id : Semantics::TypeId, args : Array(TyId), sup : Semantics::TypeId) : Array(TyId)?
+      info = @def_map[def_id]
+      bindings = generic_bindings(def_id, args)
+      info.superclass_refs.each do |(text, _)|
+        p = TypeExprParser.parse(text, self, info.namespace || Semantics::DefMap::PROGRAM, info.type_params)
+        pt = self[p]
+        next unless pt.kind.named? && pt.def_id == sup
+        return pt.args.map { |a| Subst.apply(self, a, bindings) }
+      end
+      nil
+    end
+
+    # Generic params of *def_id* bound to *args* (`Array(T)` + `[String]`
+    # → T = String), plus bindings inherited through generic superclasses
+    # and includes such as `Indexable(T)`.
+    def generic_bindings(def_id : Semantics::TypeId, args : Array(TyId)) : Hash(String, TyId)
+      bindings = {} of String => TyId
+      info = @def_map[def_id]
+      info.type_params.each_with_index { |p, i| bindings[p] = args[i]? || unknown }
+      # Propagate through `include Enumerable(T)` / `< Base(T)` refs.
+      refs = info.include_refs.map(&.[0]) + info.superclass_refs.map(&.[0])
+      refs.each do |text|
+        next unless text.includes?('(')
+        pattern = TypeExprParser.parse(text, self, info.namespace || Semantics::DefMap::PROGRAM, info.type_params)
+        pt = self[pattern]
+        next unless pt.kind.named?
+        target = @def_map[pt.def_id.not_nil!]
+        target.type_params.each_with_index do |tp, i|
+          next if bindings.has_key?(tp)
+          if a = pt.args[i]?
+            bindings[tp] = Subst.apply(self, a, bindings)
+          end
+        end
+      end
+      bindings
     end
 
     # Same-size tuples merge element by element and same-key named tuples
