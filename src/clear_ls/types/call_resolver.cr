@@ -427,11 +427,9 @@ module ClearLS::Types
     # Nominal type of a structural type (`{Int32}` is a `Tuple`).
     private def def_of(t : Ty) : Semantics::TypeId?
       case t.kind
-      when .named?       then t.def_id
-      when .tuple?       then map.lookup_path("::Tuple")
-      when .named_tuple? then map.lookup_path("::NamedTuple")
-      when .proc?        then map.lookup_path("::Proc")
-      when .metaclass?   then map.lookup_path("::Class")
+      when .named?     then t.def_id
+      when .metaclass? then map.lookup_path("::Class")
+      else                  Types.structural_def(map, t)
       end
     end
 

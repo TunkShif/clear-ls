@@ -2166,7 +2166,7 @@ module ClearLS::Types
       @table.metaclass(@table.union([a.args[0], b.args[0]]))
     end
 
-    # Methods the compiler defines without source: `Proc#call`, `#arity`,
+    # Methods the compiler defines without source: `Proc#call` (and `#[]`), `#arity`,
     # `T.allocate` on class/struct metaclasses.
     # (Enum member predicates are items: `Items::Lower#enum_predicates`.)
     private def generated_method(recv : TyId, name : String, args : Array(TyId)) : TyId?
@@ -2183,7 +2183,7 @@ module ClearLS::Types
       if name.in?("call", "arity") && t.kind.named? && (d = t.def_id) && (target = typedef_target(d))
         t = @table[target]
       end
-      if t.kind.proc? && name == "call"
+      if t.kind.proc? && name.in?("call", "[]")
         return t.args.last
       end
       if t.kind.proc? && name == "arity"
@@ -2224,6 +2224,13 @@ module ClearLS::Types
       end
       case t.kind
       when .tuple?
+        if args.empty? && e.block.nil?
+          case name
+          when "size"  then return @table.named!("Int32")
+          when "first" then return t.args[0] unless t.args.empty?
+          when "last"  then return t.args.last unless t.args.empty?
+          end
+        end
         # `t[0]` with a literal index: that element (the compiler types
         # tuple indexing by literal per element).
         if name.in?("[]", "[]?", "at") && e.children.size == 1
@@ -2238,6 +2245,13 @@ module ClearLS::Types
           return union_or_unknown(t.args) if name == "[]"
         end
       when .named_tuple?
+        if args.empty? && e.block.nil?
+          case name
+          when "size"   then return @table.named!("Int32")
+          when "keys"   then return @table.tuple(Array.new(t.args.size) { @table.named!("Symbol") })
+          when "values" then return @table.tuple(t.args)
+          end
+        end
         # `nt[:x]` / `nt["x"]` with a literal key.
         if name.in?("[]", "[]?") && e.children.size == 1
           arg = @body.expr(e.children[0])
@@ -2611,6 +2625,18 @@ module ClearLS::Types
         when .named?
           def_id = t.def_id.not_nil!
           bindings = generic_bindings(def_id, t.args)
+          map.lookup_member(def_id, name).each do |site|
+            next unless site.item.kind.def? || site.item.kind.macro?
+            ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
+          end
+        when .tuple?, .named_tuple?, .proc?
+          # Structural types resolve through their nominal type
+          # (`{Int32}` → `Tuple`). Splat type params cannot be bound
+          # positionally, so own params stay unknown — except `Proc`'s
+          # `R`, which is the proc type's last arg.
+          def_id = Types.structural_def(map, t) || next
+          bindings = generic_bindings(def_id, [] of TyId)
+          bindings["R"] = t.args.last if t.kind.proc? && !t.args.empty?
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)

@@ -394,10 +394,9 @@ module ClearLS::IDE
         owner, class_side = case t.kind
                             when .named?     then {t.def_id.not_nil!, false}
                             when .metaclass? then table[t.args[0]].def_id.try { |d| {d, true} } || next
-                            when .tuple?, .named_tuple?
-                              {map.lookup_path("::Tuple") || next, false}
-                            when .proc? then {map.lookup_path("::Proc") || next, false}
-                            else             next
+                            when .tuple?, .named_tuple?, .proc?
+                              {Types.structural_def(map, t) || next, false}
+                            else next
                             end
         ancestors = map.ancestors(owner)
         ancestors.each_with_index do |anc, depth|
@@ -523,10 +522,9 @@ module ClearLS::IDE
       map = @typing.def_map
       t = table[member]
       owner = case t.kind
-              when .named?                then t.def_id
-              when .metaclass?            then table[t.args[0]].def_id
-              when .tuple?, .named_tuple? then map.lookup_path("::Tuple")
-              when .proc?                 then map.lookup_path("::Proc")
+              when .named?                        then t.def_id
+              when .metaclass?                    then table[t.args[0]].def_id
+              when .tuple?, .named_tuple?, .proc? then Types.structural_def(map, t)
               end
       return true unless owner
       key = t.kind.metaclass? ? "self.#{name}" : name

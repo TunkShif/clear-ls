@@ -104,12 +104,10 @@ module ClearLS::IDE
       table = @typing.table
       ty = table[t]
       case ty.kind
-      when .named?       then ids << ty.def_id.not_nil!
-      when .union?       then ty.args.each { |a| collect_type_ids(a, ids) }
-      when .metaclass?   then collect_type_ids(ty.args[0], ids)
-      when .tuple?       then map.lookup_path("::Tuple").try { |id| ids << id }
-      when .named_tuple? then map.lookup_path("::NamedTuple").try { |id| ids << id }
-      when .proc?        then map.lookup_path("::Proc").try { |id| ids << id }
+      when .named?     then ids << ty.def_id.not_nil!
+      when .union?     then ty.args.each { |a| collect_type_ids(a, ids) }
+      when .metaclass? then collect_type_ids(ty.args[0], ids)
+      else                  Types.structural_def(map, ty).try { |id| ids << id }
       end
     end
 
