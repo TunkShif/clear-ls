@@ -83,6 +83,13 @@ module ClearLS
     @dir_aliases = [] of {String, String}
     @file_aliases = {} of String => String
 
+    # The URI a client opened each document with (didOpen's raw
+    # spelling). Responses name an open document with it instead of the
+    # canonical name: a canonicalised `file://`, a symlinked or
+    # double-slashed path is a URI the client cannot match to its
+    # buffer.
+    @client_uris = {} of FileId => String
+
     # Interns files under *from* (a directory) as under *to*. Files
     # already interned under *from* (a buffer opened before its folder
     # was added) keep their id under the new name.
@@ -140,6 +147,29 @@ module ClearLS
       @uris[id.value]
     end
 
+    # didOpen records the spelling the client opened *uri* with, before
+    # `canonical_uri` rewrites it. Only used for answers to the client;
+    # internally the canonical name stays the id.
+    def remember_client_uri(uri : String) : Nil
+      @client_uris[id_for(uri)] = uri
+    end
+
+    # The URI to send the client for *id*: the spelling it was opened
+    # with while open, else the canonical name.
+    def client_uri(id : FileId) : String
+      @client_uris[id]? || uri(id)
+    end
+
+    # `client_uri` for a URI string (of a not-necessarily-open file).
+    def client_uri(uri : String) : String
+      key = canonical_uri(uri)
+      if id = @ids[key]?
+        client_uri(id)
+      else
+        key
+      end
+    end
+
     # Current state of a file, or `nil` if neither open nor loaded.
     def file?(uri : String) : FileState?
       @ids[canonical_uri(uri)]?.try { |id| @files[id]? }
@@ -186,6 +216,7 @@ module ClearLS
     # textDocument/didClose: drop the overlay and fall back to disk.
     def close(uri : String) : Nil
       id = id_for(uri)
+      @client_uris.delete(id)
       return unless @files[id]?.try(&.overlay?)
       @files.delete(id)
       if disk = @disk[id]?
@@ -241,7 +272,11 @@ module ClearLS
     def self.normalize_uri(uri : String) : String
       parsed = URI.parse(uri)
       return uri unless parsed.scheme == "file"
-      path = Path.posix(URI.decode(parsed.path)).normalize.to_s
+      decoded = URI.decode(parsed.path)
+      # No path to normalise (`file://`, `file:relative.cr`): keep the
+      # spelling, an invented `file:///` is the path `/`.
+      return uri if decoded.empty? || !decoded.starts_with?('/')
+      path = Path.posix(decoded).normalize.to_s
       URI.new(scheme: "file", host: parsed.host || "", path: URI.encode_path(path)).to_s
     rescue URI::Error
       uri
@@ -255,6 +290,7 @@ module ClearLS
       parsed = URI.parse(uri)
       return nil unless parsed.scheme == "file"
       path = URI.decode(parsed.path)
+      return nil if path.empty? || !path.starts_with?('/')
       path.includes?("//") ? path.squeeze('/') : path
     rescue URI::Error
       nil

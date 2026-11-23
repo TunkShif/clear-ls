@@ -100,4 +100,25 @@ describe VFS do
     r2 = vfs.change("file:///a.cr", 2, [{nil, nil, "b"}], PositionEncoding::UTF16).revision
     r2.should be > r1
   end
+
+  it "keeps pathless and relative file URIs as sent" do
+    VFS.normalize_uri("file://").should eq "file://"
+    VFS.path_for("file://").should be_nil
+    VFS.normalize_uri("file:relative.cr").should eq "file:relative.cr"
+    VFS.path_for("file:relative.cr").should be_nil
+    VFS.normalize_uri("file:///").should eq "file:///"
+    VFS.path_for("file:///").should eq "/"
+    VFS.normalize_uri("file:///.").should eq "file:///"
+  end
+
+  it "answers an open document under the client's spelling" do
+    vfs = VFS.new
+    vfs.remember_client_uri("file:///tmp//x.cr")
+    state = vfs.open("file:///tmp/x.cr", "x", 1)
+    vfs.client_uri(state.id).should eq "file:///tmp//x.cr"
+    vfs.client_uri("file:///tmp/x.cr").should eq "file:///tmp//x.cr"
+    vfs.close("file:///tmp/x.cr")
+    vfs.client_uri(state.id).should eq "file:///tmp/x.cr"
+    vfs.client_uri("file:///tmp/x.cr").should eq "file:///tmp/x.cr"
+  end
 end

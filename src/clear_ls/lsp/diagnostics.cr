@@ -333,7 +333,7 @@ module ClearLS::LSP
     private def publish_problems(file : String, problems : Array(Compiler::Problem)) : Nil
       lines = File.file?(file) ? LineIndex.new(File.read(file)) : LineIndex.new("")
       diagnostics = problems.map { |p| diagnostic_json(p, lines) }
-      uri = @vfs.canonical_uri(VFS.uri_for(file))
+      uri = @vfs.client_uri(VFS.uri_for(file))
       key = File.realpath(file) rescue file
       if (old = @published_uris[key]?) && old != uri
         @transport.write(JsonRpc.notification("textDocument/publishDiagnostics", {uri: old, diagnostics: [] of String}))
@@ -349,7 +349,7 @@ module ClearLS::LSP
       related = p.trace.compact_map do |f|
         next if f.message == Compiler::Output::MACRO_FRAME && f.file == p.file && f.line == p.frame.line
         index = f.file == p.file ? lines : (File.file?(f.file) ? LineIndex.new(File.read(f.file)) : next)
-        {location: {uri: @vfs.canonical_uri(VFS.uri_for(f.file)), range: frame_range(f, index)}, message: f.message}
+        {location: {uri: @vfs.client_uri(VFS.uri_for(f.file)), range: frame_range(f, index)}, message: f.message}
       end
       {
         range:              frame_range(p.frame, lines),

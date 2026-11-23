@@ -27,7 +27,7 @@ module ClearLS::LSP
           actions << JSON.parse({
             title: r.title,
             kind:  "refactor.rewrite",
-            edit:  {changes: {state.uri => [{range: range_json(state, r.range), newText: r.text}]}},
+            edit:  {changes: {@vfs.client_uri(state.id) => [{range: range_json(state, r.range), newText: r.text}]}},
           }.to_json)
         when String
           actions << JSON.parse({title: "Convert block form", kind: "refactor.rewrite", disabled: {reason: r}}.to_json)
@@ -38,7 +38,7 @@ module ClearLS::LSP
         next unless d["source"]?.try(&.as_s?) == "crystal"
         message = d["message"]?.try(&.as_s?) || next
         if m = message.match(/Did you mean '([^']+)'\?/)
-          actions << quick_fix("Replace with '#{m[1]}'", d, state.uri, d["range"], m[1], preferred: true)
+          actions << quick_fix("Replace with '#{m[1]}'", d, @vfs.client_uri(state.id), d["range"], m[1], preferred: true)
         end
         if m = message.match(/\Aundefined constant ([A-Z][\w:]*)/)
           require_actions(state, m[1]).each { |a| actions << a.merge_diagnostic(d) }
@@ -73,7 +73,7 @@ module ClearLS::LSP
         next unless entry.items.items.any? { |i| (i.kind.namespace? || i.kind.alias? || i.kind.constant?) && (i.header.try(&.path.first?) || i.name) == head }
         rel = Path[entry.path].relative_to(dir).to_s.rchop(".cr")
         rel = "./#{rel}" unless rel.starts_with?('.')
-        found << RequireAction.new(%(Add require "#{rel}"), state.uri, require_insert(state), %(require "#{rel}"\n))
+        found << RequireAction.new(%(Add require "#{rel}"), @vfs.client_uri(state.id), require_insert(state), %(require "#{rel}"\n))
       end
       found.sort_by(&.title).first(5)
     end

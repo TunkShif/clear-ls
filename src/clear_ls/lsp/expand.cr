@@ -65,7 +65,7 @@ module ClearLS::LSP
             {
               name:     m["name"].as_s,
               location: {
-                uri:   VFS.uri_for(impl["filename"].as_s),
+                uri:   @vfs.client_uri(VFS.uri_for(impl["filename"].as_s)),
                 range: {start: {line: line, character: col}, end: {line: line, character: col}},
               },
             }

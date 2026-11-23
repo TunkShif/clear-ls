@@ -255,6 +255,8 @@ describe "multi-root workspaces" do
       with_link(c) do |link|
         doc = VFS.uri_for(File.join(link, "tool/src/tool.cr"))
         definition_as(c, doc, "tool/src/tool.cr", "Dep.v2", 4).should eq [c.uri("tool/lib/dep/src/dep.cr")]
+        # The buffer itself keeps the name the client opened it with.
+        c.locations_at("textDocument/definition", doc, c.pos("tool/src/tool.cr", "Widget.new.tool_only", 11)).map(&.uri).should eq [doc]
         c.request("workspace/symbol", {query: "tool_only"}).as_a.size.should eq 1
       end
     end
@@ -326,7 +328,7 @@ describe "multi-root workspaces" do
     names = [VFS.uri_for(real), c.uri("tool/src/tool.cr")]
     # Diagnostics as a client that keys them by URI sees them.
     last = ->(name : String) { c.notifications("textDocument/publishDiagnostics").reverse.find { |n| n["uri"].as_s == name }.try(&.["diagnostics"].as_a) }
-    errors = -> { names.flat_map { |n| last.call(n) || [] of JSON::Any }.map(&.["message"].as_s) }
+    errors = -> { (last.call(names[0]) || [] of JSON::Any).map(&.["message"].as_s) }
     c.wait_compiler
     c.notify("textDocument/didOpen", {textDocument: {uri: names[0], languageId: "crystal", version: 1, text: File.read(real)}})
     c.wait_compiler

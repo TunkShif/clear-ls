@@ -162,10 +162,10 @@ module ClearLS::LSP
       a = analysis(state)
       paths = a.require_definitions(off)
       unless paths.empty?
-        return paths.map { |path| {uri: VFS.uri_for(path), range: {start: {line: 0, character: 0}, end: {line: 0, character: 0}}} }
+        return paths.map { |path| {uri: @vfs.client_uri(VFS.uri_for(path)), range: {start: {line: 0, character: 0}, end: {line: 0, character: 0}}} }
       end
       if r = locals(state).definition(off)
-        return [{uri: state.uri, range: range_json(state, r)}]
+        return [{uri: @vfs.client_uri(state.id), range: range_json(state, r)}]
       end
       ivars = type_info(state).ivar_definitions(off)
       unless ivars.empty?
@@ -219,7 +219,7 @@ module ClearLS::LSP
     private def document_link(params : JSON::Any)
       state = document(params)
       analysis(state).document_links.map do |l|
-        {range: range_json(state, l.range), target: VFS.uri_for(l.target)}
+        {range: range_json(state, l.range), target: @vfs.client_uri(VFS.uri_for(l.target))}
       end
     end
 
@@ -255,7 +255,7 @@ module ClearLS::LSP
       include_decl = params.dig?("context", "includeDeclaration").try(&.as_bool) != false
       local = def_name_at?(state, off) ? [] of HIR::Reference : locals(state).references(off, include_decl)
       unless local.empty?
-        return local.map { |r| {uri: state.uri, range: range_json(state, r.range)} }
+        return local.map { |r| {uri: @vfs.client_uri(state.id), range: range_json(state, r.range)} }
       end
       refs = workspace_references(state, off) || return [] of Nil
       refs.compact_map do |r|
@@ -328,7 +328,7 @@ module ClearLS::LSP
         end
         edits = locals(state).rename(off, new_name) ||
                 raise ResponseError.new(ErrorCode::InvalidRequest, "cannot rename this symbol")
-        return {changes: {state.uri => edits.map { |(r, t)| {range: range_json(state, r), newText: t} }}}
+        return {changes: {@vfs.client_uri(state.id) => edits.map { |(r, t)| {range: range_json(state, r), newText: t} }}}
       end
       plan = rename_plan(state, off, new_name)
       if err = plan.error
@@ -505,7 +505,7 @@ module ClearLS::LSP
         name:           File.basename(path),
         kind:           1, # File
         detail:         "top level",
-        uri:            state.uri,
+        uri:            @vfs.client_uri(state.id),
         range:          range_json(state, TextRange.new(0_u32, state.text.bytesize.to_u32)),
         selectionRange: range_json(state, TextRange.new(0_u32, 0_u32)),
         data:           {start: -1},
@@ -563,8 +563,8 @@ module ClearLS::LSP
 
     # *map*: the DefMap the item's owner TypeId comes from.
     private def call_item_json(item : IDE::CallItem, map : Semantics::DefMap)
-      uri = @vfs.uri(item.site.file)
-      state = @vfs.file?(uri) || @vfs.load(uri) || return nil
+      uri = @vfs.client_uri(item.site.file)
+      state = @vfs.file?(@vfs.uri(item.site.file)) || @vfs.load(@vfs.uri(item.site.file)) || return nil
       it = item.site.item
       owner = map[item.owner].full_name
       {
@@ -681,7 +681,7 @@ module ClearLS::LSP
     # Converts using the target file's text: open buffer, else disk.
     private def location_json(loc : IDE::Location)
       index = @vfs.line_index_for(loc.file) || return nil
-      {uri: @vfs.uri(loc.file), range: range_json(index, loc.range)}
+      {uri: @vfs.client_uri(loc.file), range: range_json(index, loc.range)}
     end
   end
 end

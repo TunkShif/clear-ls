@@ -156,7 +156,10 @@ module ClearLS::LSP
     private def canonicalize(msg : Message) : Nil
       doc = msg.params.as_h?.try(&.["textDocument"]?).try(&.as_h?) || return
       uri = doc["uri"]?.try(&.as_s?) || return
-      alias_document(uri) if msg.method == "textDocument/didOpen"
+      if msg.method == "textDocument/didOpen"
+        alias_document(uri)
+        @vfs.remember_client_uri(uri)
+      end
       canonical = @vfs.canonical_uri(uri)
       doc["uri"] = JSON::Any.new(canonical) unless canonical == uri
     end
