@@ -228,6 +228,7 @@ module ClearLS::Workspace
     # its closure. Its files are indexed on first use.
     private def nested_view(root : String, file : FileId) : View?
       view = @nested_views[root] ||= begin
+        # The nested project's own resolver stays disk-only.
         nested = Project.new(root, [] of String, nil, nil, @project.target_triple)
         paths = nested.program_roots
         load_missing(paths)
@@ -543,6 +544,11 @@ module ClearLS::Workspace
     # Re-lowers an open/changed file from its current VFS state. Returns true
     # when declarations changed (DefMap invalidated).
     def update(state : FileState) : Bool
+      # An open buffer with no disk file counts as an existing file for
+      # requires: update the resolver's set before this file's own
+      # requires are computed, and re-resolve the other entries once the
+      # entry is stored (below).
+      unsaved_changed = sync_unsaved(state)
       path = VFS.path_for(state.uri) || state.uri
       @words[state.id] = Index.words(state.text) unless library_path?(path)
       items = Items::Lower.lower(state.tree)
@@ -559,8 +565,18 @@ module ClearLS::Workspace
         old = old.not_nil!
         old.items.move_to(items)
         @entries[state.id] = Entry.new(path, old.items, old.fingerprint, entry.requires)
-        each_map(&.positions_changed)
+        # The fingerprint covers the require strings, not what they
+        # resolve to: new targets (an appeared file, an opened buffer)
+        # still invalidate the maps.
+        if entry.requires != old.requires
+          invalidate_maps
+          load_missing(entry.requires)
+          changed = true
+        else
+          each_map(&.positions_changed)
+        end
       end
+      changed = rerequire_entries || changed if unsaved_changed
       changed
     end
 
@@ -568,6 +584,51 @@ module ClearLS::Workspace
     def remove(file : FileId) : Nil
       @words.delete(file)
       invalidate_maps if @entries.delete(file)
+      drop_unsaved(file)
+    end
+
+    # Keeps `resolver.unsaved` at the open buffers without a disk file.
+    # True when membership changed (callers then re-resolve requires).
+    private def sync_unsaved(state : FileState) : Bool
+      path = VFS.path_for(state.uri) || return false
+      unsaved = @project.resolver.unsaved
+      member = state.overlay? && !File.file?(path)
+      return false if unsaved.includes?(path) == member
+      @project.resolver.unsaved = member ? unsaved.dup.add(path) : unsaved.dup.tap(&.delete(path))
+      true
+    end
+
+    # *file* (just closed or deleted) is no longer an unsaved buffer.
+    private def drop_unsaved(file : FileId) : Nil
+      path = VFS.path_for(@vfs.uri(file)) || return
+      unsaved = @project.resolver.unsaved
+      return unless unsaved.includes?(path)
+      @project.resolver.unsaved = unsaved.dup.tap(&.delete(path))
+      rerequire_entries
+    end
+
+    # Recomputes `Entry#requires` of every workspace file (the resolver's
+    # unsaved set changed what requires resolve to). Entries keep their
+    # items and fingerprint; new targets are indexed.
+    private def rerequire_entries : Bool
+      changed = [] of String
+      found = false
+      @entries.each do |id, e|
+        next if library_path?(e.path)
+        reqs = [] of String
+        e.items.requires.each do |r|
+          next if Items::Cond.all(r.conditions, @project.flags) == false
+          reqs.concat(@project.resolver.resolve(r.path, e.path))
+        end
+        next if reqs == e.requires
+        @entries[id] = Entry.new(e.path, e.items, e.fingerprint, reqs)
+        changed.concat(reqs)
+        found = true
+      end
+      return false unless found
+      invalidate_maps
+      load_missing(changed.uniq)
+      true
     end
 
     WORD = /[A-Za-z_][A-Za-z0-9_]*[?!=]?/

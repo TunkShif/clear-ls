@@ -49,6 +49,24 @@ describe RequireResolver do
       r.resolve("./missing", from).should be_empty
     end
   end
+
+  it "resolves unsaved open buffers as files" do
+    with_project({
+      "src/app.cr"   => "",
+      "src/dir/a.cr" => "",
+    }) do |root|
+      r = RequireResolver.new([File.join(root, "lib")])
+      from = File.join(root, "src/app.cr")
+      extra = File.join(root, "src/extra.cr")
+      r.resolve("./extra", from).should be_empty
+      r.unsaved = Set{extra}
+      r.resolve("./extra", from).should eq [extra]
+      # A glob finds an unsaved buffer in an existing directory.
+      b = File.join(root, "src/dir/b.cr")
+      r.unsaved = Set{extra, b}
+      r.resolve("./dir/*", from).should eq [File.join(root, "src/dir/a.cr"), b]
+    end
+  end
 end
 
 describe Index do

@@ -11,6 +11,12 @@ module ClearLS::Workspace
   class RequireResolver
     getter entries : Array(String)
 
+    # Absolute paths of open buffers with no disk file; an open buffer
+    # counts as an existing file. Replaced wholesale by the indexing
+    # fiber, never mutated in place, so parallel index workers can read
+    # it without synchronising.
+    property unsaved : Set(String) = Set(String).new
+
     # *entries* are absolute directories; relative `CRYSTAL_PATH` entries
     # such as `lib` should be expanded against the project root first.
     def initialize(@entries : Array(String))
@@ -41,7 +47,7 @@ module ClearLS::Workspace
       end
       each_expansion(filename, dir) do |candidate|
         full = File.expand_path(candidate)
-        return [full] if File.file?(full)
+        return [full] if File.file?(full) || @unsaved.includes?(full)
       end
       nil
     end
@@ -77,6 +83,12 @@ module ClearLS::Workspace
         elsif name.ends_with?(".cr")
           own << File.expand_path(full)
         end
+      end
+      # Unsaved open buffers in this directory count too (one in a
+      # directory that does not exist on disk is not found).
+      expanded = File.expand_path(dir).rchop('/')
+      @unsaved.each do |path|
+        own << path if File.dirname(path) == expanded && path.ends_with?(".cr") && !own.includes?(path)
       end
       files.concat(own.sort!)
       subdirs.sort!.each { |d| gather(d, files, recursive) }
