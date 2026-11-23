@@ -1774,16 +1774,13 @@ module ClearLS::Types
         @env.reject! { |k, _| k_in_scope?(k, e.scope) }
       end
       owner = cfg.closure_owner[id]?.try { |o| @body.expr(o) }
-      param_types = owner && owner.kind.call? ? closure_param_types(owner) : [] of TyId
+      args = block_args(e)
+      param_types = owner && owner.kind.call? ? closure_param_types(owner, args.size) : [] of TyId
       if owner && owner.kind.call? && (ws = with_self_of(owner))
         @block_self[id] = ws
       end
       if e.syntax.implicit_object_call?
         @implicit_args[id] = param_types[0]? || @table.unknown
-      end
-      args = block_args(e)
-      if param_types.size == 1 && args.size > 1 && @table[param_types[0]].kind.tuple?
-        param_types = @table[param_types[0]].args
       end
       splat_at = args.index { |b| splat_binding?(b) }
       args.each_with_index do |b, i|
@@ -1858,7 +1855,7 @@ module ClearLS::Types
     end
 
     # Block arg types for a call's block.
-    private def closure_param_types(call : HIR::Expr) : Array(TyId)
+    private def closure_param_types(call : HIR::Expr, arity : Int32) : Array(TyId)
       name = call.name || return [] of TyId
       recv_t = call.receiver.try { |r| operand(r) }
       return [] of TyId if name.in?("as", "as?")
@@ -1866,7 +1863,22 @@ module ClearLS::Types
       # The block's value from the previous closure iteration feeds yield
       # summaries whose arguments depend on it (`reduce(memo) { |acc, x| }`).
       block_ret = call.block.try { |b| block_value(b) }
-      block_types_for(resolve_call(call).candidates, block_ret)
+      res = resolve_call(call)
+      # A union receiver dispatches to every member at runtime, so each
+      # block arg is the join over the targets, unpacked per target so
+      # `|k, v|` over `{K, A} | {K, B}` still splits.
+      if res.kind.multiple_runtime_targets?
+        rows = res.candidates.map { |c| unpack(block_types_for([c], block_ret), arity) }
+        return [] of TyId if rows.any?(&.empty?)
+        n = rows.map(&.size).max? || 0
+        return (0...n).map { |i| union_or_unknown(rows.map { |r| r[i]? || @table.unknown }) }
+      end
+      unpack(block_types_for(res.candidates, block_ret), arity)
+    end
+
+    # One tuple yielded to `|k, v|` unpacks into the block's bindings.
+    private def unpack(ts : Array(TyId), arity : Int32) : Array(TyId)
+      ts.size == 1 && arity > 1 && @table[ts[0]].kind.tuple? ? @table[ts[0]].args : ts
     end
 
     # -- calls --------------------------------------------------------------------
