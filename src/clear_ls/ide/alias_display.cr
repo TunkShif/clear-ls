@@ -92,26 +92,38 @@ module ClearLS::IDE
         ty.args.each_with_index { |a, i| io << ", " if i > 0; used |= spell(a, tags, io) }
         io << ')'
         used
-      when .tuple?, .named_tuple?
+      when .tuple?
         used = false
-        io << '{'
+        io << "Tuple("
         ty.args.each_with_index do |a, i|
           io << ", " if i > 0
-          io << ty.names[i] << ": " if ty.kind.named_tuple?
           used |= spell(a, tags, io)
         end
-        io << '}'
+        io << ')'
+        used
+      when .named_tuple?
+        used = false
+        io << "NamedTuple("
+        ty.args.each_with_index do |a, i|
+          io << ", " if i > 0
+          Types::TypeTable.write_named_key(ty.names[i], io)
+          io << ": "
+          used |= spell(a, tags, io)
+        end
+        io << ')'
         used
       when .proc?
         used = false
-        params = ty.args[0...-1]
-        params.each_with_index { |a, i| io << ", " if i > 0; used |= spell(a, tags, io) }
-        io << ' ' unless params.empty?
-        io << "-> "
-        used | spell(ty.args.last, tags, io)
+        io << "Proc("
+        ty.args.each_with_index do |a, i|
+          io << ", " if i > 0
+          used |= spell_proc_arg(a, tags, io)
+        end
+        io << ')'
+        used
       when .metaclass?
         inner = table[ty.args[0]]
-        paren = inner.kind.union? || inner.kind.proc?
+        paren = inner.kind.union?
         io << '(' if paren
         used = spell(ty.args[0], tags, io)
         io << ')' if paren
@@ -121,6 +133,18 @@ module ClearLS::IDE
         io << table.to_s(t)
         false
       end
+    end
+
+    # A union arg inside `Proc(...)` is parenthesised and spells all of
+    # `X | Nil`, not `X?`.
+    private def spell_proc_arg(a : Types::TyId, tags : Tags, io : IO) : Bool
+      ty = table[a]
+      return spell(a, tags, io) unless ty.kind.union?
+      used = false
+      io << '('
+      ty.args.each_with_index { |m, i| io << " | " if i > 0; used |= spell(m, tags, io) }
+      io << ')'
+      used
     end
 
     # A union whose members include a tagged union alias's members
@@ -151,11 +175,7 @@ module ClearLS::IDE
         end
       end
       if nil_part && rest.size == 1
-        single = rest[0]
-        paren = (m = single[0]) && table[m].kind.proc?
-        io << '(' if paren
-        write.call(single)
-        io << ')' if paren
+        write.call(rest[0])
         io << '?'
       else
         parts.each_with_index { |p, i| io << " | " if i > 0; write.call(p) }

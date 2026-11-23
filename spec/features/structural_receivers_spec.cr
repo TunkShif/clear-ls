@@ -43,8 +43,8 @@ describe "structural receivers (Tuple / NamedTuple / Proc)", tags: "slow" do
       {
         {"c = ", "Int32"},
         {"n = ", "Int32"},
-        {"a = ", "{Symbol, Symbol}"},
-        {"v = ", "{String, Int32}"},
+        {"a = ", "Tuple(Symbol, Symbol)"},
+        {"v = ", "Tuple(String, Int32)"},
         {"f = ", "Int32"},
         {"l = ", "String"},
         {"d = ", "Int32"},
@@ -57,7 +57,7 @@ describe "structural receivers (Tuple / NamedTuple / Proc)", tags: "slow" do
       end
 
       c.hover!("src/main.cr", "m = ").should_not contain "m : Array(Int32)\n"
-      c.hover!("src/main.cr", "y = ").should contain "y : {Int32}\n"
+      c.hover!("src/main.cr", "y = ").should contain "y : Tuple(Int32)\n"
     ensure
       c.try(&.cleanup)
     end

@@ -52,7 +52,7 @@ describe "blocks on union receivers" do
       v2.should eq v.gsub("v :", "v2 :")
       # Same-size tuples merge element by element before the join, so one
       # block arg gets the merged tuple.
-      c.hover!("src/app.cr", "kv }").should contain "kv : {String, Int32 | Bool}\n"
+      c.hover!("src/app.cr", "kv }").should contain "kv : Tuple(String, Int32 | Bool)\n"
       # Non-union control: a plain Hash#each.
       c.hover!("src/app.cr", "v3 }").should contain "v3 : Int32\n"
     end

@@ -61,15 +61,26 @@ describe Types::TypeExprParser do
     p.call("Int32").should eq "Int32"
     p.call("Array(String)?").should eq "Array(String)?"
     p.call("Int32 | String | Nil").should eq "Int32 | String | Nil"
-    p.call("{Int32, String}").should eq "{Int32, String}"
-    p.call("{a: Int32, b: String}").should eq "{a: Int32, b: String}"
-    p.call("Int32, String -> Bool").should eq "Int32, String -> Bool"
-    p.call("-> Nil").should eq "-> Nil"
+    p.call("{Int32, String}").should eq "Tuple(Int32, String)"
+    p.call("{a: Int32, b: String}").should eq "NamedTuple(a: Int32, b: String)"
+    p.call("Tuple()").should eq "Tuple()"
+    p.call("NamedTuple(a: Int32, \"b c\": String)").should eq "NamedTuple(a: Int32, \"b c\": String)"
+    p.call("Proc(Nil)").should eq "Proc(Nil)"
+    p.call("Int32, String -> Bool").should eq "Proc(Int32, String, Bool)"
+    p.call("-> Nil").should eq "Proc(Nil)"
     p.call("Hash(String, Array(T))").should eq "Hash(String, Array(T))"
     p.call("Int32.class").should eq "Int32.class"
     p.call("UInt8*").should eq "Pointer(UInt8)"
     p.call("Missing::Type").should eq "?"
-    p.call("(Int32 -> Nil)?").should eq "(Int32 -> Nil)?"
+    p.call("(Int32 -> Nil)?").should eq "Proc(Int32, Nil)?"
+    # Displayed types parse back to the same type.
+    int, str = t.named!("Int32"), t.named!("String")
+    [t.tuple([] of Types::TyId),
+     t.tuple([int, t.tuple([int, t.union([str, t.named!("Symbol")])])]),
+     t.named_tuple(["a", "b c"], [int, str]),
+     t.proc([t.union([int, str])], t.named!("Nil"))].each do |ty|
+      Types::TypeExprParser.parse(t.to_s(ty), t, Semantics::DefMap::PROGRAM, ["T"]).should eq ty
+    end
   end
 end
 
@@ -97,7 +108,7 @@ describe Types::Infer do
       CR
     {"a" => "Int32", "b" => "Int64", "c" => "Float64", "d" => "String", "e" => "Symbol",
      "f" => "Array(Int32)", "g" => "Array(String)", "h" => "Hash(String, Int32)",
-     "i" => "Hash(String, Array(Int32))", "j" => "{Int32, String}", "k" => "{name: String, age: Int32}",
+     "i" => "Hash(String, Array(Int32))", "j" => "Tuple(Int32, String)", "k" => "NamedTuple(name: String, age: Int32)",
      "l" => "Range(Int32, Int32)", "n" => "Nil", "o" => "Char", "q" => "Array(Int32 | String)",
      "s" => "Set(Int32)"}.each do |name, ty|
       type_of_local(r, name).should eq ty
@@ -410,7 +421,7 @@ describe Types::Infer do
     type_of_local(r, "c").should eq "String"
     type_of_local(r, "d").should eq "Int32?"
     type_of_local(r, "total").should eq "Int32"
-    type_of_local(r, "f").should eq "Int32 -> Int32"
+    type_of_local(r, "f").should eq "Proc(Int32, Int32)"
     type_of_local(r, "cls").should eq "String.class"
   end
 
@@ -511,9 +522,9 @@ describe "Types::Infer procs and blocks" do
         j = Proc(Int32, String).new { |x| "s" }
       end
       CR
-    {"a" => "-> Int32 | String", "b" => "Int32 -> Nil", "c" => "Int32 -> String", "d" => "-> String",
-     "e" => "Array(String)", "f" => "Array(String)", "g" => "Int32 -> String", "h" => "-> Nil",
-     "i" => "String", "j" => "Int32 -> String"}.each do |name, ty|
+    {"a" => "Proc((Int32 | String))", "b" => "Proc(Int32, Nil)", "c" => "Proc(Int32, String)", "d" => "Proc(String)",
+     "e" => "Array(String)", "f" => "Array(String)", "g" => "Proc(Int32, String)", "h" => "Proc(Nil)",
+     "i" => "String", "j" => "Proc(Int32, String)"}.each do |name, ty|
       type_of_local(r, name).should eq ty
     end
   end
@@ -566,9 +577,9 @@ describe "Types::Infer splats" do
         l, *o = arr
       end
       CR
-    {"a" => "{Int32, String}", "b" => "{Int32, Int32}", "c" => "{y: Char}", "d" => "Char",
-     "e" => "Char", "f" => "Array(Int32 | Float64)", "g" => "{Int32, String, Char}",
-     "h" => "Int32", "i" => "{String, Char}", "j" => "{Int32}", "k" => "String",
+    {"a" => "Tuple(Int32, String)", "b" => "Tuple(Int32, Int32)", "c" => "NamedTuple(y: Char)", "d" => "Char",
+     "e" => "Char", "f" => "Array(Int32 | Float64)", "g" => "Tuple(Int32, String, Char)",
+     "h" => "Int32", "i" => "Tuple(String, Char)", "j" => "Tuple(Int32)", "k" => "String",
      "l" => "Float64", "o" => "Array(Float64)"}.each do |name, ty|
       type_of_local(r, name).should eq ty
     end
@@ -606,7 +617,7 @@ describe "Types::Infer splats" do
         end
       end
       CR
-    type_of_local(r, "a").should eq "{Int32, String}"
+    type_of_local(r, "a").should eq "Tuple(Int32, String)"
     type_of_local(r, "b").should eq "Symbol"
   end
 end
@@ -782,26 +793,26 @@ describe "Types::Infer union shape" do
         open = c ? {1, "a"} : {2, u}
       end
       CR
-    type_of_local(r, "same").should eq "{Int32, Bool | String}"
-    type_of_local(r, "three").should eq "{Int32, Bool | String | Char}"
-    type_of_local(r, "nested").should eq "{Int32, {Int32, String | Symbol}}"
+    type_of_local(r, "same").should eq "Tuple(Int32, Bool | String)"
+    type_of_local(r, "three").should eq "Tuple(Int32, Bool | String | Char)"
+    type_of_local(r, "nested").should eq "Tuple(Int32, Tuple(Int32, String | Symbol))"
     # Tuples of different sizes do not merge.
-    type_of_local(r, "sizes").should eq "{Int32, Int32} | {Int32}"
+    type_of_local(r, "sizes").should eq "Tuple(Int32, Int32) | Tuple(Int32)"
     # Nor do Tuple | Nil or Tuple | Array.
-    type_of_local(r, "with_nil").should eq "{Int32, String}?"
-    type_of_local(r, "with_arr").should eq "{Int32, Int32} | Array(Int32)"
+    type_of_local(r, "with_nil").should eq "Tuple(Int32, String)?"
+    type_of_local(r, "with_arr").should eq "Tuple(Int32, Int32) | Array(Int32)"
     # Merging also applies to array literal elements.
-    type_of_local(r, "elems").should eq "Array({Int32, Bool | String})"
-    type_of_local(r, "nt").should eq "{a: Int32, b: Bool | String}"
+    type_of_local(r, "elems").should eq "Array(Tuple(Int32, Bool | String))"
+    type_of_local(r, "nt").should eq "NamedTuple(a: Int32, b: Bool | String)"
     # Key order comes from one member, whichever branch is written first.
     [type_of_local(r, "nt_rev"), type_of_local(r, "nt_rev2")].each do |t|
-      ["{a: Int32, b: Bool | String}", "{b: Bool | String, a: Int32}"].should contain t
+      ["NamedTuple(a: Int32, b: Bool | String)", "NamedTuple(b: Bool | String, a: Int32)"].should contain t
     end
     # Different key sets, including subsets, do not merge.
-    type_of_local(r, "nt_keys").should eq "{b: Int32} | {a: Int32}"
-    type_of_local(r, "nt_sub").should eq "{a: Int32} | {a: Int32, b: Int32}"
+    type_of_local(r, "nt_keys").should eq "NamedTuple(b: Int32) | NamedTuple(a: Int32)"
+    type_of_local(r, "nt_sub").should eq "NamedTuple(a: Int32) | NamedTuple(a: Int32, b: Int32)"
     # An unknown element makes that element unknown, not the tuple.
-    type_of_local(r, "open").should eq "{Int32, ?}"
+    type_of_local(r, "open").should eq "Tuple(Int32, ?)"
   end
 end
 
@@ -1038,7 +1049,7 @@ describe "Types::Infer control flow" do
         f = xs.map { |x| break "s" if c; x }
       end
       CR
-    {"a" => "Int32 | String | Nil", "b" => "Int32", "d" => "{Int32, String}?",
+    {"a" => "Int32 | String | Nil", "b" => "Int32", "d" => "Tuple(Int32, String)?",
      "e" => "String?", "f" => "Array(Int32) | String"}.each do |name, ty|
       type_of_local(r, name).should eq ty
     end

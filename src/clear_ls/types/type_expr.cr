@@ -172,6 +172,12 @@ module ClearLS::Types
       named ? @table.named_tuple(names, elems) : @table.tuple(elems)
     end
 
+    # A `key:` entry ahead in `NamedTuple(...)`'s arg list.
+    private def named_entry_ahead? : Bool
+      skip_ws
+      !!(@text[@pos..]? =~ /\A("[^"]*"|\w+)\s*:(?!:)/)
+    end
+
     # path := '::'? Const ('::' Const)* generic_args?
     private def parse_path : TyId
       start = @pos
@@ -186,15 +192,32 @@ module ClearLS::Types
       end
       path = @text[start...@pos]
       args = [] of TyId
+      names = [] of String
+      parens = false
       if peek == '('
+        parens = true
         @pos += 1
         skip_ws
         unless accept(')')
-          loop do
-            skip_ws
-            args << (number_ahead? ? skip_number : parse_union)
-            skip_ws
-            break unless accept(',')
+          if path.lchop("::") == "NamedTuple" && named_entry_ahead?
+            # `a: T, "b c": U`
+            loop do
+              skip_ws
+              key = @text[@pos..][/\A("[^"]*"|\w+)/]
+              @pos += key.size
+              expect(':')
+              names << (key.starts_with?('"') ? key[1...-1] : key)
+              args << parse_union
+              skip_ws
+              break unless accept(',')
+            end
+          else
+            loop do
+              skip_ws
+              args << (number_ahead? ? skip_number : parse_union)
+              skip_ws
+              break unless accept(',')
+            end
           end
           expect(')')
         end
@@ -204,10 +227,17 @@ module ClearLS::Types
         return @table.type_param(path)
       end
       # `Tuple(A, B)` is the structural tuple `{A, B}` (args may be splats
-      # or type params, which stay nominal).
-      if path.lchop("::") == "Tuple" && !args.empty? && !@text[start...@pos].includes?('*') &&
+      # or type params, which stay nominal). `Tuple()` is the empty tuple;
+      # bare `Tuple` is the generic class.
+      if path.lchop("::") == "Tuple" && parens && !@text[start...@pos].includes?('*') &&
          args.none? { |a| @table[a].kind.type_param? }
         return @table.tuple(args)
+      end
+      # `NamedTuple(a: A)` is the structural named tuple `{a: A}`, with
+      # the same guards.
+      if path.lchop("::") == "NamedTuple" && parens && !names.empty? && !@text[start...@pos].includes?('*') &&
+         args.none? { |a| @table[a].kind.type_param? }
+        return @table.named_tuple(names, args)
       end
       # `Proc(A, R)` is the structural proc `A -> R` (`Proc(*T, R)` and
       # params stay nominal).

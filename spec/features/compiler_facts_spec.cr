@@ -135,7 +135,7 @@ describe "compiler facts" do
       # `@items : Array(T)` is bound per instance.
       s, t, r = hovers.call(c, u)
       s.should contain "Array(String)"
-      t.should contain "{Int32, String}"
+      t.should contain "Tuple(Int32, String)"
       r.should contain "Range(Int32, Int32)"
       # The subclass's inherited `@r` fact adds nothing.
       map = c.server.index.def_map

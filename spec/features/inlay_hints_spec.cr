@@ -89,8 +89,8 @@ describe "inlay hints where the type is written" do
         "#{lines[l][0, ch].strip}#{h["label"].as_s}"
       end
       got.should eq [
-        "f: Int32, String -> Int32",
-        "g: Int32 -> Int32",
+        "f: Proc(Int32, String, Int32)",
+        "g: Proc(Int32, Int32)",
         "xs.each { |e: Int32",
         "w: Int32?",
         "t: Int32",

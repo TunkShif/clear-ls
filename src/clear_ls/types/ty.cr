@@ -219,35 +219,55 @@ module ClearLS::Types
       in .union?
         non_nil = t.args.reject { |a| nil_type?(a) }
         if non_nil.size == 1 && t.args.size == 2
-          paren = self[non_nil[0]].kind.proc?
-          io << '(' if paren
           to_s(non_nil[0], io)
-          io << ')' if paren
           io << '?'
         else
           t.args.each_with_index { |a, i| io << " | " if i > 0; to_s(a, io) }
         end
       in .tuple?
-        io << '{'
+        io << "Tuple("
         t.args.each_with_index { |a, i| io << ", " if i > 0; to_s(a, io) }
-        io << '}'
+        io << ')'
       in .named_tuple?
-        io << '{'
-        t.args.each_with_index { |a, i| io << ", " if i > 0; io << t.names[i] << ": "; to_s(a, io) }
-        io << '}'
+        io << "NamedTuple("
+        t.args.each_with_index do |a, i|
+          io << ", " if i > 0
+          TypeTable.write_named_key(t.names[i], io)
+          io << ": "
+          to_s(a, io)
+        end
+        io << ')'
       in .proc?
-        params = t.args[0...-1]
-        params.each_with_index { |a, i| io << ", " if i > 0; to_s(a, io) }
-        io << ' ' unless params.empty?
-        io << "-> "
-        to_s(t.args.last, io)
+        io << "Proc("
+        t.args.each_with_index do |a, i|
+          io << ", " if i > 0
+          # A union arg is parenthesised; a nilable union spells all of
+          # `X | Nil`, not `X?`.
+          if self[a].kind.union?
+            io << '('
+            self[a].args.each_with_index { |m, j| io << " | " if j > 0; to_s(m, io) }
+            io << ')'
+          else
+            to_s(a, io)
+          end
+        end
+        io << ')'
       in .metaclass?
         inner = self[t.args[0]]
-        paren = inner.kind.union? || inner.kind.proc?
+        paren = inner.kind.union?
         io << '(' if paren
         to_s(t.args[0], io)
         io << ')' if paren
         io << ".class"
+      end
+    end
+
+    # `a` bare, `"a b"` quoted: the key characters Crystal writes unquoted.
+    def self.write_named_key(name : String, io : IO) : Nil
+      if name.matches?(/\A[A-Za-z_][A-Za-z0-9_]*\z/)
+        io << name
+      else
+        name.inspect(io)
       end
     end
 
