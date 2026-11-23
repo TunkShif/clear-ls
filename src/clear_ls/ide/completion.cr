@@ -867,7 +867,7 @@ module ClearLS::IDE
     end
 
     private def abstract_type?(id : Semantics::TypeId) : Bool
-      @typing.def_map[id].sites.any? { |s| s.item.header.try(&.is_abstract) || false }
+      @typing.def_map.abstract?(id)
     end
 
     # Classes below abstract *id* that cover it: each concrete class whose

@@ -376,6 +376,11 @@ module ClearLS::Semantics
       index[id]? || [] of TypeId
     end
 
+    # Any site declares the type `abstract`.
+    def abstract?(id : TypeId) : Bool
+      self[id].sites.any? { |s| s.item.header.try(&.is_abstract) || false }
+    end
+
     # Every type that has *id* as an ancestor (excluding *id*), breadth first.
     def descendants(id : TypeId) : Array(TypeId)
       seen = Set{id}

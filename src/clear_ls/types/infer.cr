@@ -1869,11 +1869,52 @@ module ClearLS::Types
       # `|k, v|` over `{K, A} | {K, B}` still splits.
       if res.kind.multiple_runtime_targets?
         rows = res.candidates.map { |c| unpack(block_types_for([c], block_ret), arity) }
-        return [] of TyId if rows.any?(&.empty?)
-        n = rows.map(&.size).max? || 0
-        return (0...n).map { |i| union_or_unknown(rows.map { |r| r[i]? || @table.unknown }) }
+        return join_block_rows(rows)
+      end
+      # An abstract def without a block restriction gives the block args
+      # of its concrete implementations.
+      if res.candidates.size == 1 && abstract_without_block_restriction?(res.candidates[0]) &&
+         (rows = descendant_block_rows(res.candidates[0], block_ret, arity))
+        return join_block_rows(rows)
       end
       unpack(block_types_for(res.candidates, block_ret), arity)
+    end
+
+    # Per-position join of the block arg rows of several dispatch targets:
+    # empty when any target gives no types.
+    private def join_block_rows(rows : Array(Array(TyId))) : Array(TyId)
+      return [] of TyId if rows.any?(&.empty?)
+      n = rows.map(&.size).max? || 0
+      (0...n).map { |i| union_or_unknown(rows.map { |r| r[i]? || @table.unknown }) }
+    end
+
+    # The candidate is an abstract def that says nothing about the block's
+    # arguments (`abstract def each(&)` or no block parameter).
+    private def abstract_without_block_restriction?(c : CallCandidate) : Bool
+      sig = c.match.site.item.signature || return false
+      return false unless sig.is_abstract
+      bp = sig.params.find(&.kind.block?)
+      bp.nil? || bp.restriction.nil?
+    end
+
+    # One row per concrete descendant's implementation, bound like
+    # `virtual_return`; nil over MAX_VIRTUAL of them.
+    private def descendant_block_rows(c : CallCandidate, block_ret : TyId?, arity : Int32) : Array(Array(TyId))?
+      recv = @table[c.self_type]
+      return nil unless recv.kind.named?
+      name = c.match.site.item.name
+      rows = [] of Array(TyId)
+      map.descendants(recv.def_id.not_nil!).each do |d|
+        next if map.abstract?(d)
+        site = map.lookup_member(d, name).find { |s| s.item.kind.def? && !s.item.signature.try(&.is_abstract) } || next
+        info = map[d]
+        sub = @table.named(d, info.type_params.map { |p| @table.type_param(p) })
+        cand = resolver.bind(MethodMatch.new(site, d, generic_bindings(d, [] of TyId)), sub,
+          CallSite.new(c.arg_types[0, c.arg_params.size].map { |t| CallArg.new(t) }, [] of {String, CallArg}, false, !block_ret.nil?)) || next
+        rows << unpack(block_types_for([cand], block_ret), arity)
+        return nil if rows.size > MAX_VIRTUAL
+      end
+      rows
     end
 
     # One tuple yielded to `|k, v|` unpacks into the block's bindings.
@@ -2644,6 +2685,28 @@ module ClearLS::Types
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
+          end
+          # A call on an abstract class with no matching member dispatches
+          # to every concrete descendant that defines it (the compiler
+          # rejects a program where one lacks it; those are skipped).
+          if ms.empty? && map.abstract?(def_id)
+            impls = [] of {TyId, Array(MethodMatch)}
+            too_many = false
+            map.descendants(def_id).each do |d|
+              next if map.abstract?(d)
+              sites = map.lookup_member(d, name).select do |s|
+                (s.item.kind.def? || s.item.kind.macro?) && !s.item.signature.try(&.is_abstract)
+              end
+              next if sites.empty?
+              info = map[d]
+              sub = @table.named(d, info.type_params.map { |p| @table.type_param(p) })
+              impls << {sub, sites.map { |s| MethodMatch.new(s, owner_of(d, s), generic_bindings(d, [] of TyId)) }}
+              if impls.size > MAX_VIRTUAL
+                too_many = true
+                break
+              end
+            end
+            impls.each { |g| groups << g } unless too_many
           end
         when .tuple?, .named_tuple?, .proc?
           # Structural types resolve through their nominal type

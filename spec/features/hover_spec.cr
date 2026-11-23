@@ -545,7 +545,7 @@ end
 
 private UNRESOLVED_APP = {
   "src/app.cr" => <<-CR,
-    abstract class Base
+    class Base
     end
 
     class Sub < Base
@@ -565,7 +565,8 @@ describe "hover without a matching declaration" do
   it "names the receiver instead of claiming a built-in" do
     with_client(UNRESOLVED_APP, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      # The setter exists on Sub, not on the receiver's type; its value
+      # The setter exists on Sub, not on the receiver's type (a
+      # non-abstract class does not dispatch to subclasses); its value
       # gives the type.
       c.hover!("src/app.cr", "b.name = ", 2).should eq "```crystal\nBase#name= : String\n```\n\nno declaration found on `Base`"
       # No declaration anywhere: a compiler-defined method.
