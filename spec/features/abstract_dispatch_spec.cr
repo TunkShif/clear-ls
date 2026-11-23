@@ -120,7 +120,7 @@ private APP = {
     end
 
     def ab : Base
-      Foo.new
+      c ? Foo.new : Bar.new
     end
 
     def c : Bool
@@ -128,19 +128,19 @@ private APP = {
     end
 
     def sh : Shape
-      Sq.new
+      c ? Sq.new : Ci.new
     end
 
     def eb : EBase
-      E1.new
+      c ? E1.new : E2.new
     end
 
     def wd : Wide
-      W1.new
+      c ? W1.new : W2.new
     end
 
     def gb : GBase
-      G1.new
+      c ? G1.new : GG(Int32).new
     end
 
     s = ab

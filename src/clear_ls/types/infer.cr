@@ -3108,6 +3108,9 @@ module ClearLS::Types
     # virtual one, and an override's body may return another subtype of
     # the annotation; the annotation covers all of them.
     private def overridden_below?(c : CallCandidate) : Bool
+      # A top-level def has no receiver to override it through; its call
+      # sites bind an unknown self type.
+      return false if c.match.owner == Semantics::DefMap::PROGRAM
       recv = @table[c.self_type]
       return true unless recv.kind.named?
       recv_id = recv.def_id.not_nil!

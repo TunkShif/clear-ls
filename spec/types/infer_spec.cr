@@ -215,6 +215,27 @@ describe Types::Infer do
     type_of_local(r, "x").should eq "Dog"
   end
 
+  it "gives a top-level call the body's type when it is narrower than the annotation" do
+    r = infer(<<-CR, 2)
+      abstract class Base
+      end
+      class Foo < Base
+      end
+      def ab : Base
+        Foo.new
+      end
+      def num : Number
+        1
+      end
+      def main
+        s1 = ab
+        n1 = num
+      end
+      CR
+    type_of_local(r, "s1").should eq "Foo"
+    type_of_local(r, "n1").should eq "Int32"
+  end
+
   it "substitutes generics in a narrowed body type" do
     r = infer(<<-CR, 2)
       module Coll(T)
