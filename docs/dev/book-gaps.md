@@ -220,8 +220,9 @@ book's examples are marked as accepted deviations (`# cls:`).
   member responds to (the non-nil members of a nilable union), and an
   abstract def without a return type returns the join of its
   implementations in concrete descendants (up to 8).
-- M2: `t[i]`, `nt[:k]` and `a, b = t` on unions of (named) tuples give
-  per-position unions.
+- M2: same-size tuples and same-key named tuples merge element by
+  element, as the compiler does. `t[i]`, `nt[:k]` and `a, b = t` on the
+  remaining unions of (named) tuples give per-position unions.
 - M3: `x : T = v` and later assignments take the value's type when it
   fits T, else T; hover adds "(declared `T`)".
 - M4: unchanged (declared returns are the contract).
@@ -230,7 +231,7 @@ book's examples are marked as accepted deviations (`# cls:`).
 | ID | Example | Compiler | clear-ls |
 |---|---|---|---|
 | M1 | `cond ? Bar.new : Baz.new` (both `< Foo`), `rescue ex : A \| B` | `Foo+` (printed `Foo`), `Exception+` | `Bar \| Baz`, `A \| B` |
-| M2 | `cond ? {1, "a"} : {true, nil}`, same-key named tuples | `Tuple(Bool \| Int32, String \| Nil)` | union of two tuples |
+| M2 | `cond ? {1, "a"} : {true, nil}`, same-key named tuples | `Tuple(Bool \| Int32, String \| Nil)` | merged, same as the compiler; other tuple unions stay unions |
 | M3 | `nn : Int32 \| Float64 = 1`, `n : Int32? = nil` | `Int32`, `Nil` (assigned type) | declared type |
 | M4 | `def f : Int32 \| String` whose body returns `1` | `Int32` | `Int32 \| String` |
 | M5 | `Int32 \| String`, `Int32?` used as values | `(Int32 \| String).class` | `?` |
@@ -268,8 +269,10 @@ Agreed before step 1. Steps 7 and 8 implement them.
    ancestor (not `Reference`/`Value`/`Int`/`Float`) when a method is not
    on every member; an abstract parent then resolves through its
    subclasses' implementations. `rescue ex : A | B` stays `A | B`.
-2. **Tuple unions (M2).** Keep the union of tuples. Indexing by a literal
-   and destructuring take the per-position union.
+2. **Tuple unions (M2).** Follow the compiler: same-size tuples and
+   same-key named tuples merge element by element (recursively); other
+   tuple unions stay unions. Indexing by a literal and destructuring
+   still take the per-position union over the unions that remain.
 3. **Declared locals (M3).** Hover shows the flow type (`Int32`) and the
    declared type as a note. Later assignments are still allowed anywhere
    within the declared type.

@@ -132,7 +132,47 @@ module ClearLS::Types
       return @no_return if flat.empty?
       return flat.first if flat.size == 1
       flat.sort_by! { |id| {nil_type?(id) ? 1 : 0, id.value} }
+      flat = merge_tuples(flat)
+      return flat.first if flat.size == 1
+      flat.sort_by! { |id| {nil_type?(id) ? 1 : 0, id.value} }
       intern(Ty.new(TyKind::Union, args: flat))
+    end
+
+    # Same-size tuples merge element by element and same-key named tuples
+    # merge element by key, as the compiler does (`{1, "a"} | {1, true}`
+    # is `Tuple(Int32, Bool | String)`). *members* is id-sorted; the merged
+    # tuple takes the place of its group's first member, so a named
+    # tuple's keys keep that member's order.
+    private def merge_tuples(members : Array(TyId)) : Array(TyId)
+      return members if members.count { |m| k = self[m].kind; k.tuple? || k.named_tuple? } < 2
+      tuples = Hash(Int32, Array(TyId)).new
+      named = Hash(Array(String), Array(TyId)).new
+      members.each do |m|
+        t = self[m]
+        if t.kind.tuple?
+          (tuples[t.args.size] ||= [] of TyId) << m
+        elsif t.kind.named_tuple?
+          (named[t.names.sort] ||= [] of TyId) << m
+        end
+      end
+      merged = {} of TyId => TyId
+      drop = Set(TyId).new
+      tuples.each_value do |g|
+        next if g.size < 2
+        arity = self[g[0]].args.size
+        merged[g[0]] = tuple((0...arity).map { |i| union(g.map { |m| self[m].args[i] }) })
+        g[1..].each { |m| drop << m }
+      end
+      named.each_value do |g|
+        next if g.size < 2
+        order = self[g[0]].names
+        merged[g[0]] = named_tuple(order, order.map do |k|
+          union(g.map { |m| t = self[m]; t.args[t.names.index!(k)] })
+        end)
+        g[1..].each { |m| drop << m }
+      end
+      return members if merged.empty?
+      members.compact_map { |m| drop.includes?(m) ? nil : (merged[m]? || m) }
     end
 
     def nilable(id : TyId) : TyId

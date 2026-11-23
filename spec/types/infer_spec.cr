@@ -763,6 +763,46 @@ describe "Types::Infer union shape" do
       tys.should contain(type_of_local(r, name))
     end
   end
+
+  it "merges same-shape tuples in unions like the compiler" do
+    r = infer(<<-CR)
+      def m(c : Bool, u)
+        same = c ? {1, "x"} : {2, true}
+        three = c ? {1, "x"} : (c ? {2, true} : {3, 'c'})
+        nested = c ? {1, {2, "x"}} : {1, {2, :y}}
+        sizes = c ? {1} : {1, 2}
+        with_nil = c ? {1, "a"} : nil
+        with_arr = c ? {1, 2} : [1]
+        elems = [{1, "a"}, {1, true}]
+        nt = c ? {a: 1, b: "x"} : {a: 2, b: true}
+        nt_rev = c ? {b: "x", a: 1} : {a: 2, b: true}
+        nt_rev2 = c ? {a: 2, b: true} : {b: "x", a: 1}
+        nt_keys = c ? {a: 1} : {b: 2}
+        nt_sub = c ? {a: 1, b: 2} : {a: 3}
+        open = c ? {1, "a"} : {2, u}
+      end
+      CR
+    type_of_local(r, "same").should eq "{Int32, Bool | String}"
+    type_of_local(r, "three").should eq "{Int32, Bool | String | Char}"
+    type_of_local(r, "nested").should eq "{Int32, {Int32, String | Symbol}}"
+    # Tuples of different sizes do not merge.
+    type_of_local(r, "sizes").should eq "{Int32, Int32} | {Int32}"
+    # Nor do Tuple | Nil or Tuple | Array.
+    type_of_local(r, "with_nil").should eq "{Int32, String}?"
+    type_of_local(r, "with_arr").should eq "{Int32, Int32} | Array(Int32)"
+    # Merging also applies to array literal elements.
+    type_of_local(r, "elems").should eq "Array({Int32, Bool | String})"
+    type_of_local(r, "nt").should eq "{a: Int32, b: Bool | String}"
+    # Key order comes from one member, whichever branch is written first.
+    [type_of_local(r, "nt_rev"), type_of_local(r, "nt_rev2")].each do |t|
+      ["{a: Int32, b: Bool | String}", "{b: Bool | String, a: Int32}"].should contain t
+    end
+    # Different key sets, including subsets, do not merge.
+    type_of_local(r, "nt_keys").should eq "{b: Int32} | {a: Int32}"
+    type_of_local(r, "nt_sub").should eq "{a: Int32} | {a: Int32, b: Int32}"
+    # An unknown element makes that element unknown, not the tuple.
+    type_of_local(r, "open").should eq "{Int32, ?}"
+  end
 end
 
 describe "Types::Infer C bindings" do

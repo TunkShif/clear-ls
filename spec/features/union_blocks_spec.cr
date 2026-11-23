@@ -31,6 +31,7 @@ private APP = {
     pick_ab.each { |x| x }
     pick_h.each { |k, v| v }
     pick_h2.each { |k2, v2| v2 }
+    pick_h.each { |kv| kv }
     {"a" => 1}.each { |k3, v3| v3 }
     CR
 }
@@ -49,6 +50,9 @@ describe "blocks on union receivers" do
       # Member order in the union does not change the joined type.
       v2 = c.hover!("src/app.cr", "v2 }")
       v2.should eq v.gsub("v :", "v2 :")
+      # Same-size tuples merge element by element before the join, so one
+      # block arg gets the merged tuple.
+      c.hover!("src/app.cr", "kv }").should contain "kv : {String, Int32 | Bool}\n"
       # Non-union control: a plain Hash#each.
       c.hover!("src/app.cr", "v3 }").should contain "v3 : Int32\n"
     end
