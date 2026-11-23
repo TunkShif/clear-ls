@@ -2445,7 +2445,11 @@ module ClearLS::Types
     @resolver : CallResolver? = nil
 
     def resolver : CallResolver
-      @resolver ||= CallResolver.new(@table)
+      @resolver ||= begin
+        r = CallResolver.new(@table)
+        r.yields = ->(s : Semantics::Site) { @source_loader ? yields?(s) : false }
+        r
+      end
     end
 
     # Overload resolution of a call expression with the argument types

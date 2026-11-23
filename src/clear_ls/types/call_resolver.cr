@@ -105,6 +105,10 @@ module ClearLS::Types
     # specificity).
     @cast = true
 
+    # Reports whether a source def's body yields, so a def with no `&block`
+    # still accepts a block.
+    property yields : Proc(Semantics::Site, Bool)? = nil
+
     def initialize(@table : TypeTable)
     end
 
@@ -156,11 +160,12 @@ module ClearLS::Types
       structural = Compatibility::Compatible
       block_p = params.index(&.kind.block?)
       # A block parameter makes the block mandatory; without one a block is
-      # an error. A compiler fact whose exported body yields is the same
-      # (`delegate`'s forwarding overload has the plain one's header and no
-      # `&block`): it needs a block and cannot be called without one.
+      # an error. A compiler fact whose exported body yields, or a source
+      # def whose body yields, is the same (`delegate`'s forwarding
+      # overload has the plain one's header and no `&block`): it needs a
+      # block and cannot be called without one.
       if site.block
-        return nil unless block_p || fact_yields?(m.site.item)
+        return nil unless block_p || fact_yields?(m.site.item) || source_yields?(m.site)
       else
         return nil if block_p || fact_yields?(m.site.item)
       end
@@ -273,6 +278,12 @@ module ClearLS::Types
     # a call with a block still binds it.
     private def fact_yields?(item : Items::Item) : Bool
       item.origin.compiler? && item.fact_body.try(&.matches?(/\byield\b/)) || false
+    end
+
+    # A source def can accept a block without declaring `&block`: ask the
+    # oracle whether the def's body yields.
+    private def source_yields?(site : Semantics::Site) : Bool
+      site.item.origin.source? && @yields.try(&.call(site)) || false
     end
 
     # Does definite candidate *d* hide *c*: at least as specific, and
