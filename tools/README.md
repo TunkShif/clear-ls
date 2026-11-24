@@ -86,3 +86,16 @@ stdlib (`make grammar-check`) and in `lib/` + `tools/external`
 (`make grammar-check-ext`: Marten, Athena); `check` compares and exits 1
 when a file that parsed before fails now. Used for every grammar change
 (Phase 19).
+
+## Macro survey (`tools/macro_survey/`)
+
+Measures which macro-language features real Crystal code uses, for the
+macro evaluation research (issue #25, section 4). Uses the compiler's own
+parser, not tree-sitter.
+
+| Script | Use |
+|---|---|
+| `fetch.sh [CORPUS_DIR]` | clones the 27 pinned shards into `tools/macro_survey/corpus/` (gitignored), from the shards cache when it has them (`SHARDS_CACHE_PATH`, default `~/.cache/shards`), else GitHub |
+| `run.sh [CORPUS_DIR [OUT_DIR]]` | builds `extract.cr`, extracts the stdlib, compiler and corpus into `records.jsonl`, writes `report.txt` (default `tools/macro_survey/out/`, gitignored); ~45 s |
+| `extract.cr` | `group<TAB>path` lines on stdin → one JSON record per macro definition, inline macro code and call |
+| `aggregate.py RECORDS [CRYSTAL_SRC CORPUS_DIR]` | the report tables: tiers T0–T3 per macro, inline code, call sites, most-used methods and macros, examples. The tier rules are at the top of the file |
