@@ -1,4 +1,5 @@
 require "../types"
+require "../macros"
 require "./locals"
 
 module ClearLS::IDE
@@ -23,7 +24,7 @@ module ClearLS::IDE
 
     getter summaries : Types::Summaries
 
-    def initialize(@def_map : Semantics::DefMap, @vfs : VFS)
+    def initialize(@def_map : Semantics::DefMap, @vfs : VFS, @crystal_version : String? = nil)
       @table = Types::TypeTable.new(@def_map)
       @summaries = Types::Summaries.new(@table)
       vfs = @vfs
@@ -141,6 +142,9 @@ module ClearLS::IDE
       inf.source_loader = ->(site : Semantics::Site) { def_node(site) }
       inf.summaries = @summaries
       inf.current_def = def_site(state, ns, body.range)
+      inf.macro_expander = ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), ns : Semantics::TypeId) do
+        expand_macro(site, call, file, locals, ns)
+      end
       unless is_def
         # File-level body: inside `class Foo ... end` self is `Foo.class`.
         file = state.id
@@ -150,7 +154,80 @@ module ClearLS::IDE
         end
         inf.type_body_ns = ->(offset : UInt32) { @def_map.namespace_at(file, offset) }
       end
-      inf.with_source(state.text).run
+      inf.file = state.id
+      inf.with_tree(state.tree).run
+    end
+
+    # -- macro expansion (issue #25, stage 2) -------------------------------
+
+    private class MacroHost < Macros::Host
+      def initialize(@locals : Set(String), @flags : Set(String), @version : String?)
+      end
+
+      def local?(name : String) : Bool
+        @locals.includes?(name)
+      end
+
+      def flag?(name : String) : Bool?
+        @flags.includes?(name)
+      end
+
+      def crystal_version : String?
+        @version
+      end
+    end
+
+    MAX_EXPANSIONS = 4096
+    # Expansion texts by (macro site, macro file revision, call text,
+    # caller locals occurring in it, caller ns); failures are cached as
+    # nil. Bounded FIFO like `@trees`.
+    @expansions = {} of {Int32, UInt32, UInt64, String, Array(String), Int32} => String?
+
+    private def expand_macro(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), ns : Semantics::TypeId) : String?
+      rev = @vfs.file?(@vfs.uri(site.file)).try(&.revision) || 0_u64
+      call_locals = Set(String).new
+      call.walk do |n|
+        call_locals << n.text if n.kind.identifier? && locals.includes?(n.text)
+        true
+      end
+      key = {site.file.value.to_i32, site.item.range.start, rev, call.text, call_locals.to_a.sort, ns.value}
+      @expansions.fetch(key) do
+        @expansions.shift if @expansions.size >= MAX_EXPANSIONS
+        @expansions[key] = run_expansion(site, call, file, locals)
+      end
+    end
+
+    private def run_expansion(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String)) : String?
+      node = macro_node(site) || return nil
+      host = MacroHost.new(locals, @def_map.flags, @crystal_version)
+      path = file.try { |f| VFS.path_for(@vfs.uri(f)) } || ""
+      Macros::Expander.new(host).expand(node, call, path).text
+    end
+
+    # The `macro_def` node spanning the macro's site, in its file (open
+    # buffer or saved text; the def-range parse cache is reused).
+    private def macro_node(site : Semantics::Site) : Syntax::Node?
+      r = site.item.range
+      if state = @vfs.file?(@vfs.uri(site.file))
+        if node = macro_node_at(state.tree, r)
+          return node
+        end
+        return nil if r.end > state.text.bytesize
+        macro_node_at(parsed_range({site.file, state.revision, r}, state.text), r)
+      else
+        text = file_text(site.file) || return nil
+        return nil if r.end > text.bytesize
+        macro_node_at(parsed_range({site.file, 0_u64, r}, text), r)
+      end
+    end
+
+    private def macro_node_at(tree : Syntax::Tree, r : TextRange) : Syntax::Node?
+      node = tree.node_at(r.start, r.end)
+      while n = node
+        return n if n.kind.macro_def? && n.range == r
+        node = n.parent
+      end
+      nil
     end
 
     private def ends_in_new?(site : Semantics::Site) : Bool

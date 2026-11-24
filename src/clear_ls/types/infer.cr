@@ -66,6 +66,13 @@ module ClearLS::Types
     property yield_value : TyId? = nil
     # Inferring a def for a summary (not a body the user is editing).
     property summarising = false
+    # File the body belongs to (expansion cache keys, `__FILE__`).
+    property file : FileId? = nil
+    # Expands a macro call for value typing: (macro site, caller's call
+    # CST node, caller file, caller local names, caller ns) → expansion
+    # text, or nil on failure. Owned by `IDE::Typing` (caches, file
+    # access); nil disables expansion.
+    property macro_expander : Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), Semantics::TypeId, String?)? = nil
 
     @env = {} of HIR::BindingId => TyId
 
@@ -443,6 +450,9 @@ module ClearLS::Types
 
     # Param texts from the source (splat markers are not in HIR).
     @source : String? = nil
+    # Tree the body was lowered from, when the caller has it; the call CST
+    # node a macro expansion needs is found in it by range.
+    @tree : Syntax::Tree? = nil
 
     def with_source(text : String) : self
       @source = text
@@ -451,6 +461,12 @@ module ClearLS::Types
         @param_texts[b.id] = text.byte_slice(b.decl_range.start, b.decl_range.size)
       end
       self
+    end
+
+    # Source and tree together; enables macro-call expansion.
+    def with_tree(tree : Syntax::Tree) : self
+      @tree = tree
+      with_source(tree.text)
     end
 
     # -- environment ------------------------------------------------------------
@@ -1265,7 +1281,9 @@ module ClearLS::Types
         inner.source_loader = loader
         inner.summaries = cache
         inner.summarising = true
-        inner.with_source(rhs.tree.text).run
+        inner.macro_expander = @macro_expander
+        inner.file = site.file
+        inner.with_tree(rhs.tree).run
         Summaries::Summary.new(inner.return_type, [] of TyId)
       end.returns.tap { |t| return @table.unknown if t == @table.pending }
     end
@@ -2036,6 +2054,9 @@ module ClearLS::Types
         return constructor_return(e, res, rt.args[0], block_ret)
       end
       @resolutions[e.id] = res
+      if (et = expansion_call_type(e, res))
+        return et
+      end
       if b = builtin_return(res, receiver_type, name, args)
         @builtin_calls << e.id
         return b
@@ -2518,6 +2539,104 @@ module ClearLS::Types
         declared_return(c, block_ret) || return @table.unknown
       end
       union_or_unknown(results.uniq)
+    end
+
+    # -- macro-call expansion (issue #25, stage 2) -------------------------
+
+    # A call resolving only to macros is typed by expanding it and typing
+    # the expansion in the caller's scope. Nil when it does not apply
+    # (mixed or non-macro candidates, no tree or expander, or a
+    # declaration macro in a file-level type body — `getter`, `record`,
+    # whose value is never used); failures answer unknown.
+    private def expansion_call_type(e : HIR::Expr, res : CallResolution) : TyId?
+      return nil if res.candidates.empty? || !res.candidates.all? { |c| c.match.site.item.kind.macro? }
+      expander = @macro_expander || return nil
+      tree = @tree || return nil
+      ns = @type_body_ns.try(&.call(e.range.start)) || @ctx.ns
+      return nil if @type_body_ns && ns != Semantics::DefMap::PROGRAM
+      return @table.unknown unless node = expansion_call_node(tree, e.range)
+      locals = expansion_locals(e)
+      site = res.candidates.first.match.site
+      text = expander.call(site, node, @file, locals.map(&.name).to_set, ns)
+      text ? type_expansion(text, locals, ns, self_at(e)) : @table.unknown
+    end
+
+    # Call-site locals visible at *e*. TypeDecl bindings a typed macro
+    # argument declares inside the call (`bar Foo, a : Int32`) are not
+    # caller locals.
+    private def expansion_locals(e : HIR::Expr) : Array(HIR::Binding)
+      @body.visible_bindings(e.range.start).reject do |b|
+        b.kind.type_decl? && e.range.covers?(b.decl_range)
+      end
+    end
+
+    # The call CST node for *e*: the innermost `call`, `index_call`, or
+    # bare `identifier` whose range equals e's (all call exprs carry the
+    # source node's range).
+    private def expansion_call_node(tree : Syntax::Tree, range : TextRange) : Syntax::Node?
+      node = tree.node_at(range.start, range.end)
+      while n = node
+        return nil unless n.range == range
+        return n if n.kind.call? || n.kind.index_call? || n.kind.identifier?
+        node = n.parent
+      end
+      nil
+    end
+
+    @expansion_parser : Syntax::Parser? = nil
+
+    private def expansion_parser : Syntax::Parser
+      @expansion_parser ||= Syntax::Parser.new
+    end
+
+    # Types *text* in the caller's scope: a synthetic
+    # `def __expand(<live caller locals>) <text> end` is inferred with the
+    # locals' current types as its params. Identifiers under nested defs
+    # are not collected — a def cannot see the caller's locals. Cached and
+    # recursion-cut through `Summaries#expansion` keyed on the text.
+    private def type_expansion(text : String, locals : Array(HIR::Binding), ns : Semantics::TypeId, self_t : TyId) : TyId
+      etree = expansion_parser.parse(text)
+      return @table.unknown if etree.has_error?
+      live = {} of String => HIR::BindingId
+      locals.each { |b| live[b.name] = b.id }
+      params = [] of String
+      args = [] of TyId
+      etree.root.walk do |n|
+        next false if n.kind.method_def? || n.kind.macro_def? || n.kind.fun_def?
+        if n.kind.identifier? && (bid = live[n.text]?) && (t = @env[bid]?) && !params.includes?(n.text)
+          params << n.text
+          args << t
+        end
+        true
+      end
+      src = "def __expand(#{params.join(", ")})\n#{text}\nend\n"
+      dtree = expansion_parser.parse(src)
+      return @table.unknown if dtree.has_error?
+      def_node = dtree.root.named_children.first?
+      return @table.unknown unless def_node && def_node.kind.method_def?
+      body = HIR::LowerBody.lower(def_node)
+      # `return`/`yield` would bind to the synthetic def, not the caller's.
+      return @table.unknown if body.exprs.any? { |x| x.kind.return? || x.kind.yield? }
+      type_params = @ctx.type_params
+      compute = -> {
+        inner = Infer.new(body, DefContext.new(ns, self_t, type_params), @table)
+        inner.source_loader = @source_loader
+        inner.summaries = @summaries
+        inner.summary_depth = summary_depth
+        inner.summarising = true
+        inner.param_args = args
+        inner.macro_expander = @macro_expander
+        inner.with_tree(dtree)
+        inner.run
+        Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, [] of TyId).as(Summaries::Summary?)
+      }
+      result = if cache = @summaries
+                 cache.expansion(text.hash, ns.value, self_t, args) { compute.call }.returns
+               else
+                 compute.call.try(&.returns) || @table.unknown
+               end
+      # A cut expansion cycle is not a return path.
+      result == @table.pending ? @table.unknown : result
     end
 
     private def block_args(blk : HIR::Expr) : Array(HIR::BindingId)
@@ -3274,7 +3393,9 @@ module ClearLS::Types
         n = sig.try(&.params.size) || 0
         inner.param_args = positional_param_args(sig, eff_args.size > n ? eff_args[0, n] : eff_args)
         inner.yield_value = eff_args[n]? if eff_args.size > n
-        inner.with_source(node.tree.text).run
+        inner.macro_expander = @macro_expander
+        inner.file = m.site.file
+        inner.with_tree(node.tree).run
         yields = inner.yield_types.map { |ts| union_or_unknown(ts.uniq) }
         Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, yields, inner.with_self)
       end

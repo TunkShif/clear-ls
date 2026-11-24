@@ -360,6 +360,15 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 
 ### Macro calls and return annotations
 
+- `Infer#expansion_call_type`: a call resolving only to macros is typed
+  by expanding it (`Macros::Expander` via the `macro_expander` callback
+  Typing owns: `macro_node` finds the `macro_def`, an expansion-text
+  cache bounds the work) and typing the expansion in the caller's scope
+  — a synthetic `def __expand(<live locals>)` whose params carry the
+  call-site flow types. Needs `with_tree` (the caller's call node is
+  found by range) and `file`; file-level bodies skip type-body calls
+  (`getter`, `record`), `Summaries#expansion` cuts recursive expansions
+  to Pending and failures answer unknown.
 - `Infer#method_groups_all`, metaclass receiver: after the `self.`
   defs and the `extend`ed modules, `macro_sites` adds the macro items
   of the receiver's instance ancestors (and `Object`'s for a module),

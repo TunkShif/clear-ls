@@ -19,7 +19,7 @@ idx.load
 path = File.expand_path(path)
 state = vfs.load(VFS.uri_for(path)).not_nil!
 map = idx.def_map_for(state.id)
-typing = IDE::Typing.new(map, vfs)
+typing = IDE::Typing.new(map, vfs, proj.crystal_version)
 bodies = IDE::Bodies.new(state)
 
 offset = state.line_index.offset(LineCol.new(line.to_u32, col.to_u32), PositionEncoding::UTF8)

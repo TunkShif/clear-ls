@@ -4,7 +4,10 @@ include ClearLS
 
 # Golden expansions for real stdlib T0 macros, generated once with
 # `crystal tool expand` (Crystal 1.22.2) and compared after collapsing
-# whitespace and renaming `__temp_N` by first appearance. The compiler
+# whitespace and renaming `__temp_N` by first appearance. These exercise
+# the macro *language* only: accessor/record/delegate expand declaration
+# side via `Items::Lower`, not value-position expansion (#25 §6); `pp!`
+# and `p!` are the value-position ones. The compiler
 # re-parses its expansion and prints normalized `to_s`; we emit source text.
 # Deliberate differences (goldens below are already edited to our form):
 #  * `def x=(@x : T)` stays as written; the compiler prints
@@ -281,7 +284,7 @@ private def expect_golden(macro_src : String, name : String, call : String, expe
   got.should eq want
 end
 
-describe "Macros::Expander goldens" do
+describe "macro language coverage (stdlib T0 bodies, declaration side is not expanded)" do
   it "expands getter x" do
     expect_golden PROPS, "getter", "getter x", "def x\n @x\nend"
   end
@@ -360,12 +363,12 @@ describe "Macros::Expander goldens" do
       CR
   end
 
-  it "expands pp! with one arg" do
+  it "expands pp! with one arg (value position)" do
     # `::print __t` keeps source form.
     expect_golden PP, "pp!", "pp!(a)", %(__temp_1 = "a # => "\n::print __temp_1\n::pp(a))
   end
 
-  it "expands pp! with two args" do
+  it "expands pp! with two args (value position)" do
     # `{ "a", "b" }` spacing and the trailing `,` are source-faithful.
     expect_golden PP, "pp!", "pp!(a, b)", <<-CR
       __temp_1 = { "a", "b" }
@@ -385,7 +388,7 @@ describe "Macros::Expander goldens" do
       CR
   end
 
-  it "expands p!" do
+  it "expands p! (value position)" do
     expect_golden PP, "p!", "p!(a)", %(__temp_1 = "a # => "\n::print __temp_1\n::p(a))
   end
 end
