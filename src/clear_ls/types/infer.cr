@@ -112,6 +112,7 @@ module ClearLS::Types
         e.children.each { |c| @parent[c] = e.id }
         e.named_args.each { |(_, v)| @parent[v] = e.id }
         e.block.try { |b| @parent[b] = e.id }
+        e.type_ofs.each { |t| @parent[t] = e.id }
       end
       seed_params
       find_captured
@@ -691,7 +692,7 @@ module ClearLS::Types
                  if c.receiver.nil? && c.syntax.implicit_object_call?
                    case c.name
                    when "nil?"  then nil_t
-                   when "is_a?" then c.type_text.try { |tt| parse_type(tt) }
+                   when "is_a?" then c.type_text.try { |tt| parse_type(tt, c) }
                    end
                  elsif c.bare_call? && c.name == "_"
                    nil
@@ -813,7 +814,7 @@ module ClearLS::Types
            when .other?
              case e.syntax
              when .uninitialized_var?
-               e.type_text.try { |t| parse_type(t) } || @table.unknown
+               e.type_text.try { |t| parse_type(t, e) } || @table.unknown
              when .pointerof?
                e.children.first?.try { |c| @table.named?("Pointer", [operand(c)]) } || @table.unknown
              when .sizeof?, .instance_sizeof?, .alignof?, .instance_alignof?, .offsetof?
@@ -821,7 +822,7 @@ module ClearLS::Types
              when .method_proc?
                method_proc_type(e)
              when .nilable_constant?
-               e.type_text.try { |tt| t = parse_type(tt); @table.unknown?(t) ? nil : @table.metaclass(t) } || @table.unknown
+               e.type_text.try { |tt| t = parse_type(tt, e); @table.unknown?(t) ? nil : @table.metaclass(t) } || @table.unknown
              else
                @table.unknown
              end
@@ -1017,22 +1018,14 @@ module ClearLS::Types
         end
       end
       return @table.unknown if tuple_splat_unknown
-      of_key = of_value = nil.as(TyId?)
-      named = [] of {String, TyId}
-      e.named_args.each do |(n, v)|
-        case n
-        when HIR::LowerBody::OF_KEY   then of_key = instance_of(operand(v))
-        when HIR::LowerBody::OF_VALUE then of_value = instance_of(operand(v))
-        else                               named << {n, operand(v)}
-        end
-      end
+      named = e.named_args.map { |(n, v)| {n, operand(v)} }
       case e.syntax
       when .array_node?
-        elem = of_key || e.type_text.try { |t| parse_type(t) } || (elems.empty? ? @table.unknown : union_or_unknown(elems))
+        elem = e.type_text.try { |t| parse_type(t, e) } || (elems.empty? ? @table.unknown : union_or_unknown(elems))
         @table.named!("Array", [elem])
       when .hash_node?
         if k = e.type_text
-          @table.named!("Hash", [of_key || parse_type(k), of_value || e.type_text2.try { |v| parse_type(v) } || @table.unknown])
+          @table.named!("Hash", [parse_type(k, e), e.type_text2.try { |v| parse_type(v, e) } || @table.unknown])
         else
           keys = elems.each_slice(2).map(&.first).to_a
           vals = elems.each_slice(2).compact_map(&.[1]?).to_a
@@ -1178,7 +1171,7 @@ module ClearLS::Types
     private def generic_self(id : Semantics::TypeId, e : HIR::Expr) : TyId
       text = e.name.not_nil!
       return @table.named(id) unless text.includes?('(')
-      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params)
+      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params, typeofs: typeof_map(e))
     end
 
     @const_cache = {} of {Int32, String} => TyId
@@ -1272,7 +1265,7 @@ module ClearLS::Types
         inner.source_loader = loader
         inner.summaries = cache
         inner.summarising = true
-        inner.run
+        inner.with_source(rhs.tree.text).run
         Summaries::Summary.new(inner.return_type, [] of TyId)
       end.returns.tap { |t| return @table.unknown if t == @table.pending }
     end
@@ -1619,7 +1612,12 @@ module ClearLS::Types
     private def declared_local(b : HIR::BindingId) : TyId?
       bd = @body.binding(b)
       return nil unless bd.kind.type_decl?
-      bd.restriction.try { |r| t = parse_type(r); @table.unknown?(t) ? nil : t }
+      bd.restriction.try do |r|
+        # Its `type_declaration` expr carries the `typeof`s of the type text.
+        e = r.includes?("typeof(") ? @body.exprs.find { |x| x.kind.type_decl? && x.binding == b } : nil
+        t = parse_type(r, e)
+        @table.unknown?(t) ? nil : t
+      end
     end
 
     # Assigning *value* to a local declared *declared*: the value's members
@@ -1692,7 +1690,7 @@ module ClearLS::Types
             result[b] = truthy ? @table.named!("Nil") : @table.without_nil(t)
           when "is_a?"
             if tt = e.type_text
-              target = parse_type(tt)
+              target = parse_type(tt, e)
               result[b] = truthy ? narrow_to(t, target) : exclude(t, target) unless @table.unknown?(target)
             end
           when "responds_to?"
@@ -1976,9 +1974,9 @@ module ClearLS::Types
       # Built-in pseudo-methods.
       case name
       when "as"
-        return e.type_text.try { |t| parse_type(t) } || @table.unknown
+        return e.type_text.try { |t| parse_type(t, e) } || @table.unknown
       when "as?"
-        return e.type_text.try { |t| @table.nilable(parse_type(t)) } || @table.unknown
+        return e.type_text.try { |t| @table.nilable(parse_type(t, e)) } || @table.unknown
       when "is_a?", "nil?", "responds_to?", "==", "!=", "===", "<", ">", "<=", ">=", "!"
         if name.in?("is_a?", "nil?", "responds_to?")
           return @table.named!("Bool")
@@ -3386,8 +3384,22 @@ module ClearLS::Types
       ty.kind.named? && ty.args.size == 1 ? ty.args[0] : @table.unknown
     end
 
-    private def parse_type(text : String) : TyId
-      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params, @ctx.self_type)
+    private def parse_type(text : String, e : HIR::Expr? = nil) : TyId
+      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params, @ctx.self_type, typeofs: typeof_map(e))
+    end
+
+    # `typeof(...)` slices of *e*'s type text to their instance types
+    # (`typeof` value exprs are metaclasses), keyed by source text.
+    private def typeof_map(e : HIR::Expr?) : Hash(String, TyId)?
+      src = @source || return nil
+      ofs = e.try(&.type_ofs) || return nil
+      return nil if ofs.empty?
+      map = {} of String => TyId
+      ofs.each do |t|
+        r = @body.expr(t).range
+        map[src.byte_slice(r.start, r.size)] = instance_of(operand(t))
+      end
+      map
     end
   end
 end

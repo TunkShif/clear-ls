@@ -9,15 +9,18 @@ module ClearLS::Types
   # *type_params* (e.g. `T` of `Array(T)`, `forall U`) become TypeParams,
   # later substituted by `Subst`. Unresolvable names produce Unknown.
   class TypeExprParser
+    # *typeofs* maps `typeof(...)` source slices to their resolved type
+    # (body `typeof` expressions, which are value expressions, not types).
     def self.parse(text : String, table : TypeTable, ns : Semantics::TypeId,
-                   type_params : Enumerable(String) = [] of String, self_type : TyId? = nil) : TyId
-      new(text, table, ns, type_params, self_type).run
+                   type_params : Enumerable(String) = [] of String, self_type : TyId? = nil,
+                   typeofs : Hash(String, TyId)? = nil) : TyId
+      new(text, table, ns, type_params, self_type, typeofs).run
     end
 
     @pos = 0
 
     def initialize(@text : String, @table : TypeTable, @ns : Semantics::TypeId,
-                   @type_params : Enumerable(String), @self_type : TyId?)
+                   @type_params : Enumerable(String), @self_type : TyId?, @typeofs : Hash(String, TyId)? = nil)
     end
 
     def run : TyId
@@ -131,9 +134,22 @@ module ClearLS::Types
         return @table.unknown
       end
       if peek_str("typeof(")
+        start = @pos
         @pos += 7
-        skip_until(')')
-        return @table.unknown
+        # To the balanced `)` (`typeof(foo(1))` nests), then look the
+        # whole `typeof(...)` slice up in the map of body `typeof`s.
+        depth = 1
+        while c = peek
+          @pos += 1
+          case c
+          when '(', '[', '{'
+            depth += 1
+          when ')', ']', '}'
+            depth -= 1
+            break if depth == 0
+          end
+        end
+        return (@typeofs.try { |m| m[@text[start...@pos]]? }) || @table.unknown
       end
       if peek_str("self") && !ident_char?(@text[@pos + 4]?)
         @pos += 4

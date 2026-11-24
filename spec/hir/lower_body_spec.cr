@@ -144,6 +144,15 @@ describe HIR::LowerBody do
     refs(body.bindings.find!(&.name.== "x"), src).should eq ["d2", "r3"]
   end
 
+  it "lowers typeof inside type expressions, reading their locals" do
+    body, src = body_of("def m\n  x = [1]\n  a = Array(typeof(x.first)).new\n  b = x.as(typeof(x))\n  c = [] of typeof(x)\n  d : typeof(x) = x\nend")
+    x = body.bindings.find!(&.name.== "x")
+    refs(x, src).should eq ["d2", "r3", "r4", "r4", "r5", "r6", "r6"]
+    cexpr = body.exprs.find! { |e| e.kind.const? }
+    cexpr.type_ofs.size.should eq 1
+    body.expr(cexpr.type_ofs[0]).kind.should eq HIR::ExprKind::TypeOf
+  end
+
   it "lowers calls with receivers, named args, and blocks" do
     body, _ = body_of("def m(x)\n  a.b(x, key: 1) { |i| i }\nend")
     call = body.exprs.find! { |e| e.kind.call? && e.name == "b" }

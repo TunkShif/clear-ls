@@ -171,6 +171,8 @@ module ClearLS::Flow
     end
 
     private def lower_generic(e : HIR::Expr) : Nil
+      # `typeof(...)` inside the type text: typed in the env at this point.
+      e.type_ofs.each { |t| lower(t) }
       e.receiver.try { |r| lower(r) }
       # `out x` arguments write x (no read before the call).
       e.children.each { |c| lower(c) unless out_arg?(c) }
