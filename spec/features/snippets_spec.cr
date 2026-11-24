@@ -32,13 +32,17 @@ describe "block snippets" do
   files = {"src/a.cr" => "xs = [1, 2]\nh = {\"a\" => 1}\nxs.ma\nxs.sort_b\nxs.index_b\nxs.selec\nxs.each_with_ind\n[xs].each &.ma\nxs.ma { }\n"}
   snippets = {completion: {completionItem: {snippetSupport: true}}}
 
-  it "inserts a block only when every overload takes one", tags: "slow" do
+  it "inserts a block for block-only methods, a `name { … }` item for mixed ones", tags: "slow" do
     c = FeatureClient.new(files, text_document_caps: snippets, real_stdlib: true)
     begin
       u = c.open("src/a.cr")
       item = ->(line : Int32, ch : Int32, label : String) do
         r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: ch}})
         r["items"].as_a.find(&.["label"].==(label))
+      end
+      no_block_items = ->(line : Int32, ch : Int32) do
+        r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: ch}})
+        r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }
       end
       m = item.call(2, 5, "map").not_nil!
       m["insertTextFormat"].should eq 2
@@ -48,12 +52,16 @@ describe "block snippets" do
       # `index_by(& : T -> U)`: one parameter; `yield elem` names it.
       item.call(4, 10, "index_by").not_nil!["textEdit"]["newText"].should eq "index_by { |${1:elem}| $0 }"
       # A non-block overload exists (`select(pattern)`, the iterator
-      # `each_with_index`): the plain name.
+      # `each_with_index`): the plain name, plus a `name { … }` variant.
       item.call(5, 8, "select").not_nil!["textEdit"]?.should be_nil
       item.call(6, 16, "each_with_index").not_nil!["textEdit"]?.should be_nil
+      item.call(5, 8, "select { … }").not_nil!["textEdit"]["newText"].as_s.should start_with "select { |"
+      item.call(6, 16, "each_with_index { … }").not_nil!["textEdit"]["newText"].as_s.should start_with "each_with_index { |"
       # `&.map` is itself a block; `xs.map { }` already has one.
       item.call(7, 14, "map").not_nil!["textEdit"]?.should be_nil
       item.call(8, 5, "map").not_nil!["textEdit"]?.should be_nil
+      no_block_items.call(7, 14).should be_true
+      no_block_items.call(8, 5).should be_true
     ensure
       c.cleanup
     end
@@ -66,6 +74,8 @@ describe "block snippets" do
       u = c.open("src/a.cr")
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 2, character: 5}})
       r["items"].as_a.find(&.["label"].==("map")).not_nil!["textEdit"]["newText"].should eq "map do |${1:x}|\n\t$0\nend"
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 5, character: 8}})
+      r["items"].as_a.find(&.["label"].==("select { … }")).not_nil!["textEdit"]["newText"].as_s.should start_with "select do |"
     ensure
       c.cleanup
     end
@@ -81,7 +91,7 @@ describe "block snippets" do
 end
 
 describe "block snippet rule over the stdlib" do
-  it "never offers a block for a method with a non-block overload", tags: "slow" do
+  it "offers `name { … }` exactly for mixed methods with a free block overload", tags: "slow" do
     c = FeatureClient.new({"src/a.cr" => "xs = [1]\nh = {1 => 2}\ns = \"a\"\nxs.\nh.\ns.\n"},
       text_document_caps: {completion: {completionItem: {snippetSupport: true}}}, real_stdlib: true)
     begin
@@ -90,15 +100,23 @@ describe "block snippet rule over the stdlib" do
       checked = 0
       {3 => "Array", 4 => "Hash", 5 => "String"}.each do |line, type|
         r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: line, character: line == 3 ? 3 : 2}})
+        items = r["items"].as_a
         owner = map.lookup_path(type).not_nil!
-        r["items"].as_a.each do |i|
+        items.each do |i|
           label = i["label"].as_s
+          next if label.ends_with?(" { … }") # checked from the plain item
           next unless label[0].letter?
           sites = map.lookup_member(owner, label).select(&.item.kind.def?).reject(&.item.visibility.private?)
           next if sites.empty?
+          blocks = sites.select { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false }
+          every = blocks.size == sites.size
           snippet = i["textEdit"]?.try(&.["newText"].as_s.includes?("{ |")) || i["textEdit"]?.try(&.["newText"].as_s.includes?("{ $0")) || false
-          every = sites.all? { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false }
           snippet.should eq(every), "#{type}##{label}: snippet=#{snippet}, every overload takes a block=#{every}"
+          # A `name { … }` variant: the method is mixed and some block
+          # overload needs no positional argument.
+          free = blocks.any? { |s| s.item.signature.try(&.params.none? { |p| p.kind.positional? && p.default.nil? }) || false }
+          has_variant = items.any? { |j| j["label"].as_s == "#{label} { … }" }
+          has_variant.should eq(!every && free), "#{type}##{label}: variant=#{has_variant}, expected=#{!every && free}"
           checked += 1
         end
       end

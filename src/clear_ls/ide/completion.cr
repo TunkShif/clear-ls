@@ -37,9 +37,17 @@ module ClearLS::IDE
     overloads : Int32 = 1,
     # Some overload takes no argument (`a.-` is unary minus).
     nullary : Bool = false,
-    # Every overload takes a block; the first one's site (for parameter
-    # names).
+    # Site of the overload a block snippet is built from: the first one
+    # when every overload takes a block, else the first block overload
+    # with no required positional parameter.
     block_site : Semantics::Site? = nil,
+    # Every overload takes a block: the item itself inserts the block.
+    # False means *block_site* is one overload of a mixed method, offered
+    # as a separate `name { … }` item next to the plain one.
+    block_only : Bool = false,
+    # Detail of the `name { … }` item of a mixed method (the block
+    # overloads' signatures).
+    block_detail : String? = nil,
     # Replaces *edit_range* (instead of the word before the cursor) with
     # *insert_text*; for setters and operators, which rewrite `.`.
     edit_range : TextRange? = nil,
@@ -302,18 +310,20 @@ module ClearLS::IDE
       # the call already continues (`xs.map(` / `xs.map {` after the word).
       rest = text.byte_slice(offset, Math.min(2, text.bytesize - offset)).lstrip
       if @options.snippets && @options.block_snippets && !short_block && !rest.starts_with?('{') && !rest.starts_with?('(') && !rest.starts_with?("do")
-        items = items.map { |i| with_block(i, start, offset) }
+        items = items.flat_map { |i| with_block(i, start, offset) }
       end
       items
     end
 
     # `map` → `map { |${1:x}| $0 }` for methods whose every overload
-    # takes a block. Parameter names from the def (`yield elem, i`), else
-    # placeholders `x`, `y`, ...
-    private def with_block(i : CompletionItem, start : UInt32, offset : UInt32) : CompletionItem
-      site = i.block_site || return i
-      return i unless i.edit_range.nil? && i.label[0].letter?
-      names = @typing.block_param_names(site) || return i
+    # takes a block. A method with both kinds of overloads (`each`,
+    # `select`) keeps its plain item and gets a second `name { … }` item
+    # right after it, built like the block-only one. Parameter names from
+    # the def (`yield elem, i`), else placeholders `x`, `y`, ...
+    private def with_block(i : CompletionItem, start : UInt32, offset : UInt32) : Array(CompletionItem)
+      site = i.block_site || return [i]
+      return [i] unless i.edit_range.nil? && i.label[0].letter?
+      names = @typing.block_param_names(site) || return [i]
       fallback = %w(x y z w)
       params = names.map_with_index do |n, k|
         "${#{k + 1}:#{n || fallback[k]? || "x#{k}"}}"
@@ -324,7 +334,16 @@ module ClearLS::IDE
              else
                "#{i.label} { #{bar}$0 }"
              end
-      i.copy_with(insert_text: text, edit_range: TextRange.new(start, offset), filter_text: i.label, snippet: true)
+      edit = TextRange.new(start, offset)
+      if i.block_only
+        [i.copy_with(insert_text: text, edit_range: edit, filter_text: i.label, snippet: true)]
+      else
+        # `!` sorts the variant right after the plain item (before "_"
+        # and letters: `each { … }` before `each_slice`).
+        [i, i.copy_with(label: "#{i.label} { … }", detail: i.block_detail, documentation: Docs.for(@typing.def_map, site),
+          sort_text: "#{i.sort_text}!", insert_text: text, edit_range: edit,
+          filter_text: i.label, snippet: true)]
+      end
     end
 
     UNARY = %w(- + ! ~)
@@ -442,16 +461,37 @@ module ClearLS::IDE
         by_name.select! { |name, _| members.all? { |m| member_has?(m, name) } }
       end
       items = by_name.map do |name, (sites, depth)|
-        first = sites.first?
+        blocks, plains = sites.partition { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false }
+        block_only = plains.empty?
+        # A mixed method's plain item describes the non-block overloads;
+        # the block ones go on the `name { … }` variant.
+        shown = block_only ? sites : plains
+        first = shown.first?
         sig = first.try(&.item.signature)
         detail = sig ? "#{name}#{sig}" : name
-        detail += "  (+#{sites.size - 1} overloads)" if sites.size > 1
+        detail += "  (+#{shown.size - 1} overloads)" if shown.size > 1
         tier = member_tier(name, sites)
+        block_site = if block_only
+                       sites.first?
+                     else
+                       # No variant when the block needs an argument
+                       # (`each_slice(n, &)`): the snippet could not be
+                       # written. A splat or a defaulted param is never
+                       # required.
+                       blocks.find do |s|
+                         s.item.signature.try(&.params.none? { |p| p.kind.positional? && p.default.nil? }) || false
+                       end
+                     end
+        block_detail = if !block_only && (s = block_site)
+                         d = s.item.signature ? "#{name}#{s.item.signature}" : name
+                         d += "  (+#{blocks.size - 1} overloads)" if blocks.size > 1
+                         d
+                       end
         CompletionItem.new(name, first.try(&.item.kind.macro?) ? CompletionKind::Macro : CompletionKind::Method,
           detail: detail, documentation: first.try { |s| Docs.for(map, s) },
           sort_text: "#{tier}#{depth.to_s.rjust(2, '0')}#{name}", overloads: sites.size,
           nullary: sites.any? { |s| s.item.signature.try(&.params.none? { |p| p.kind.positional? || p.kind.splat? }) || false },
-          block_site: sites.all? { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false } ? first : nil)
+          block_site: block_site, block_only: block_only, block_detail: block_detail)
       end
       if (list = ctors) && !list.empty? && members.all? { |m| table[m].kind.metaclass? }
         items << constructor_item(list)
@@ -470,7 +510,7 @@ module ClearLS::IDE
         documentation: first.site.try { |s| Docs.for(@typing.def_map, s) },
         sort_text: "#{member_tier("new", ctors.compact_map(&.site))}00new", overloads: ctors.size,
         nullary: ctors.any? { |c| c.params.none? { |p| p.kind.positional? || p.kind.splat? } },
-        block_site: blocks ? first.site : nil)
+        block_site: blocks ? first.site : nil, block_only: blocks)
     end
 
     # `LibX` (metaclass of a lib) as a receiver.

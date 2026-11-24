@@ -395,3 +395,91 @@ describe "macro completion" do
     complete.call("Di.").should contain("obj_helper")
   end
 end
+
+describe "block completion of mixed-overload methods" do
+  src = <<-CR
+    class Bag
+      def each(& : Int32 ->)
+        yield 1
+      end
+      def each : Int32
+        1
+      end
+      def each_slice(n : Int32, & : Int32 ->)
+        yield n
+      end
+      def each_slice(n : Int32) : Int32
+        n
+      end
+      def map(& : Int32 -> U) forall U
+        yield 1
+      end
+    end
+    b = Bag.new
+    b.
+    b.ea()
+    [b].each &.ea
+    b.ea
+    CR
+  snippets = {completion: {completionItem: {snippetSupport: true}}}
+  files = {"src/b.cr" => src}
+
+  it "offers a `name { … }` item next to the plain name" do
+    c = FeatureClient.new(files, PRELUDE_FILES, text_document_caps: snippets)
+    begin
+      u = c.open("src/b.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 18, character: 2}})
+      sorted = r["items"].as_a.sort_by(&.["sortText"].as_s)
+      labels = sorted.map(&.["label"].as_s)
+      labels.index!("each { … }").should eq labels.index!("each") + 1
+      each = r["items"].as_a.find(&.["label"].==("each")).not_nil!
+      each["textEdit"]?.should be_nil
+      each["insertTextFormat"]?.should be_nil
+      each["detail"].as_s.should_not contain '&'
+      block = r["items"].as_a.find(&.["label"].==("each { … }")).not_nil!
+      block["insertTextFormat"].should eq 2
+      block["filterText"].should eq "each"
+      block["textEdit"]["newText"].as_s.should start_with "each { |"
+      block["detail"].as_s.should start_with "each(&"
+      # `each_slice(n, &)` has no block overload callable without an
+      # argument: no variant, no snippet on the plain item.
+      labels.should_not contain "each_slice { … }"
+      r["items"].as_a.find(&.["label"].==("each_slice")).not_nil!["textEdit"]?.should be_nil
+      # `map` is block-only: one item, still the old form.
+      r["items"].as_a.find(&.["label"].==("map")).not_nil!["textEdit"]["newText"].as_s.should start_with "map { |"
+      labels.should_not contain "map { … }"
+      # A prefix keeps both items.
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 21, character: 4}})
+      labels = r["items"].as_a.map(&.["label"].as_s)
+      labels.should contain "each"
+      labels.should contain "each { … }"
+      # After `&.` and before `(`: never a block item.
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 20, character: 14}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 19, character: 4}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+    ensure
+      c.cleanup
+    end
+  end
+
+  it "needs snippet support and the blockSnippets setting" do
+    c = FeatureClient.new(files, PRELUDE_FILES)
+    begin
+      u = c.open("src/b.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 18, character: 2}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+    ensure
+      c.cleanup
+    end
+    c = FeatureClient.new(files, PRELUDE_FILES, text_document_caps: snippets)
+    begin
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockSnippets: false}}}})
+      u = c.open("src/b.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 18, character: 2}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+    ensure
+      c.cleanup
+    end
+  end
+end

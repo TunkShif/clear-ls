@@ -61,6 +61,8 @@
   constants, `@ivars`, locals, methods, keywords and named arguments.
 - **Snippets that fit the call:**
   - block-only methods complete with a block: `xs.ma` → `xs.map { |x| }`;
+    methods with both kinds of overloads also offer a `name { … }` item
+    (`xs.each` and `xs.each { |x| }`);
   - setters complete as `x.name = ` and operators as `x + `;
   - typing `do` writes `do |x| ... end` with the method's block parameters.
 - **Exhaustive `case`**: typing `in` or `when` inserts every missing branch

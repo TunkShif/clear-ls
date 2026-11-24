@@ -55,7 +55,7 @@ and wrong types are logged and ignored. Settings marked *restart* are read once,
 
 | Key | Type | Default | |
 |---|---|---|---|
-| `completion.blockSnippets` | bool | `true` | Completing a method whose every overload takes a block inserts one (`xs.ma` → `xs.map { \|x\| }`, parameter names from the method's `yield` when they are plain names, else placeholders). Methods with a non-block overload (`select`, `count`) complete as names. Needs client snippet support. |
+| `completion.blockSnippets` | bool | `true` | Completing a method whose every overload takes a block inserts one (`xs.ma` → `xs.map { \|x\| }`, parameter names from the method's `yield` when they are plain names, else placeholders). Methods with both kinds of overloads (`each`, `select`) also offer a `name { … }` item next to the plain name — none when every block overload needs an argument (`each_slice(n)`). Needs client snippet support. |
 | `completion.blockStyle` | `"braces"` \| `"do"` | `"braces"` | Form of block snippets: `{ \|x\| }` or `do \|x\| ... end` on new lines. |
 | `completion.setterSnippets` | bool | `true` | Completing `name=` after `x.` writes `x.name = ` (the setter as it is called); binary operators write `x + `, index operators `x[]`. False keeps the method names (`x.name=`, `x.+`). |
 | `completion.doSnippet` | bool | `true` | Typing `do` after a call that takes a block offers `do \|x\| ... end` (parameter names as for block snippets; a plain `do ... end` when the call is unknown). Needs client snippet support. |
