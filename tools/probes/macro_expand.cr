@@ -54,38 +54,14 @@ expr = body.exprs.select { |e| e.kind.call? && e.range.covers?(call_node.range) 
 site = inf.resolutions[expr.id]?.try(&.matches).try(&.find { |m| m.site.item.kind.macro? }).try(&.site) ||
        abort "no macro resolution at #{path}:#{line + 1}:#{col + 1}"
 
-mstate = vfs.load(vfs.uri(site.file)) || abort "cannot load macro file"
-macro_def : Syntax::Node? = nil
-mstate.tree.root.walk do |n|
-  macro_def = n if n.kind.macro_def? && n.range.start == site.item.range.start
-  true
-end
-abort "no macro_def at #{vfs.uri(site.file)}:#{site.item.range.start}" unless macro_def
-
-class ProbeHost < Macros::Host
-  def initialize(@locals : Set(String), @flags : Set(String), @version : String?)
-  end
-
-  def local?(name : String) : Bool
-    @locals.includes?(name)
-  end
-
-  def flag?(name : String) : Bool?
-    @flags.includes?(name)
-  end
-
-  def crystal_version : String?
-    @version
-  end
-end
-
 locals = body.visible_bindings(call_node.start_byte).map(&.name).to_set
-r = Macros::Expander.new(ProbeHost.new(locals, map.flags, proj.crystal_version)).expand(macro_def, call_node, path)
+scope = inf.expansion_scope(expr) || abort "no expansion scope (unknown receiver type)"
+r = typing.expansion_result(site, call_node, state.id, locals, scope)
 if text = r.text
   puts text
 else
   f = r.failure.not_nil!
-  src = f.in_caller ? state : mstate
+  src = f.in_caller ? state : (vfs.load(vfs.uri(site.file)) || state)
   pos = f.range.try { |rg| src.line_index.point(rg.start) }
   at = pos ? "#{pos.line + 1}:#{pos.column + 1}" : "?:?"
   puts "fail: #{f.message} at #{VFS.path_for(vfs.uri(src.id))}:#{at}"

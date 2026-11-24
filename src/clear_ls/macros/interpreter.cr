@@ -22,8 +22,11 @@ module ClearLS::Macros
       false
     end
 
-    # Paths in macro code (`Foo`, `T`); nil → fail (stage 3).
-    def resolve_path(text : String) : Value?
+    # Paths in macro code (`Foo`, `T`, `A::B`, `Foo(T)`), resolved from
+    # the expansion scope. A `TypeRef` becomes a `TypeNodeV`; a
+    # `Syntax::Node` is a constant's value expression, converted by the
+    # interpreter; nil fails the expansion (`resolve?` gets nil).
+    def resolve_path(text : String) : TypeRef | Syntax::Node | Nil
       nil
     end
 
@@ -865,7 +868,20 @@ module ClearLS::Macros
     end
 
     private def resolve_path(node : Syntax::Node) : Value
-      @host.resolve_path(node.text) || fail!("can't resolve path #{node.text} in macro", node)
+      resolve_host(@host.resolve_path(node.text)) ||
+        fail!("can't resolve path #{node.text} in macro", node)
+    end
+
+    # nil-able variant for `resolve?`.
+    def resolve_path?(node : Syntax::Node) : Value?
+      resolve_host(@host.resolve_path(node.text))
+    end
+
+    private def resolve_host(result : TypeRef | Syntax::Node | Nil) : Value?
+      case result
+      when TypeRef      then TypeNodeV.new(result)
+      when Syntax::Node then convert(result)
+      end
     end
 
     private def eval_if(node : Syntax::Node) : Value

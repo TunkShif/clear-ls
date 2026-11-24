@@ -347,11 +347,39 @@ module ClearLS::Macros
     end
   end
 
+  # A type known to the host (the compiler's `TypeNode` receiver). The
+  # macros layer knows nothing about the type system: the host implements
+  # name printing, equality, and the TypeNode method set through `call`,
+  # which returns nil for an unsupported method.
+  abstract class TypeRef
+    abstract def to_s(io : IO) : Nil
+    abstract def ==(other : TypeRef) : Bool
+    abstract def call(method : String, args : Array(Value), named : Array(NamedV),
+                      block : CallBlock?, interp : Interpreter) : Value?
+  end
+
+  class TypeNodeV < Value
+    getter ref : TypeRef
+
+    def initialize(@ref : TypeRef)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      @ref.to_s(io)
+    end
+
+    def class_desc : String
+      "TypeNode"
+    end
+  end
+
   # The compiler's macro class hierarchy (`@macro_types` in
   # crystal/macros/types.cr + `NonGenericMacroType` subclasses), used for
   # `is_a?`. Names not present here are not valid `is_a?` arguments.
   TYPE_PARENTS = {
     "ASTNode"             => nil,
+    "TypeNode"            => "ASTNode",
+    "Annotation"          => "ASTNode",
     "BinaryOp"            => "ASTNode",
     "And"                 => "BinaryOp",
     "Or"                  => "BinaryOp",
@@ -471,6 +499,8 @@ module ClearLS::Macros
     when {HashV, HashV}
       a.entries.size == b.entries.size &&
         a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key) && value_equals?(e1.value, e2.value) }
+    when {TypeNodeV, TypeNodeV}
+      a.ref == b.ref
     when {NTupV, NTupV}
       a.entries.size == b.entries.size &&
         a.entries.zip(b.entries).all? { |e1, e2| e1.name == e2.name && value_equals?(e1.value, e2.value) }

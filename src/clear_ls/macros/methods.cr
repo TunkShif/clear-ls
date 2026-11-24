@@ -20,10 +20,12 @@ module ClearLS::Macros
       when "class_name"
         no_args!(name, args, node)
         return MacroIdV.new(recv.class_desc)
-      when "=="
-        return BoolV.new(args.size == 1 && Macros.value_equals?(recv, args[0]))
-      when "!="
-        return BoolV.new(!(args.size == 1 && Macros.value_equals?(recv, args[0])))
+      when "==", "!="
+        # `MacroId#==` compares the text of a string or symbol argument
+        # (compiler methods.cr, MacroId); elsewhere equality is structural.
+        a = args.first?
+        eq = args.size == 1 && a && (recv.is_a?(MacroIdV) && (s = string_arg(a)) && !a.is_a?(MacroIdV) ? recv.text == s : Macros.value_equals?(recv, a))
+        return BoolV.new(name == "==" ? !!eq : !eq)
       when "nil?"
         no_args!(name, args, node)
         return BoolV.new(recv.is_a?(NilV) || recv.is_a?(NopV))
@@ -36,8 +38,8 @@ module ClearLS::Macros
       when "filename", "line_number", "column_number"
         no_args!(name, args, node)
         return NilV.new
-      when "resolve"
-        fail!("`resolve` is not supported in macro expansion", node)
+      when "resolve", "resolve?"
+        return resolve_value(recv, optional: name == "resolve?", node: node)
       end
 
       case recv
@@ -68,9 +70,49 @@ module ClearLS::Macros
         end
       when NodeV
         return interpret_node(recv, name, args, block, node)
+      when TypeNodeV
+        if v = recv.ref.call(name, args, named, block, self)
+          return v
+        end
       end
 
       fail!("unsupported method #{recv.class_desc}##{name}", node)
+    end
+
+    # Positional and named members of an `annotation` node's
+    # `arguments:` list.
+    private def annotation_parts(n : Syntax::Node) : {Array(Syntax::Node), Array({String, Syntax::Node})}
+      pos = [] of Syntax::Node
+      named_ann = [] of {String, Syntax::Node}
+      list = n.field(Syntax::Field::Arguments)
+      (list ? list.named_children : n.named_children[1..]).each do |c|
+        if c.kind.named_expr?
+          named_ann << {Converter.named_key(c), Converter.named_value(c)}
+        else
+          pos << c
+        end
+      end
+      {pos, named_ann}
+    end
+
+    # `x.resolve`/`x.resolve?`: a TypeNode resolves to itself; a
+    # Path/Generic/Union/... node resolves through the host (a constant
+    # resolves to its value node, a type to a TypeNode). Failing to
+    # resolve raises, or returns nil for `resolve?`.
+    private def resolve_value(recv : Value, *, optional : Bool, node : Syntax::Node?) : Value
+      case recv
+      when TypeNodeV
+        recv
+      when NodeV
+        case recv.desc
+        when "Path", "Generic", "Union", "Metaclass", "ProcNotation", "Self", "NilableCast"
+          resolve_path?(recv.node) || (optional ? NilV.new : fail!("can't resolve #{recv.node.text}", node))
+        else
+          optional ? NilV.new : fail!("can't resolve #{recv.node.text} (#{recv.desc})", node)
+        end
+      else
+        fail!("can't resolve #{recv.class_desc}", node)
+      end
     end
 
     private def no_args!(name : String, args : Array(Value), node : Syntax::Node?) : Nil
@@ -666,7 +708,6 @@ module ClearLS::Macros
           return ArrV.new(names.map { |s| MacroIdV.new(s).as(Value) })
         when "global?" then return BoolV.new(n.text.starts_with?("::"))
         when "name"    then return MacroIdV.new(n.text.split("::").reject(&.empty?).last? || n.text)
-        when "resolve" then fail!("`resolve` is not supported in macro expansion", node)
         end
       when "Generic"
         case name
@@ -730,6 +771,28 @@ module ClearLS::Macros
           return MacroIdV.new(n.field_text(Syntax::Field::Name) || n.named_child(0).try(&.text) || "")
         when "default_value" then return node_child(recv, Syntax::Field::Default)
         when "restriction"   then return node_child(recv, Syntax::Field::Type)
+        end
+      when "Annotation"
+        pos, named_ann = annotation_parts(n)
+        case name
+        when "name"
+          c = n.named_children.find(&.kind.constant?) || n.named_child(0)
+          return c ? convert(c) : NopV.new
+        when "args"
+          return ArrV.new(pos.map { |c| convert(c).as(Value) })
+        when "named_args"
+          return NTupV.new(named_ann.map { |(k, v)| NamedV.new(k, convert(v)) })
+        when "[]"
+          case (a = args.first?)
+          when NumV
+            i = a.num.to_i
+            c = i < 0 ? pos[i + pos.size]? : pos[i]?
+            return c ? convert(c) : NilV.new
+          when SymV, StrV
+            key = a.is_a?(SymV) ? a.name : a.as(StrV).value
+            e = named_ann.find { |(k, _)| k == key }
+            return e ? convert(e[1]) : NilV.new
+          end
         end
       when "TypeDeclaration"
         case name

@@ -318,3 +318,106 @@ describe "Macros::Expander failures" do
     expect_failure m("{{1.has_attribute?(:x)}}"), "m", "unsupported method"
   end
 end
+
+# Fake TypeRef/host for the TypeNode plumbing; the DefMap-backed
+# MacroTypeRef is covered in spec/types/macro_call_spec.cr.
+private class FakeTypeRef < Macros::TypeRef
+  def initialize(@name : String, @subcount = 0)
+  end
+
+  def to_s(io : IO) : Nil
+    io << @name
+  end
+
+  def ==(other : Macros::TypeRef) : Bool
+    other.is_a?(FakeTypeRef) && other.@name == @name
+  end
+
+  def call(method : String, args : Array(Macros::Value), named : Array(Macros::NamedV),
+           block : Macros::CallBlock?, interp : Macros::Interpreter) : Macros::Value?
+    case method
+    when "name"     then Macros::MacroIdV.new(@name)
+    when "subcount" then Macros::NumV.new(@subcount.to_i64)
+    else                 nil
+    end
+  end
+end
+
+private class TypeNodeHost < Macros::Host
+  def at_type : Macros::Value?
+    Macros::TypeNodeV.new(FakeTypeRef.new("main", 2))
+  end
+
+  def resolve_path(text : String) : Macros::TypeRef | Syntax::Node | Nil
+    case text
+    when "Foo" then FakeTypeRef.new("Foo", 2)
+    when "Bar" then FakeTypeRef.new("Bar")
+    when "N"
+      MacroSpec.parse_root("N = 7").named_children
+        .find(&.kind.const_assign?).not_nil!.named_child(1)
+    end
+  end
+end
+
+describe "Macros::Expander TypeNode / path resolution" do
+  host = TypeNodeHost.new
+
+  it "exposes @type as a TypeNode" do
+    src = "macro m
+  {{@type.name}} / {{@type.subcount}}
+end"
+    MacroSpec.expand!(src, "m", host: host).strip.should eq "main / 2"
+  end
+
+  it "resolves paths to TypeNodes" do
+    src = "macro m
+  {{Foo}} == {{Foo}}: {{Foo == Foo}}, {{Foo == Bar}}
+end"
+    MacroSpec.expand!(src, "m", host: host).strip.should eq "Foo == Foo: true, false"
+  end
+
+  it "resolves a constant path to its value node" do
+    src = "macro m
+  {{N}} + {{N}}
+end"
+    MacroSpec.expand!(src, "m", host: host).strip.should eq "7 + 7"
+  end
+
+  it "supports Path#resolve and #resolve?" do
+    src = "macro m(t, u)
+  {{t.resolve == Foo}} / {{u.resolve?.nil?}}
+end"
+    MacroSpec.expand!(src, "m(Foo, Missing)", host: host).strip.should eq "true / true"
+  end
+
+  it "TypeNode#resolve is the node itself" do
+    src = "macro m
+  {{Foo.resolve == Foo}}
+end"
+    MacroSpec.expand!(src, "m", host: host).strip.should eq "true"
+  end
+
+  it "fails on unresolved paths" do
+    src = "macro m
+  {{Missing}}
+end"
+    r = MacroSpec.expand(src, "m", host: host)
+    r.ok?.should be_false
+    r.failure.not_nil!.message.should contain "Missing"
+  end
+
+  it "fails on unsupported TypeNode methods" do
+    src = "macro m
+  {{@type.instance_vars}}
+end"
+    r = MacroSpec.expand(src, "m", host: host)
+    r.ok?.should be_false
+    r.failure.not_nil!.message.should contain "unsupported method TypeNode#instance_vars"
+  end
+end
+
+describe "Macros::Expander MacroId equality" do
+  it "compares a MacroId with a string or symbol by text, nothing else" do
+    MacroSpec.expand!("macro m\n{{ \"a\".id == \"a\" }} {{ :a.id == :a }} {{ \"a\" == \"a\".id }} {{ [\"a\"].includes?(\"a\".id) }}\nend", "m").strip.should eq "true true false false"
+  end
+end

@@ -28,7 +28,10 @@ private def spec_macro_node_in(trees : Hash(Int32, Syntax::Tree), site : Semanti
 end
 
 private class SpecMacroHost < Macros::Host
-  def initialize(@locals : Set(String), @flags : Set(String), @version : String?)
+  def initialize(@locals : Set(String), @flags : Set(String), @version : String?,
+                 @table : Types::TypeTable, @scope : Types::TyId,
+                 @type_ref : Proc(Types::TyId, Macros::TypeRef),
+                 @resolver : Proc(String, Macros::TypeRef | Syntax::Node | Nil))
   end
 
   def local?(name : String) : Bool
@@ -42,19 +45,32 @@ private class SpecMacroHost < Macros::Host
   def crystal_version : String?
     @version
   end
+
+  def at_type : Macros::Value?
+    return nil if @table[@scope].kind.unknown?
+    Macros::TypeNodeV.new(@type_ref.call(@scope))
+  end
+
+  def resolve_path(text : String) : Macros::TypeRef | Syntax::Node | Nil
+    @table[@scope].kind.unknown? ? nil : @resolver.call(text)
+  end
 end
 
-private def spec_expander(trees : Hash(Int32, Syntax::Tree), flags : Set(String), expanded : Array(String)? = nil)
-  ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), ns : Semantics::TypeId) do
+private def spec_expander(trees : Hash(Int32, Syntax::Tree), table : Types::TypeTable,
+                          map : Semantics::DefMap, flags : Set(String), expanded : Array(String)? = nil)
+  loader = ->(s : Semantics::Site) { spec_def_node_in(trees, s) }
+  ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
     expanded.try(&.<<(call.text))
     if node = spec_macro_node_in(trees, site)
-      host = SpecMacroHost.new(locals, flags, "1.22.2")
+      host = SpecMacroHost.new(locals, flags, "1.22.2", table, scope,
+        ->(t : Types::TyId) { IDE::MacroTypeRef.new(table, map, loader, t).as(Macros::TypeRef) },
+        ->(text : String) { IDE::MacroTypeRef.resolve(table, map, loader, text, scope).as(Macros::TypeRef | Syntax::Node | Nil) })
       Macros::Expander.new(host).expand(node, call, file.try(&.value.to_s) || "").text
     end
   end
 end
 
-private def infer_expanding(src : String, line_of_def = 0, flags = Set(String).new) : {Types::Infer, HIR::Body, String, Types::TypeTable}
+private def infer_expanding(src : String, line_of_def = 0, flags = Set(String).new, expanded : Array(String)? = nil) : {Types::Infer, HIR::Body, String, Types::TypeTable}
   parser = Syntax::Parser.new
   map = Semantics::DefMap.new(flags)
   prelude = parser.parse(PRELUDE)
@@ -73,7 +89,7 @@ private def infer_expanding(src : String, line_of_def = 0, flags = Set(String).n
   trees = {0 => prelude, 1 => tree}
   inf.source_loader = ->(site : Semantics::Site) { spec_def_node_in(trees, site) }
   inf.summaries = Types::Summaries.new(table)
-  inf.macro_expander = spec_expander(trees, flags)
+  inf.macro_expander = spec_expander(trees, table, map, flags, expanded)
   inf.file = FileId.new(1)
   {inf.with_tree(tree).run, body, src, table}
 end
@@ -252,7 +268,7 @@ describe "Types::Infer macro-call expansion" do
     inf.source_loader = ->(site : Semantics::Site) { spec_def_node_in(trees, site) }
     inf.summaries = Types::Summaries.new(table)
     expanded = [] of String
-    inf.macro_expander = spec_expander(trees, Set(String).new, expanded)
+    inf.macro_expander = spec_expander(trees, table, map, Set(String).new, expanded)
     inf.file = fid
     inf.with_tree(tree).run
     # `decl` inside `class Foo` is skipped (type-body call, ns != PROGRAM);
@@ -260,5 +276,372 @@ describe "Types::Infer macro-call expansion" do
     expanded.uniq.should eq ["topm"]
     b = body.bindings.find!(&.name.== "n")
     table.to_s(inf.binding_type(b.id)).should eq "Int32"
+  end
+end
+
+describe "Types::Infer macro expansion — TypeNode and paths (stage 3)" do
+  it "expands a Slice-shaped macro via @type.name and T < ::Number" do
+    src = <<-CR
+      struct Pointer(T)
+        def self.malloc(size : Int32) : Pointer(T)
+        end
+        def []=(i : Int32, v : T) : T
+        end
+      end
+      class Slice(T)
+        def self.new(pointer : Pointer(T), size : Int32, *, read_only : Bool = true) : Slice(T)
+        end
+        macro [](*args, read_only = false)
+          {% if @type.name != "Slice(T)" && T < ::Number %}
+            {{T}}.slice
+          {% else %}
+            %ptr = ::Pointer(typeof({{args.splat}})).malloc({{args.size}})
+            {% for arg, i in args %}
+              %ptr[{{i}}] = {{arg}}
+            {% end %}
+            ::Slice.new(%ptr, {{args.size}}, read_only: {{read_only}})
+          {% end %}
+        end
+      end
+      def foo
+        v = Slice[1, 2]
+        v
+      end
+      CR
+    local_type(infer_expanding(src, 3), "v").should eq "Slice(Int32)"
+  end
+
+  it "expands a StaticArray-shaped macro to a numeric generic" do
+    src = <<-CR
+      struct StaticArray(T, N)
+        macro [](*args)
+          %sa = uninitialized ::StaticArray(typeof({{args.splat}}), {{args.size}})
+          {% for arg, i in args %}
+            %sa[{{i}}] = {{arg}}
+          {% end %}
+          %sa
+        end
+        def []=(i : Int32, v : T) : T
+        end
+      end
+      def foo
+        v = StaticArray[1, 2]
+        v
+      end
+      CR
+    local_type(infer_expanding(src, 1), "v").should eq "StaticArray(Int32, ?)"
+  end
+
+  it "expands a Di-shaped [] via type.is_a?(Generic) and name.resolve" do
+    # Shape of omarluq/di's `macro [](type, name = nil)` (di.cr:156-167,
+    # MIT): the array branch is the `type.is_a?(Generic)` one.
+    src = <<-CR
+      class Array(T)
+        def self.new : Array(T)
+        end
+      end
+      module Di
+        macro [](type, name = nil)
+          {% if type.is_a?(Generic) && type.name.resolve == Array %}
+            {{type}}.new
+          {% else %}
+            {{type}}.new
+          {% end %}
+        end
+      end
+      class UserService
+        def self.new : UserService
+        end
+      end
+      def foo
+        a = Di[UserService]
+        b = Di[Array(UserService)]
+      end
+      CR
+    r = infer_expanding(src, 2)
+    local_type(r, "a").should eq "UserService"
+    local_type(r, "b").should eq "Array(UserService)"
+  end
+
+  it "@type is the receiver's instance type (from_errno shape)" do
+    src = <<-CR
+      class Exception
+      end
+      module IO
+        class Error < Exception
+          def initialize(msg : String)
+          end
+          macro from_errno(msg)
+            {{@type}}.new({{msg}})
+          end
+        end
+      end
+      def foo
+        v = IO::Error.from_errno("x")
+        v
+      end
+      CR
+    local_type(infer_expanding(src, 1), "v").should eq "IO::Error"
+  end
+
+  it "@type is the caller's self for a bare call in an instance method" do
+    src = <<-CR
+      macro which
+        {{@type.name}}
+      end
+      class Foo
+        def m
+          v = which
+          v
+        end
+      end
+      CR
+    local_type(infer_expanding(src, 0), "v").should eq "Foo.class"
+  end
+
+  it "@type is the program for a bare call in a top-level def" do
+    src = <<-CR
+      macro which
+        {{@type.has_method?(:foo)}}
+      end
+      def foo
+        v = which
+        v
+      end
+      CR
+    local_type(infer_expanding(src), "v").should eq "Bool"
+  end
+
+  it "supports @type.methods, has_method?, constants and subclasses" do
+    src = <<-CR
+      class Base
+        def m1; end
+        def m2; end
+        X = 5
+        macro check
+          {{@type.methods.map(&.name).size}} + {{@type.constant(:X)}}
+        end
+        macro has
+          {{@type.has_method?(:m1)}}
+        end
+        macro subs
+          {{@type.subclasses.map(&.name).size}}
+        end
+      end
+      class Sub < Base; end
+      def foo
+        a = Base.check
+        b = Base.has
+        c = Base.subs
+      end
+      CR
+    r = infer_expanding(src, 2)
+    local_type(r, "a").should eq "Int32"
+    local_type(r, "b").should eq "Bool"
+    local_type(r, "c").should eq "Int32"
+  end
+
+  it "supports annotation(T)[](:name)" do
+    src = <<-CR
+      annotation Ann; end
+      @[Ann(1, k: 2)]
+      class Foo
+        macro read
+          {{@type.annotation(Ann)[:k]}}
+        end
+      end
+      def foo
+        v = Foo.read
+        v
+      end
+      CR
+    local_type(infer_expanding(src, 0), "v").should eq "Int32"
+  end
+
+  it "resolves paths in the expansion scope, not the macro's owner" do
+    src = <<-CR
+      class C
+        def self.new : C
+        end
+      end
+      module A
+        class C
+          def self.new : A::C
+          end
+        end
+        macro m
+          {{C}}.new
+        end
+      end
+      class B
+        include A
+        class C
+          def self.new : B::C
+          end
+        end
+      end
+      def foo
+        v = B.m
+        v
+      end
+      CR
+    local_type(infer_expanding(src, 3), "v").should eq "B::C"
+  end
+
+  it "fails closed on unsupported TypeNode members" do
+    src = <<-CR
+      class Foo
+        macro ivs
+          {{@type.instance_vars.size}}
+        end
+      end
+      def foo
+        v = Foo.ivs
+        v
+      end
+      CR
+    local_type(infer_expanding(src, 0), "v").should eq "?"
+  end
+
+  it "type_vars fails on a numeric generic arg" do
+    src = <<-CR
+      struct StaticArray(T, N)
+        macro tv
+          {{@type.type_vars.size}}
+        end
+      end
+      class Slice(T)
+        macro tv
+          {{@type.type_vars.size}}
+        end
+      end
+      def foo
+        a = StaticArray(Int32, 2).tv
+        b = Slice(Int32).tv
+      end
+      CR
+    r = infer_expanding(src, 0)
+    local_type(r, "a").should eq "?"
+    local_type(r, "b").should eq "Int32"
+  end
+
+  it "comparisons fail on non-named types" do
+    src = <<-CR
+      macro cmp(t)
+        {{t.resolve < Number}}
+      end
+      def foo
+        a = cmp(Int32)
+        b = cmp(Int32 | Nil)
+      end
+      CR
+    r = infer_expanding(src)
+    local_type(r, "a").should eq "Bool"
+    local_type(r, "b").should eq "?"
+  end
+
+  it "has_method?/has_constant?/constant fail on non-name args" do
+    src = <<-CR
+      class Foo
+        X = 1
+        macro h
+          {{@type.has_method?(1)}}
+        end
+        macro hc
+          {{@type.has_constant?(1)}}
+        end
+        macro c
+          {{@type.constant(1)}}
+        end
+      end
+      def foo
+        a = Foo.h
+        b = Foo.hc
+        c = Foo.c
+      end
+      CR
+    r = infer_expanding(src)
+    local_type(r, "a").should eq "?"
+    local_type(r, "b").should eq "?"
+    local_type(r, "c").should eq "?"
+  end
+
+  it "ancestors/superclass fail without a DefMap type" do
+    src = <<-CR
+      macro anc(t)
+        {{t.resolve.ancestors.size}}
+      end
+      macro sup(t)
+        {{t.resolve.superclass}}
+      end
+      def foo
+        a = anc(Int32 | Nil)
+        b = sup(Int32 | Nil)
+      end
+      CR
+    r = infer_expanding(src)
+    local_type(r, "a").should eq "?"
+    local_type(r, "b").should eq "?"
+  end
+
+  it "annotation/annotations fail on non-TypeNode args" do
+    src = <<-CR
+      annotation Ann; end
+      @[Ann(1)]
+      class Foo
+        macro a1
+          {{@type.annotation(1)}}
+        end
+        macro a2
+          {{@type.annotations(1).size}}
+        end
+        macro ok
+          {{@type.annotation(Ann)[0]}}
+        end
+      end
+      def foo
+        a = Foo.a1
+        b = Foo.a2
+        c = Foo.ok
+      end
+      CR
+    r = infer_expanding(src)
+    local_type(r, "a").should eq "?"
+    local_type(r, "b").should eq "?"
+    local_type(r, "c").should eq "Int32"
+  end
+
+  it "resolve fails on partially unresolved generics" do
+    src = <<-CR
+      class Array(T)
+        def self.new : Array(T)
+        end
+      end
+      macro m(t)
+        {{t.resolve}}.new
+      end
+      def foo
+        a = m(Array(Int32))
+        b = m(Array(Missing))
+      end
+      CR
+    r = infer_expanding(src, 1)
+    local_type(r, "a").should eq "Array(Int32)"
+    local_type(r, "b").should eq "?"
+  end
+
+  it "does not expand when the receiver type is unknown" do
+    expanded = [] of String
+    src = <<-CR
+      macro m
+        {{@type.has_method?(:foo)}}
+      end
+      def foo(u : Missing)
+        v = u.m
+        v
+      end
+      CR
+    r = infer_expanding(src, 0, Set(String).new, expanded)
+    expanded.should be_empty
   end
 end

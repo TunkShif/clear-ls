@@ -4,9 +4,12 @@
   compiler reads from disk.
 - References, rename and call/type hierarchy stay within the project that
   the request starts from.
-- Macro code other than plain `{% if %}` branches (`{{ }}`,
-  `{% for %}`, `macro` bodies) is not analyzed. Inlay hints don't cover
-  parameters.
+- A macro call used as a value is typed by clear-ls's own expansion
+  (best-effort). Macros needing `instance_vars`, `class_vars`, `@def`,
+  `run`/`env`/`system`, or unsupported evaluator methods stay untyped;
+  reflection sees the whole program, not what was declared so far.
+  Declaration macros (`getter`, `record`) and macro code in def bodies
+  still come from compiler facts. Inlay hints don't cover parameters.
 - A macro-generated method is typed from the code the compiler generated
   when the last check exported it. A body made of macro code (`{% for %}`,
   `{{ }}`) or of a primitive stub is not exported, and the stdlib export

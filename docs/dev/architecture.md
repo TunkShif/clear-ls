@@ -15,7 +15,7 @@ above it in this table):
 |---|---|---|
 | base | `base/text_range.cr`, `line_index.cr`, `stable_hash.cr`, `memory.cr` | `TextRange`, `FileId`; byte ↔ point ↔ LSP position (utf-8/16/32), invalid UTF-8 safe; XXH64 for persisted hashes; `malloc_trim` |
 | syntax | `syntax/grammar.cr`, `kinds.cr` (generated), `node.cr`, `tree.cr` | static grammar FFI, `Kind`/`Field` enums by symbol id, `Node` wrapper, incremental `reparse`, `parse_ranges` (included ranges), plain `{% if %}` branches as code (`macro_branch`, `node_at`, `walk_code`) |
-| macros | `macros/value.cr`, `convert.cr`, `interpreter.cr`, `methods.cr` | T0 macro evaluator: CST → `Value`, arg binding, `{% if/for/begin/verbatim %}`, `%var` fresh names, escapes, fail-closed method dispatch (`Expander` over a `Host`) |
+| macros | `macros/value.cr`, `convert.cr`, `interpreter.cr`, `methods.cr` | T0 macro evaluator: CST → `Value` (incl. `TypeNodeV` over a host `TypeRef`), arg binding, `{% if/for/begin/verbatim %}`, `%var` fresh names, escapes, fail-closed method dispatch (`Expander` over a `Host`) |
 | vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree) |
 | items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations only); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; accessor/record macros; `fingerprint` |
 | cache | `cache/pack.cr`, `store.cr`, `local.cr` | binary packs of item trees (string table, checksum, atomic write); global stdlib/shard packs; project-local packs with word sets and compiler facts |
@@ -363,7 +363,10 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - `Infer#expansion_call_type`: a call resolving only to macros is typed
   by expanding it (`Macros::Expander` via the `macro_expander` callback
   Typing owns: `macro_node` finds the `macro_def`, an expansion-text
-  cache bounds the work) and typing the expansion in the caller's scope
+  cache bounds the work, `MacroHost`/`MacroTypeRef` give `@type` and
+  path resolution over DefMap, scoped to the receiver's instance type
+  or the caller's self — the compiler's `expansion_scope`) and typing
+  the expansion in the caller's scope
   — a synthetic `def __expand(<live locals>)` whose params carry the
   call-site flow types. Needs `with_tree` (the caller's call node is
   found by range) and `file`; file-level bodies skip type-body calls

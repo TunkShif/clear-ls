@@ -1,0 +1,379 @@
+# `Macros::TypeRef` over (TypeTable, DefMap, TyId): the compiler's
+# `TypeNode` receiver for `@type` and `resolve` inside macro expansion
+# (issue #25, stage 3).
+#
+# Deviations from the compiler, accepted for T1: reflection sees the
+# whole program, not what was declared so far; constants used as
+# macro-side storage give their declared value and mutations do not
+# persist across expansions; `instance_vars`, `class_vars` and `@def`
+# stay unsupported; `type_vars` fails on numeric generic args
+# (`StaticArray(T, N)`'s `N`), which TypeTable keeps as Unknown;
+# `<`/`<=`/`>`/`>=` fail on non-named types (unions, tuples, type
+# params) instead of the compiler's implements?.
+module ClearLS
+  module IDE
+    class MacroTypeRef < Macros::TypeRef
+      alias V = Macros::Value
+      alias TId = Types::TyId
+
+      protected getter ty : TId
+      @ann_parser : Syntax::Parser? = nil
+
+      # *node_loader* loads the CST node for a site (defs, constants):
+      # `Typing#def_node` in the server, a test loader in specs.
+      def initialize(@table : Types::TypeTable, @def_map : Semantics::DefMap,
+                     @node_loader : Semantics::Site -> Syntax::Node?, ty : TId)
+        @ty = MacroTypeRef.normalize(@table, @def_map, ty)
+      end
+
+      # The compiler's uninstantiated generic carries its type vars
+      # (`Slice` the generic prints `Slice(T)` and `Slice == Slice(T)`):
+      # a `named` type without args on a generic def gets its params.
+      def self.normalize(table : Types::TypeTable, def_map : Semantics::DefMap, ty : TId) : TId
+        t = table[ty]
+        return ty unless t.kind.named? && t.args.empty?
+        if (id = t.def_id) && !(params = def_map[id].type_params).empty?
+          table.named(id, params.map { |p| table.type_param(p) })
+        else
+          ty
+        end
+      end
+
+      private def info : Semantics::TypeInfo?
+        @table[@ty].def_id.try { |d| @def_map[d] }
+      end
+
+      def to_s(io : IO) : Nil
+        if @table[@ty].def_id == Semantics::DefMap::PROGRAM
+          io << "main"
+        else
+          @table.to_s(@ty, io)
+        end
+      end
+
+      def ==(other : Macros::TypeRef) : Bool
+        other.is_a?(MacroTypeRef) && other.ty == @ty
+      end
+
+      def call(method : String, args : Array(V), named : Array(Macros::NamedV),
+               block : Macros::CallBlock?, interp : Macros::Interpreter) : V?
+        case method
+        when "name"
+          Macros::MacroIdV.new(type_name(named_bool(named, "generic_args", default: true)))
+        when "<", "<=", ">", ">="
+          other = type_arg(args.first?) || return nil
+          ord = subtype_order(other) || return nil
+          Macros::BoolV.new(ord != 2 && (method == "<" ? ord == -1 : method == "<=" ? ord <= 0 : method == ">" ? ord == 1 : ord >= 0))
+        when "type_vars"
+          type_vars
+        when "instance"
+          tv = @table[@ty]
+          tref(tv.kind.metaclass? ? tv.args[0] : @ty)
+        when "class"
+          tref(@table.metaclass(@ty))
+        when "abstract?"
+          id = def_id
+          Macros::BoolV.new(!!id && @def_map.abstract?(id))
+        when "class?"  then kind_pred(&.class?)
+        when "struct?" then kind_pred(&.struct?)
+        when "module?" then kind_pred(&.module?)
+        when "enum?"   then kind_pred(&.enum?)
+        when "private?"
+          Macros::BoolV.new(!!(id = def_id) && @def_map[id].private_type?)
+        when "generic?"
+          Macros::BoolV.new(!!info && !info.not_nil!.type_params.empty?)
+        when "union?"
+          Macros::BoolV.new(@table[@ty].kind.union?)
+        when "nilable?"
+          t = @table[@ty]
+          Macros::BoolV.new(t.kind.union? && t.args.any? { |a| @table.nil_type?(a) })
+        when "union_types"
+          t = @table[@ty]
+          return nil unless t.kind.union?
+          Macros::ArrV.new(t.args.map { |a| tref(a).as(V) })
+        when "superclass"
+          id = def_id || return nil
+          sup = @def_map.superclass(id)
+          sup ? tref(bare(sup)) : Macros::NilV.new
+        when "ancestors"
+          id = def_id || return nil
+          Macros::ArrV.new(@def_map.ancestors(id).reject { |a| a == id }.map { |a| tref(bare(a)).as(V) })
+        when "has_method?"
+          name = name_arg(args.first?) || return nil
+          Macros::BoolV.new(!member_sites(name, method: true).empty?)
+        when "has_constant?"
+          name = name_arg(args.first?) || return nil
+          Macros::BoolV.new(!member_sites(name, method: false).empty?)
+        when "methods", "all_methods"
+          Macros::ArrV.new(method_sites(method == "all_methods").compact_map { |s| def_value(s).as(V?) })
+        when "constants"
+          Macros::ArrV.new(constant_sites.map { |s| Macros::MacroIdV.new(s.item.name).as(V) }.uniq(&.to_s))
+        when "constant"
+          name = name_arg(args.first?) || return nil
+          site = constant_sites.find { |s| s.item.name == name }
+          if site && (node = @node_loader.call(site)) &&
+             (value = MacroTypeRef.constant_value_node(node))
+            interp.convert(value)
+          else
+            Macros::NilV.new
+          end
+        when "subclasses", "all_subclasses"
+          Macros::ArrV.new(subclass_ids(all: method == "all_subclasses").map { |s| tref(bare(s)).as(V) })
+        when "includers", "all_includers"
+          Macros::ArrV.new(includer_ids(all: method == "all_includers").map { |s| tref(bare(s)).as(V) })
+        when "annotation"
+          t = type_arg(args.first?) || return nil
+          (a = annotation_nodes(t).first?) ? Macros::NodeV.new(a, "Annotation") : Macros::NilV.new
+        when "annotations"
+          anns = if a = args.first?
+                   (t = type_arg(a)) ? annotation_nodes(t) : return nil
+                 else
+                   annotation_nodes
+                 end
+          Macros::ArrV.new(anns.map { |a| Macros::NodeV.new(a, "Annotation").as(V) })
+        when "size" then tuple_size
+        when "keys" then tuple_keys
+        when "[]"   then tuple_index(args.first?)
+        else             nil
+        end
+      end
+
+      # Resolves *text* (a path or generic text like `Foo(T)`) from
+      # *scope_t*: the scope's type parameters first (a bound `T` in
+      # `Slice(UInt8)` gives `UInt8`, an unbound one the type param),
+      # then `TypeExprParser`/`DefMap#lookup_path` with the scope's
+      # namespace chain; a constant gives its value node; nothing found
+      # gives nil.
+      def self.resolve(table : Types::TypeTable, def_map : Semantics::DefMap,
+                       node_loader : Semantics::Site -> Syntax::Node?,
+                       text : String, scope_t : TId) : Macros::TypeRef | Syntax::Node | Nil
+        scope_def = table[scope_t].def_id || Semantics::DefMap::PROGRAM
+        params = table[scope_t].def_id.try { |d| def_map[d].type_params } || [] of String
+        params.each_with_index do |p, i|
+          next unless p == text
+          arg = table[scope_t].args[i]?
+          return new(table, def_map, node_loader, arg || table.type_param(p))
+        end
+        ty = Types::TypeExprParser.parse(text, table, scope_def, params)
+        unless deep_unknown?(table, ty)
+          return new(table, def_map, node_loader, ty)
+        end
+        if site = constant_site(def_map, text, scope_def, node_loader)
+          return site
+        end
+        nil
+      end
+
+      # True when *ty* or any nested arg is Unknown (`Array(Foo)` with
+      # `Foo` unresolvable) — such a type must not reach the output.
+      private def self.deep_unknown?(table : Types::TypeTable, ty : TId) : Bool
+        t = table[ty]
+        return true if t.kind.unknown?
+        t.args.any? { |a| deep_unknown?(table, a) }
+      end
+
+      # A constant's value node for `A::C` / bare `C` from *scope_def*.
+      private def self.constant_site(def_map : Semantics::DefMap, text : String,
+                                     scope_def : Semantics::TypeId,
+                                     node_loader : Semantics::Site -> Syntax::Node?) : Syntax::Node?
+        owner, name = if (i = text.rindex("::"))
+                        {def_map.lookup_path(text[0, i], scope_def), text[i + 2..]}
+                      else
+                        {scope_def, text}
+                      end
+        return nil unless owner
+        site = def_map.lookup_member(owner, name).find(&.item.kind.constant?) || return nil
+        node = node_loader.call(site) || return nil
+        constant_value_node(node)
+      end
+
+      def self.bare(table : Types::TypeTable, def_map : Semantics::DefMap, id : Semantics::TypeId) : TId
+        table.named(id, def_map[id].type_params.map { |p| table.type_param(p) })
+      end
+
+      # The `value` child of a `const_assign` node.
+      def self.constant_value_node(node : Syntax::Node) : Syntax::Node?
+        node.field(Syntax::Field::Value) ||
+          node.named_children.reject(&.kind.constant?).last?
+      end
+
+      private def bare(id : Semantics::TypeId) : TId
+        MacroTypeRef.bare(@table, @def_map, id)
+      end
+
+      private def tref(ty : TId) : V
+        Macros::TypeNodeV.new(MacroTypeRef.new(@table, @def_map, @node_loader, ty))
+      end
+
+      private def def_id : Semantics::TypeId?
+        @table[@ty].def_id
+      end
+
+      # -1 self < other, 0 equal, 1 self > other, 2 unrelated; nil when
+      # either side has no DefMap type (union, tuple, type param).
+      private def subtype_order(other : MacroTypeRef) : Int32?
+        a, b = def_id, other.ty_def_id
+        return nil unless a && b
+        if a == b
+          0
+        elsif @def_map.ancestors(a).includes?(b)
+          -1
+        elsif @def_map.ancestors(b).includes?(a)
+          1
+        else
+          2
+        end
+      end
+
+      protected def ty_def_id : Semantics::TypeId?
+        def_id
+      end
+
+      private def type_name(generic_args : Bool) : String
+        id = def_id
+        return to_s if generic_args || id.nil?
+        @def_map[id].full_name
+      end
+
+      private def type_vars : V?
+        vars = [] of V
+        params = info.try(&.type_params) || return Macros::ArrV.new(vars)
+        params.each_with_index do |p, i|
+          arg = @table[@ty].args[i]?
+          # Numeric generic args are Unknown in the table; there is no
+          # value for them, so the method fails.
+          return nil if arg && @table[arg].kind.unknown?
+          vars << (arg ? tref(arg) : tref(@table.type_param(p)))
+        end
+        Macros::ArrV.new(vars)
+      end
+
+      private def member_sites(name : String, *, method : Bool) : Array(Semantics::Site)
+        id = def_id || return [] of Semantics::Site
+        key = method && @table[@ty].kind.metaclass? ? "self.#{name}" : name
+        @def_map.lookup_member(id, key).select do |s|
+          method ? (s.item.kind.def? || s.item.kind.macro?) : s.item.kind.constant?
+        end
+      end
+
+      private def method_sites(all : Bool) : Array(Semantics::Site)
+        id = def_id || return [] of Semantics::Site
+        class_level = @table[@ty].kind.metaclass?
+        infos = all ? @def_map.ancestors(id).map { |a| @def_map[a] } : [info].compact
+        sites = [] of Semantics::Site
+        infos.each do |i|
+          i.members.each do |k, ss|
+            next unless class_level ? k.starts_with?("self.") : !k.starts_with?("self.")
+            ss.each { |s| sites << s if s.item.kind.def? || s.item.kind.macro? }
+          end
+        end
+        sites.uniq { |s| {s.file.value, s.item.range.start} }
+      end
+
+      private def def_value(site : Semantics::Site) : V?
+        node = @node_loader.call(site) || return nil
+        Macros::NodeV.new(node, "Def")
+      end
+
+      private def constant_sites : Array(Semantics::Site)
+        sites = [] of Semantics::Site
+        if i = info
+          i.members.each_value do |ss|
+            ss.each { |s| sites << s if s.item.kind.constant? }
+          end
+        end
+        sites
+      end
+
+      private def subclass_ids(all : Bool) : Array(Semantics::TypeId)
+        id = def_id || return [] of Semantics::TypeId
+        result = [] of Semantics::TypeId
+        seen = Set{id}
+        queue = [id]
+        while (cur = queue.shift?)
+          @def_map.subtypes(cur).each do |s|
+            next unless @def_map.superclass(s) == cur && seen.add?(s)
+            result << s
+            queue << s if all
+          end
+        end
+        result
+      end
+
+      private def includer_ids(all : Bool) : Array(Semantics::TypeId)
+        id = def_id || return [] of Semantics::TypeId
+        pool = all ? @def_map.descendants(id) : @def_map.subtypes(id)
+        pool.select { |s| @def_map.includes(s).includes?(id) }
+      end
+
+      private def annotation_nodes(match : MacroTypeRef? = nil) : Array(Syntax::Node)
+        i = info || return [] of Syntax::Node
+        parser = (@ann_parser ||= Syntax::Parser.new)
+        nodes = [] of Syntax::Node
+        i.sites.each do |site|
+          site.item.annotations.each do |text|
+            tree = parser.parse("@[#{text}]")
+            ann = tree.root.named_children.find(&.kind.annotation_node?) || next
+            nodes << ann if match.nil? || annotation_matches?(ann, match)
+          end
+        end
+        nodes
+      end
+
+      private def annotation_matches?(ann : Syntax::Node, match : MacroTypeRef) : Bool
+        c = ann.named_children.find(&.kind.constant?) || return false
+        resolved = MacroTypeRef.resolve(@table, @def_map, @node_loader, c.text, @ty)
+        resolved.is_a?(MacroTypeRef) && resolved == match
+      end
+
+      private def tuple_size : V?
+        t = @table[@ty]
+        return nil unless t.kind.tuple? || t.kind.named_tuple?
+        Macros::NumV.new(t.args.size.to_i64)
+      end
+
+      private def tuple_keys : V?
+        t = @table[@ty]
+        return nil unless t.kind.named_tuple?
+        Macros::ArrV.new(t.names.map { |n| Macros::MacroIdV.new(n).as(V) })
+      end
+
+      private def tuple_index(arg : V?) : V?
+        t = @table[@ty]
+        case arg
+        when Macros::NumV
+          return nil unless t.kind.tuple? || t.kind.named_tuple?
+          i = arg.num.to_i
+          i += t.args.size if i < 0
+          (e = t.args[i]?) ? tref(e) : Macros::NilV.new
+        when Macros::SymV
+          return nil unless t.kind.named_tuple?
+          (i = t.names.index(arg.name)) ? tref(t.args[i]) : Macros::NilV.new
+        else
+          nil
+        end
+      end
+
+      private def named_bool(named : Array(Macros::NamedV), name : String, default : Bool) : Bool
+        e = named.find(&.name.== name) || return default
+        e.value.truthy?
+      end
+
+      private def type_arg(v : V?) : MacroTypeRef?
+        v.is_a?(Macros::TypeNodeV) ? v.ref.as?(MacroTypeRef) : nil
+      end
+
+      private def name_arg(v : V?) : String?
+        case v
+        when Macros::SymV     then v.name
+        when Macros::StrV     then v.value
+        when Macros::MacroIdV then v.text
+        end
+      end
+
+      private def kind_pred(& : Semantics::TypeKind -> Bool) : Macros::BoolV
+        Macros::BoolV.new(!!(id = def_id) && yield(@def_map[id].kind))
+      end
+    end
+  end
+end

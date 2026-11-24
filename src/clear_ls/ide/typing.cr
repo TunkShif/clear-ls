@@ -1,6 +1,7 @@
 require "../types"
 require "../macros"
 require "./locals"
+require "./macro_types"
 
 module ClearLS::IDE
   # Type inference results for the bodies of one file revision, plus a
@@ -23,6 +24,8 @@ module ClearLS::IDE
     @results = {} of {FileId, UInt64, TextRange} => Types::Infer
 
     getter summaries : Types::Summaries
+
+    getter crystal_version : String?
 
     def initialize(@def_map : Semantics::DefMap, @vfs : VFS, @crystal_version : String? = nil)
       @table = Types::TypeTable.new(@def_map)
@@ -142,8 +145,8 @@ module ClearLS::IDE
       inf.source_loader = ->(site : Semantics::Site) { def_node(site) }
       inf.summaries = @summaries
       inf.current_def = def_site(state, ns, body.range)
-      inf.macro_expander = ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), ns : Semantics::TypeId) do
-        expand_macro(site, call, file, locals, ns)
+      inf.macro_expander = ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
+        expand_macro(site, call, file, locals, scope)
       end
       unless is_def
         # File-level body: inside `class Foo ... end` self is `Foo.class`.
@@ -161,7 +164,7 @@ module ClearLS::IDE
     # -- macro expansion (issue #25, stage 2) -------------------------------
 
     private class MacroHost < Macros::Host
-      def initialize(@locals : Set(String), @flags : Set(String), @version : String?)
+      def initialize(@typing : Typing, @locals : Set(String), @scope : Types::TyId)
       end
 
       def local?(name : String) : Bool
@@ -169,39 +172,69 @@ module ClearLS::IDE
       end
 
       def flag?(name : String) : Bool?
-        @flags.includes?(name)
+        @typing.def_map.flags.includes?(name)
       end
 
       def crystal_version : String?
-        @version
+        @typing.crystal_version
+      end
+
+      # `@type` is the expansion scope's instance type.
+      def at_type : Macros::Value?
+        return nil if @typing.table[@scope].kind.unknown?
+        Macros::TypeNodeV.new(type_ref(@scope))
+      end
+
+      def resolve_path(text : String) : Macros::TypeRef | Syntax::Node | Nil
+        return nil if @typing.table[@scope].kind.unknown?
+        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope)
+      end
+
+      private def type_ref(ty : Types::TyId) : Macros::TypeRef
+        MacroTypeRef.new(@typing.table, @typing.def_map, node_loader, ty)
+      end
+
+      private def node_loader : Semantics::Site -> Syntax::Node?
+        ->(site : Semantics::Site) { @typing.def_node(site) }
       end
     end
 
     MAX_EXPANSIONS = 4096
     # Expansion texts by (macro site, macro file revision, call text,
-    # caller locals occurring in it, caller ns); failures are cached as
+    # caller locals occurring in it, expansion scope); failures are cached as
     # nil. Bounded FIFO like `@trees`.
-    @expansions = {} of {Int32, UInt32, UInt64, String, Array(String), Int32} => String?
+    @expansions = {} of {Int32, UInt32, UInt64, String, Array(String), Int32} => Macros::Result
 
-    private def expand_macro(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), ns : Semantics::TypeId) : String?
+    # Expansion text for the macro call *call* resolved to *site*, or
+    # nil on failure. *scope* is the expansion scope (the receiver's
+    # instance type for `Di[...]` calls, else the caller's self type):
+    # `@type` and path resolution in the macro body see it.
+    def expand_macro(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) : String?
+      expansion_result(site, call, file, locals, scope).text
+    end
+
+    # Same as `expand_macro` but returns the whole `Macros::Result`,
+    # failure details included (the probe needs them).
+    def expansion_result(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) : Macros::Result
       rev = @vfs.file?(@vfs.uri(site.file)).try(&.revision) || 0_u64
       call_locals = Set(String).new
       call.walk do |n|
         call_locals << n.text if n.kind.identifier? && locals.includes?(n.text)
         true
       end
-      key = {site.file.value.to_i32, site.item.range.start, rev, call.text, call_locals.to_a.sort, ns.value}
+      key = {site.file.value.to_i32, site.item.range.start, rev, call.text, call_locals.to_a.sort, scope.value}
       @expansions.fetch(key) do
         @expansions.shift if @expansions.size >= MAX_EXPANSIONS
-        @expansions[key] = run_expansion(site, call, file, locals)
+        @expansions[key] = run_expansion(site, call, file, locals, scope)
       end
     end
 
-    private def run_expansion(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String)) : String?
-      node = macro_node(site) || return nil
-      host = MacroHost.new(locals, @def_map.flags, @crystal_version)
+    private def run_expansion(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) : Macros::Result
+      node = macro_node(site) ||
+             return Macros::Result.new(nil, Macros::Failure.new("macro def not found", nil, false))
+      host = MacroHost.new(self, locals, scope)
       path = file.try { |f| VFS.path_for(@vfs.uri(f)) } || ""
-      Macros::Expander.new(host).expand(node, call, path).text
+      Macros::Expander.new(host).expand(node, call, path)
     end
 
     # The `macro_def` node spanning the macro's site, in its file (open
@@ -312,7 +345,7 @@ module ClearLS::IDE
       end
     end
 
-    private def def_node(site : Semantics::Site) : Syntax::Node?
+    def def_node(site : Semantics::Site) : Syntax::Node?
       # A compiler fact's range is the code that generated the def, not a
       # def; its body comes from the facts.
       return fact_node(site.item) if site.item.origin.compiler?

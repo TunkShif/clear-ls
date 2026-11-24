@@ -72,7 +72,7 @@ module ClearLS::Types
     # CST node, caller file, caller local names, caller ns) → expansion
     # text, or nil on failure. Owned by `IDE::Typing` (caches, file
     # access); nil disables expansion.
-    property macro_expander : Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), Semantics::TypeId, String?)? = nil
+    property macro_expander : Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), TyId, String?)? = nil
 
     @env = {} of HIR::BindingId => TyId
 
@@ -2557,8 +2557,28 @@ module ClearLS::Types
       return @table.unknown unless node = expansion_call_node(tree, e.range)
       locals = expansion_locals(e)
       site = res.candidates.first.match.site
-      text = expander.call(site, node, @file, locals.map(&.name).to_set, ns)
+      scope = expansion_scope(e) || return nil
+      text = expander.call(site, node, @file, locals.map(&.name).to_set, scope)
       text ? type_expansion(text, locals, ns, self_at(e)) : @table.unknown
+    end
+
+    # The macro's expansion scope (the compiler's `expansion_scope`): the
+    # receiver's instance type for `Di[...]`/`IO::Error.from_errno`
+    # calls, else the caller's self type. `@type` and path resolution in
+    # the macro body see this, not the macro's owner or the caller ns.
+    def expansion_scope(e : HIR::Expr) : TyId?
+      if r = e.receiver
+        t = type_of(r)
+        # An unknown receiver gives no scope at all (unlike a
+        # receiverless call, which gets the program).
+        return nil if @table[t].kind.unknown?
+      else
+        t = self_at(e)
+        # A top-level caller's scope is the program (compiler prints
+        # `main` for `@type.name` there).
+        t = @table.named(Semantics::DefMap::PROGRAM) if @table[t].kind.unknown?
+      end
+      @table[t].kind.metaclass? ? @table[t].args[0] : t
     end
 
     # Call-site locals visible at *e*. TypeDecl bindings a typed macro
