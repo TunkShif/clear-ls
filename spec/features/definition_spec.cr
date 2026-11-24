@@ -237,3 +237,62 @@ describe "type definition and declaration" do
     end
   end
 end
+
+describe "constants shadowing outer types" do
+  files = {
+    "src/app.cr" => <<-CR,
+      class Log
+        def self.for(s : String) : Log
+          new
+        end
+        def warn; end
+      end
+
+      module Steam
+        Log = ::Log.for("steam")
+
+        def self.run
+          Log.warn
+          x = Log
+        end
+
+        module Inner
+          def self.f
+            y = Log
+          end
+        end
+      end
+
+      module Other
+        X = 1
+        module Deep
+          class X; end
+          def self.g
+            z = X
+          end
+        end
+      end
+
+      top = Log
+      CR
+  }
+
+  it "resolves a bare name to the innermost constant before any type" do
+    with_client(files, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      defn = ->(needle : String, shift : Int32) do
+        d = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", needle, shift)})
+        d.as_a.map { |x| x["range"]["start"]["line"].as_i + 1 }
+      end
+      defn.call("Log.warn", 0).should eq [9]
+      c.hover!("src/app.cr", "Log.warn").should contain("Steam::Log")
+      x = c.hover!("src/app.cr", "x = Log")
+      x.should contain("x : Log")
+      x.should_not contain("Log.class")
+      defn.call("::Log.for", 2).should eq [1]
+      defn.call("y = Log", 4).should eq [9]
+      defn.call("z = X", 4).should eq [26]
+      defn.call("top = Log", 6).should eq [1]
+    end
+  end
+end

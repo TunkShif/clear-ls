@@ -254,6 +254,23 @@ module ClearLS::Semantics
       nil
     end
 
+    # The namespace whose constant *name* a bare reference (`Log` in an
+    # expression) means, when it is found before any same-named type in the
+    # scope walk from *from* outward (like the compiler: `Steam::Log = ...`
+    # shadows `::Log` inside `Steam`). Nil for paths, or when a type wins.
+    def shadowing_constant_owner(name : String, from : TypeId) : TypeId?
+      return nil if name.includes?("::") || name.includes?('(')
+      cur = from.as(TypeId?)
+      first = true
+      while c = cur
+        return nil if lookup_path_item(name, c, lookup_self: first, lookup_in_namespace: false)
+        return c if lookup_member(c, name).any?(&.item.kind.constant?)
+        first = false
+        cur = self[c].namespace
+      end
+      nil
+    end
+
     # Follows `alias A = B` to B when B resolves.
     def resolve_alias(id : TypeId, depth = 0) : TypeId
       info = self[id]

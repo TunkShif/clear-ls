@@ -1110,13 +1110,14 @@ module ClearLS::Types
 
     private def const_type(e : HIR::Expr) : TyId
       text = e.name || return @table.unknown
+      shadowed = !map.shadowing_constant_owner(text, lookup_ns).nil?
       # `alias IntP = Pointer(Int32)` keeps its args through the parser
       # (lookup_path alone drops them).
-      if !text.includes?('(') && (raw = alias_at(text)) && map[raw].kind.alias?
+      if !shadowed && !text.includes?('(') && (raw = alias_at(text)) && map[raw].kind.alias?
         t = parse_type(text)
         return @table.metaclass(t) unless @table.unknown?(t)
       end
-      if id = map.lookup_path(text, lookup_ns)
+      if !shadowed && (id = map.lookup_path(text, lookup_ns))
         info = map[id]
         if info.kind.alias?
           # Alias to a non-path type (`alias Cb = Int32 -> Nil`).
