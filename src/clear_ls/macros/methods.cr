@@ -1,0 +1,884 @@
+module ClearLS::Macros
+  class Interpreter
+    # Method dispatch on a macro-time value (`recv.name(args)`), ported
+    # from crystal/macros/methods.cr. Anything not listed fails closed.
+    def interpret(recv : Value, name : String, args : Array(Value), named_args : Array(NamedV)? = nil, block : CallBlock? = nil, node : Syntax::Node? = nil) : Value
+      step!(node)
+      named = named_args || [] of NamedV
+
+      # Universal methods
+      case name
+      when "id"
+        no_args!(name, args, node)
+        return interpret_id(recv)
+      when "stringify"
+        no_args!(name, args, node)
+        return StrV.new(recv.to_s)
+      when "symbolize"
+        no_args!(name, args, node)
+        return SymV.new(recv.to_s)
+      when "class_name"
+        no_args!(name, args, node)
+        return MacroIdV.new(recv.class_desc)
+      when "=="
+        return BoolV.new(args.size == 1 && Macros.value_equals?(recv, args[0]))
+      when "!="
+        return BoolV.new(!(args.size == 1 && Macros.value_equals?(recv, args[0])))
+      when "nil?"
+        no_args!(name, args, node)
+        return BoolV.new(recv.is_a?(NilV) || recv.is_a?(NopV))
+      when "!"
+        no_args!(name, args, node)
+        return BoolV.new(!recv.truthy?)
+      when "doc"
+        no_args!(name, args, node)
+        return StrV.new("")
+      when "filename", "line_number", "column_number"
+        no_args!(name, args, node)
+        return NilV.new
+      when "resolve"
+        fail!("`resolve` is not supported in macro expansion", node)
+      end
+
+      case recv
+      when NumV
+        return interpret_number(recv, name, args, node)
+      when StrV, SymV, MacroIdV
+        return interpret_string(recv, name, args, named, node)
+      when CharV
+        return interpret_char(recv, name, args, node)
+      when ArrV, TupV
+        return interpret_array(recv, name, args, block, node)
+      when HashV
+        return interpret_hash(recv, name, args, block, node)
+      when NTupV
+        return interpret_ntuple(recv, name, args, block, node)
+      when RangeV
+        return interpret_range(recv, name, args, block, node)
+      when BoolV, NilV
+        # only universal methods
+      when RegexV
+        if name == "=~" || name == "==="
+          re = to_regex(recv)
+          return case (a = args.first?)
+          when StrV     then BoolV.new(!!(re =~ a.value))
+          when MacroIdV then BoolV.new(!!(re =~ a.text))
+          else               BoolV.new(false)
+          end
+        end
+      when NodeV
+        return interpret_node(recv, name, args, block, node)
+      end
+
+      fail!("unsupported method #{recv.class_desc}##{name}", node)
+    end
+
+    private def no_args!(name : String, args : Array(Value), node : Syntax::Node?) : Nil
+      fail!("wrong number of arguments for '#{name}' (given #{args.size}, expected 0)", node) unless args.empty?
+    end
+
+    private def interpret_id(recv : Value) : Value
+      MacroIdV.new(recv.to_macro_id)
+    end
+
+    # ------------------------------------------------------------------
+    # Numbers
+    # ------------------------------------------------------------------
+
+    private def interpret_number(recv : NumV, name : String, args : Array(Value), node : Syntax::Node?) : Value
+      case name
+      when "to_i", "to_int"
+        return NumV.new(recv.num.to_i64)
+      when "to_f"
+        return NumV.new(recv.num.to_f64)
+      when "abs"
+        return NumV.new(recv.num.is_a?(Float64) ? recv.num.as(Float64).abs : recv.num.as(Int64).abs)
+      when "zero?"
+        return BoolV.new(recv.num == 0)
+      when "+", "-", "*", "/", "%", "**", "<=>", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>"
+        other = args.first? || fail!("wrong number of arguments for '#{name}'", node)
+        other_num = other.is_a?(NumV) ? other : fail!("can't apply #{name} to #{other.class_desc}", node)
+        return num_binary(recv, other_num, name, node)
+      end
+      fail!("unsupported method NumberLiteral##{name}", node)
+    end
+
+    private def num_binary(a : NumV, b : NumV, op : String, node : Syntax::Node?) : Value
+      if a.int? && b.int? && op != "/" && op != "**"
+        ai, bi = a.num.as(Int64), b.num.as(Int64)
+        case op
+        when "+"   then NumV.new(ai &+ bi)
+        when "-"   then NumV.new(ai &- bi)
+        when "*"   then NumV.new(ai &* bi)
+        when "%"   then NumV.new(bi == 0 ? 0_i64 : ai % bi)
+        when "<=>" then NumV.new((ai <=> bi).to_i64)
+        when "<"   then BoolV.new(ai < bi)
+        when "<="  then BoolV.new(ai <= bi)
+        when ">"   then BoolV.new(ai > bi)
+        when ">="  then BoolV.new(ai >= bi)
+        when "&"   then NumV.new(ai & bi)
+        when "|"   then NumV.new(ai | bi)
+        when "^"   then NumV.new(ai ^ bi)
+        when "<<"  then NumV.new(ai << bi)
+        when ">>"  then NumV.new(ai >> bi)
+        else            fail!("unsupported operator #{op}", node)
+        end
+      else
+        af, bf = a.num.to_f64, b.num.to_f64
+        case op
+        when "+"   then NumV.new(af + bf)
+        when "-"   then NumV.new(af - bf)
+        when "*"   then NumV.new(af * bf)
+        when "/"   then NumV.new(af / bf)
+        when "%"   then NumV.new(af % bf)
+        when "**"  then NumV.new(af ** bf)
+        when "<=>" then NumV.new(af < bf ? -1_i64 : (af > bf ? 1_i64 : 0_i64))
+        when "<"   then BoolV.new(af < bf)
+        when "<="  then BoolV.new(af <= bf)
+        when ">"   then BoolV.new(af > bf)
+        when ">="  then BoolV.new(af >= bf)
+        else            fail!("unsupported operator #{op}", node)
+        end
+      end
+    end
+
+    # ------------------------------------------------------------------
+    # Strings / symbols / macro ids (same method surface)
+    # ------------------------------------------------------------------
+
+    private def string_text(v : Value) : String
+      case v
+      when StrV     then v.value
+      when SymV     then v.name
+      when MacroIdV then v.text
+      else               v.to_s
+      end
+    end
+
+    private def interpret_string(recv : Value, name : String, args : Array(Value), named : Array(NamedV), node : Syntax::Node?) : Value
+      s = string_text(recv)
+      sym = recv.is_a?(SymV)
+      mk = ->(t : String) { sym ? SymV.new(t).as(Value) : StrV.new(t).as(Value) }
+      arg0 = -> { args.first? || fail!("wrong number of arguments for '#{name}'", node) }
+      str0 = -> { string_text(arg0.call) }
+      case name
+      when "size", "bytesize" then NumV.new(s.size.to_i64)
+      when "empty?"           then BoolV.new(s.empty?)
+      when "+"                then StrV.new(s + str0.call)
+      when "*"
+        n = arg0.call
+        n.is_a?(NumV) ? StrV.new(s * n.num.to_i) : fail!("unsupported argument for '*'", node)
+      when "<<"  then StrV.new(s + str0.call)
+      when "<=>" then NumV.new((s <=> str0.call).to_i64)
+      when "<"   then BoolV.new(s < str0.call)
+      when "<="  then BoolV.new(s <= str0.call)
+      when ">"   then BoolV.new(s > str0.call)
+      when ">="  then BoolV.new(s >= str0.call)
+      when "=~"
+        if (a = args.first?).is_a?(RegexV)
+          BoolV.new(!!(s =~ to_regex(a)))
+        else
+          BoolV.new(false)
+        end
+      when "starts_with?" then BoolV.new(s.starts_with?(str0.call))
+      when "ends_with?"   then BoolV.new(s.ends_with?(str0.call))
+      when "includes?"    then BoolV.new(s.includes?(str0.call))
+      when "upcase"       then mk.call(s.upcase)
+      when "downcase"     then mk.call(s.downcase)
+      when "capitalize"   then mk.call(s.capitalize)
+      when "titleize"     then mk.call(s.split(/\b/).map(&.capitalize).join)
+      when "camelcase"
+        lower = named.find { |e| e.name == "lower" }.try(&.value.truthy?) || false
+        parts = s.split('_')
+        t = parts.map_with_index { |p, i| i == 0 && lower ? p : p.capitalize }.join
+        mk.call(t)
+      when "underscore"
+        t = s.gsub(/([A-Z]+)([A-Z][a-z])/) { "#{$1}_#{$2}" }
+          .gsub(/([a-z\d])([A-Z])/) { "#{$1}_#{$2}" }
+          .gsub('-', '_').downcase
+        mk.call(t)
+      when "gsub"
+        case (a = arg0.call)
+        when RegexV
+          re = to_regex(a)
+          rep = args[1]?.try { |v| string_text(v) } || ""
+          StrV.new(s.gsub(re) { rep })
+        else
+          rep = args[1]?.try { |v| string_text(v) } || ""
+          StrV.new(s.gsub(string_text(a), rep))
+        end
+      when "tr"
+        rep = args[1]?.try { |v| string_text(v) } || ""
+        StrV.new(s.tr(str0.call, rep))
+      when "split"
+        if args.empty?
+          ArrV.new(s.split.map { |p| StrV.new(p).as(Value) })
+        else
+          sep = str0.call
+          ArrV.new(s.split(sep).map { |p| StrV.new(p).as(Value) })
+        end
+      when "strip" then mk.call(s.strip)
+      when "ljust", "rjust"
+        n = args[0]?.try(&.as?(NumV)).try(&.num.to_i) || 0
+        pad = args[1]?.try { |v| string_text(v).each_char.first? || ' ' } || ' '
+        name == "ljust" ? StrV.new(s.ljust(n, pad)) : StrV.new(s.rjust(n, pad))
+      when "lstrip"  then mk.call(s.lstrip)
+      when "rstrip"  then mk.call(s.rstrip)
+      when "chars"   then ArrV.new(s.each_char.to_a.map { |c| CharV.new(c).as(Value) })
+      when "lines"   then ArrV.new(s.lines.map { |l| StrV.new(l).as(Value) })
+      when "to_i"    then s.to_i64?.try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Int64", node)
+      when "to_f"    then s.to_f64?.try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Float64", node)
+      when "to_sym"  then SymV.new(s)
+      when "chomp"   then mk.call(s.chomp)
+      when "reverse" then mk.call(s.reverse)
+      when "index"   then s.index(str0.call).try { |i| NumV.new(i.to_i64).as(Value) } || NilV.new
+      when "rindex"  then s.rindex(str0.call).try { |i| NumV.new(i.to_i64).as(Value) } || NilV.new
+      when "count"   then NumV.new(s.count { |c| c.to_s == str0.call }.to_i64)
+      when "sub"
+        rep = args[1]?.try { |v| string_text(v) } || ""
+        StrV.new(s.sub(str0.call, rep))
+      when "[]"
+        i = arg0.call
+        case i
+        when NumV
+          idx = i.num.to_i
+          c = s.each_char.to_a[idx]?
+          c ? StrV.new(c.to_s) : NilV.new
+        when RangeV
+          chars = s.each_char.to_a
+          fv, tv = i.from, i.to
+          fi = fv.is_a?(NumV) ? fv.num.to_i : 0
+          ti = tv.is_a?(NumV) ? tv.num.to_i : chars.size - 1
+          ti -= 1 if i.exclusive
+          fi > ti || fi >= chars.size ? StrV.new("") : StrV.new(chars[fi..Math.min(ti, chars.size - 1)].join)
+        when RegexV
+          re = to_regex(i)
+          (m = re.match(s)) ? StrV.new(m[0]) : NilV.new
+        else
+          s.includes?(string_text(i)) ? StrV.new(string_text(i)) : NilV.new
+        end
+      else
+        fail!("unsupported method #{recv.class_desc}##{name}", node)
+      end
+    end
+
+    private def to_regex(v : RegexV) : Regex
+      text = v.text
+      options = Regex::Options.new(0)
+      if text.starts_with?('/') && (close = text.rindex('/')) && close > 0
+        source = text[1...close]
+        text[(close + 1)..].each_char do |f|
+          case f
+          when 'i' then options |= Regex::Options::IGNORE_CASE
+          when 'm' then options |= Regex::Options::MULTILINE
+          when 'x' then options |= Regex::Options::EXTENDED
+          end
+        end
+      else
+        source = text
+      end
+      Regex.new(source, options)
+    end
+
+    private def interpret_char(recv : CharV, name : String, args : Array(Value), node : Syntax::Node?) : Value
+      c = recv.value
+      case name
+      when "ord", "to_i" then NumV.new(c.ord.to_i64)
+      when "upcase"      then CharV.new(c.upcase)
+      when "downcase"    then CharV.new(c.downcase)
+      when "+"           then str = args.first?; str.is_a?(NumV) ? CharV.new((c.ord + str.num.to_i).chr) : StrV.new(c.to_s + str.to_s)
+      else                    fail!("unsupported method CharLiteral##{name}", node)
+      end
+    end
+
+    # ------------------------------------------------------------------
+    # Array / Tuple
+    # ------------------------------------------------------------------
+
+    private def elems_of(v : Value) : Array(Value)
+      v.is_a?(ArrV) || v.is_a?(TupV) ? (v.is_a?(ArrV) ? v.elems : v.as(TupV).elems) : [] of Value
+    end
+
+    private def interpret_array(recv : Value, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
+      elems = elems_of(recv)
+      tuple = recv.is_a?(TupV)
+      wrap = ->(es : Array(Value)) { tuple ? TupV.new(es).as(Value) : ArrV.new(es).as(Value) }
+      case name
+      when "size"   then NumV.new(elems.size.to_i64)
+      when "empty?" then BoolV.new(elems.empty?)
+      when "first"  then elems.first? || NilV.new
+      when "last"   then elems.last? || NilV.new
+      when "[]"
+        i = args.first? || fail!("wrong number of arguments for '[]'", node)
+        i.is_a?(NumV) ? (elems[i.num.to_i]? || NilV.new) : fail!("unsupported index for []", node)
+      when "[]="
+        fail!("wrong number of arguments for '[]='", node) unless args.size == 2
+        i = args[0]
+        fail!("unsupported index for []=", node) unless i.is_a?(NumV)
+        idx = i.num.to_i
+        idx += elems.size if idx < 0
+        fail!("index out of bounds (index: #{idx}, size: #{elems.size})", node) unless 0 <= idx < elems.size
+        elems[idx] = args[1]
+        args[1]
+      when "<<", "push"
+        fail!("wrong number of arguments for '#{name}'", node) unless args.size == 1
+        elems << args[0]
+        recv
+      when "unshift"
+        fail!("wrong number of arguments for 'unshift'", node) unless args.size == 1
+        elems.unshift(args[0])
+        recv
+      when "clear"
+        fail!("unsupported method TupleLiteral#clear", node) if recv.is_a?(TupV)
+        elems.clear
+        recv
+      when "+"
+        other = args.first? || fail!("wrong number of arguments for '+'", node)
+        fail!("can't add #{other.class_desc}", node) unless other.is_a?(ArrV) || other.is_a?(TupV)
+        wrap.call(elems + elems_of(other))
+      when "-"
+        other = args.first? || fail!("wrong number of arguments for '-'", node)
+        other_elems = elems_of(other)
+        wrap.call(elems.reject { |e| other_elems.any? { |o| Macros.value_equals?(e, o) } })
+      when "*"
+        n = args.first?
+        n.is_a?(NumV) ? wrap.call(elems * n.num.to_i) : fail!("unsupported argument for '*'", node)
+      when "includes?"
+        a = args.first?
+        BoolV.new(a ? elems.any? { |e| Macros.value_equals?(e, a) } : false)
+      when "join"
+        sep = args.first?.try { |v| string_text(v) } || ", "
+        StrV.new(elems.map(&.to_s).join(sep))
+      when "to_a"
+        ArrV.new(elems.dup)
+      when "splat"
+        suffix = args.first?.try { |v| string_text(v) } || ""
+        MacroIdV.new(elems.map(&.to_s).join(", ") + suffix)
+      when "splat_index"
+        idx = elems.index { |e| e.is_a?(NodeV) && e.desc == "Splat" }
+        idx ? NumV.new(idx.to_i64) : NilV.new
+      when "double_splat"
+        elems.find { |e| e.is_a?(NodeV) && e.desc == "DoubleSplat" } || NilV.new
+      when "index"
+        a = args.first?
+        if block
+          found = elems.index { |e| eval_block(block, [e]).truthy? }
+        else
+          found = a ? elems.index { |e| Macros.value_equals?(e, a) } : nil
+        end
+        found ? NumV.new(found.to_i64) : NilV.new
+      when "each"
+        need_block!(name, block, node)
+        elems.each_with_index do |e, i|
+          step!(node)
+          eval_block(block.not_nil!, [e, NumV.new(i.to_i64)]).as(Value)
+        end
+        recv
+      when "each_with_index"
+        need_block!(name, block, node)
+        elems.each_with_index do |e, i|
+          step!(node)
+          eval_block(block.not_nil!, [e, NumV.new(i.to_i64)]).as(Value)
+        end
+        recv
+      when "map"
+        need_block!(name, block, node)
+        wrap.call(elems.map { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value) })
+      when "map_with_index"
+        need_block!(name, block, node)
+        wrap.call(elems.map_with_index { |e, i| step!(node); eval_block(block.not_nil!, [e, NumV.new(i.to_i64)]).as(Value) })
+      when "select"
+        need_block!(name, block, node)
+        wrap.call(elems.select { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value).truthy? })
+      when "reject"
+        need_block!(name, block, node)
+        wrap.call(elems.reject { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value).truthy? })
+      when "find"
+        need_block!(name, block, node)
+        found = elems.find { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value).truthy? }
+        found || NilV.new
+      when "any?"
+        if block
+          BoolV.new(elems.any? { |e| step!(node); eval_block(block, [e]).truthy? })
+        else
+          a = args.first?
+          BoolV.new(a ? elems.any? { |e| Macros.value_equals?(e, a) } : elems.any?(&.truthy?))
+        end
+      when "all?"
+        if block
+          BoolV.new(elems.all? { |e| step!(node); eval_block(block, [e]).truthy? })
+        else
+          a = args.first?
+          BoolV.new(a ? elems.all? { |e| Macros.value_equals?(e, a) } : elems.all?(&.truthy?))
+        end
+      when "none?"
+        BoolV.new(block ? elems.none? { |e| step!(node); eval_block(block, [e]).truthy? } : elems.none?(&.truthy?))
+      when "max_of", "min_of", "sum"
+        need_block!(name, block, node)
+        best : Value? = nil
+        best_key : {Float64, String}? = nil
+        elems.each do |e|
+          step!(node)
+          k = eval_block(block, [e])
+          kk = sort_key(k, node)
+          if best_key.nil? || (name == "max_of" ? kk > best_key.not_nil! : kk < best_key.not_nil!)
+            best_key = kk
+            best = k
+          end
+        end
+        best || NilV.new
+      when "reduce"
+        need_block!(name, block, node)
+        acc : Value = args.first? || elems.first? || NilV.new
+        start = args.empty? ? 1 : 0
+        (elems[start..]? || [] of Value).each do |e|
+          step!(node)
+          acc = eval_block(block, [acc, e])
+        end
+        acc
+      when "sort"
+        wrap.call(sort_elems(elems.dup, node))
+      when "sort_by"
+        need_block!(name, block, node)
+        keyed = elems.map { |e| PairV.new(e, eval_block(block, [e])) }
+        keyed.sort_by! { |e| sort_key(e.value, node) }
+        wrap.call(keyed.map(&.key))
+      when "uniq"
+        dedup = [] of Value
+        elems.each do |e|
+          dedup << e unless dedup.any? { |o| Macros.value_equals?(o, e) }
+        end
+        wrap.call(dedup)
+      when "reverse"
+        wrap.call(elems.reverse)
+      when "flatten"
+        flat = [] of Value
+        flatten_into(elems, flat)
+        wrap.call(flat)
+      when "first?"
+        elems.first? || NilV.new
+      else
+        fail!("unsupported method #{recv.class_desc}##{name}", node)
+      end
+    end
+
+    private def sort_key(v : Value, node : Syntax::Node?) : {Float64, String}
+      case v
+      when NumV then {v.num.to_f64, ""}
+      else           {0.0, string_text(v)}
+      end
+    end
+
+    private def sort_elems(elems : Array(Value), node : Syntax::Node?) : Array(Value)
+      elems.sort_by! { |e| sort_key(e, node) }
+    end
+
+    private def flatten_into(elems : Array(Value), dest : Array(Value)) : Nil
+      elems.each do |e|
+        if e.is_a?(ArrV) || e.is_a?(TupV)
+          flatten_into(elems_of(e), dest)
+        else
+          dest << e
+        end
+      end
+    end
+
+    private def need_block!(name : String, block : CallBlock?, node : Syntax::Node?) : Nil
+      fail!("'#{name}' requires a block", node) unless block
+    end
+
+    def eval_block(blk : CallBlock?, values : Array(Value)) : Value
+      block = blk || fail!("block required")
+      if (implicit = block.implicit)
+        recv = values[0]? || NilV.new
+        return interpret(recv, implicit, values[1..]? || [] of Value)
+      end
+      names = block.params
+      if si = block.splat_index
+        names.each_with_index do |n, i|
+          if i < si
+            @vars[n] = values[i]? || NilV.new
+          elsif i == si
+            @vars[n] = TupV.new(values[si..]? || [] of Value)
+          else
+            break
+          end
+        end
+      else
+        names.each_with_index do |n, i|
+          @vars[n] = values[i]? || NopV.new
+        end
+      end
+      last : Value = NopV.new
+      if body = block.body
+        eval_children(body) { |c| last = eval(c) }
+      end
+      last
+    end
+
+    # ------------------------------------------------------------------
+    # Hash / NamedTuple
+    # ------------------------------------------------------------------
+
+    private def interpret_hash(recv : HashV, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
+      entries = recv.entries
+      case name
+      when "size"   then NumV.new(entries.size.to_i64)
+      when "empty?" then BoolV.new(entries.empty?)
+      when "keys"   then ArrV.new(entries.map(&.key.as(Value)))
+      when "values" then ArrV.new(entries.map(&.value))
+      when "to_a"   then ArrV.new(entries.map { |e| TupV.new([e.key, e.value]).as(Value) })
+      when "has_key?"
+        a = args.first?
+        BoolV.new(a ? entries.any? { |e| Macros.value_equals?(e.key, a) } : false)
+      when "[]"
+        a = args.first? || fail!("wrong number of arguments for '[]'", node)
+        hit = entries.find { |e| Macros.value_equals?(e.key, a) }
+        hit ? hit.value : NilV.new
+      when "[]="
+        fail!("wrong number of arguments for '[]='", node) unless args.size == 2
+        if (hit = entries.index { |e| Macros.value_equals?(e.key, args[0]) })
+          entries[hit] = PairV.new(args[0], args[1])
+        else
+          entries << PairV.new(args[0], args[1])
+        end
+        args[1]
+      when "each"
+        need_block!(name, block, node)
+        entries.each do |e|
+          step!(node)
+          eval_block(block, [e.key, e.value])
+        end
+        recv
+      when "map"
+        need_block!(name, block, node)
+        ArrV.new(entries.map { |e| step!(node); eval_block(block, [e.key, e.value]).as(Value) })
+      when "each_with_index"
+        need_block!(name, block, node)
+        entries.each_with_index do |e, i|
+          step!(node)
+          eval_block(block, [e.key, e.value, NumV.new(i.to_i64)])
+        end
+        recv
+      else
+        fail!("unsupported method HashLiteral##{name}", node)
+      end
+    end
+
+    private def interpret_ntuple(recv : NTupV, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
+      entries = recv.entries
+      case name
+      when "size"   then NumV.new(entries.size.to_i64)
+      when "empty?" then BoolV.new(entries.empty?)
+      when "keys"   then ArrV.new(entries.map { |e| MacroIdV.new(e.name).as(Value) })
+      when "values" then ArrV.new(entries.map(&.value))
+      when "to_a"   then ArrV.new(entries.map { |e| TupV.new([SymV.new(e.name).as(Value), e.value]).as(Value) })
+      when "to_h"   then HashV.new(entries.map { |e| PairV.new(SymV.new(e.name), e.value) })
+      when "has_key?"
+        a = args.first?
+        key = a.is_a?(SymV) ? a.name : a.try { |v| string_text(v) }
+        BoolV.new(key ? entries.any? { |e| e.name == key } : false)
+      when "[]"
+        a = args.first? || fail!("wrong number of arguments for '[]'", node)
+        key = a.is_a?(SymV) ? a.name : string_text(a)
+        entries.find { |e| e.name == key }.try(&.value) || NilV.new
+      when "[]="
+        fail!("wrong number of arguments for '[]='", node) unless args.size == 2
+        a = args[0]
+        key = a.is_a?(SymV) ? a.name : string_text(a)
+        if (hit = entries.index { |e| e.name == key })
+          entries[hit] = NamedV.new(key, args[1])
+        else
+          entries << NamedV.new(key, args[1])
+        end
+        args[1]
+      when "each"
+        need_block!(name, block, node)
+        entries.each do |e|
+          step!(node)
+          eval_block(block, [MacroIdV.new(e.name), e.value])
+        end
+        recv
+      when "map"
+        need_block!(name, block, node)
+        ArrV.new(entries.map { |e| step!(node); eval_block(block, [MacroIdV.new(e.name), e.value]).as(Value) })
+      else
+        fail!("unsupported method NamedTupleLiteral##{name}", node)
+      end
+    end
+
+    # ------------------------------------------------------------------
+    # Range
+    # ------------------------------------------------------------------
+
+    private def interpret_range(recv : RangeV, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
+      case name
+      when "begin"         then recv.from
+      when "end"           then recv.to
+      when "excludes_end?" then BoolV.new(recv.exclusive)
+      when "includes?", "covers?"
+        a = args.first? || return BoolV.new(false)
+        elems = recv.to_a || fail!("can't iterate #{recv.class_desc}", node)
+        BoolV.new(elems.any? { |e| Macros.value_equals?(e, a) })
+      when "each", "map", "select", "reject", "to_a"
+        elems = recv.to_a || fail!("can't iterate #{recv.class_desc}", node)
+        case name
+        when "to_a" then ArrV.new(elems)
+        when "each"
+          need_block!(name, block, node)
+          elems.each { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value) }
+          recv
+        when "map"
+          need_block!(name, block, node)
+          ArrV.new(elems.map { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value) })
+        when "select"
+          need_block!(name, block, node)
+          ArrV.new(elems.select { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value).truthy? })
+        else
+          need_block!(name, block, node)
+          ArrV.new(elems.reject { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value).truthy? })
+        end
+      else
+        fail!("unsupported method RangeLiteral##{name}", node)
+      end
+    end
+
+    # ------------------------------------------------------------------
+    # Node wrappers: structural accessors per compiler class
+    # ------------------------------------------------------------------
+
+    private def node_child(v : NodeV, field : Syntax::Field) : Value
+      n = v.node.field(field)
+      n ? convert(n) : NopV.new.as(Value)
+    end
+
+    private def interpret_node(recv : NodeV, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
+      n = recv.node
+      case recv.desc
+      when "Var", "InstanceVar", "ClassVar", "Global", "Underscore"
+        case name
+        when "name" then MacroIdV.new(n.text)
+        end
+      when "Path"
+        case name
+        when "names"
+          names = n.text.split("::").reject(&.empty?)
+          return ArrV.new(names.map { |s| MacroIdV.new(s).as(Value) })
+        when "global?" then return BoolV.new(n.text.starts_with?("::"))
+        when "name"    then return MacroIdV.new(n.text.split("::").reject(&.empty?).last? || n.text)
+        when "resolve" then fail!("`resolve` is not supported in macro expansion", node)
+        end
+      when "Generic"
+        case name
+        when "name"
+          base = n.named_child(0)
+          return base ? convert(base) : NopV.new
+        when "type_vars"
+          return ArrV.new(n.named_children[1..].map { |c| convert(c) })
+        end
+      when "Union"
+        if name == "types"
+          if n.kind.nilable_type? || n.kind.nilable_constant?
+            inner = n.named_child(0)
+            types = [] of Value
+            types << convert(inner) if inner
+            types << NodeV.new(n, "Path") # Nil — approximated by source
+            return ArrV.new(types)
+          end
+          return ArrV.new(n.named_children.map { |c| convert(c) })
+        end
+      when "Call"
+        case name
+        when "name"
+          m = n.field(Syntax::Field::Method)
+          if n.kind.index_call?
+            return MacroIdV.new("[]")
+          elsif m
+            return MacroIdV.new(m.text)
+          elsif n.kind.implicit_object_call?
+            return MacroIdV.new(n.text.lchop('.'))
+          else
+            return MacroIdV.new(n.named_child(0).try(&.text) || n.text)
+          end
+        when "args"
+          if n.kind.index_call?
+            return ArrV.new(n.named_children[1..].reject(&.kind.named_expr?).map { |c| convert(c) })
+          end
+          a = n.field(Syntax::Field::Arguments)
+          return ArrV.new((a.try(&.named_children) || [] of Syntax::Node).reject(&.kind.named_expr?).map { |c| convert(c) })
+        when "named_args"
+          a = n.field(Syntax::Field::Arguments)
+          return ArrV.new((a.try(&.named_children) || [] of Syntax::Node).select(&.kind.named_expr?).map { |c| NodeV.new(c, "NamedArgument").as(Value) })
+        when "receiver"
+          r = n.field(Syntax::Field::Receiver)
+          return r ? convert(r) : NopV.new
+        when "block"
+          b = n.field(Syntax::Field::Block)
+          return b ? NodeV.new(b, "Block") : NopV.new
+        when "block_arg"
+          b = n.named_children.find(&.kind.block_argument?) ||
+              n.named_children.find(&.kind.argument_list?).try(&.named_children).try(&.find(&.kind.block_argument?))
+          ioc = b.try(&.named_children).try(&.find(&.kind.implicit_object_call?))
+          return ioc ? MacroIdV.new((ioc.field_text(Syntax::Field::Method) || ioc.text).lstrip('.')) : NopV.new
+        end
+      when "Arg"
+        case name
+        when "name"
+          ext = n.field_text(Syntax::Field::ExternName) || n.field_text(Syntax::Field::Name) || n.named_child(0).try(&.text) || ""
+          return MacroIdV.new(ext)
+        when "internal_name"
+          return MacroIdV.new(n.field_text(Syntax::Field::Name) || n.named_child(0).try(&.text) || "")
+        when "default_value" then return node_child(recv, Syntax::Field::Default)
+        when "restriction"   then return node_child(recv, Syntax::Field::Type)
+        end
+      when "TypeDeclaration"
+        case name
+        when "var"
+          v = n.field(Syntax::Field::Var) || n.named_child(0)
+          return v ? MacroIdV.new(v.text) : NopV.new
+        when "type"
+          t = n.field(Syntax::Field::Type)
+          return t ? convert(t) : NopV.new
+        when "value"
+          val = n.field(Syntax::Field::Value)
+          return val ? convert(val) : NopV.new
+        end
+      when "Assign"
+        case name
+        when "target" then return node_child(recv, Syntax::Field::Lhs)
+        when "value"  then return node_child(recv, Syntax::Field::Rhs)
+        end
+      when "OpAssign"
+        case name
+        when "target" then return node_child(recv, Syntax::Field::Lhs)
+        when "value"  then return node_child(recv, Syntax::Field::Rhs)
+        when "op"
+          return MacroIdV.new(n.text[/[+\-*\/%|&^]+(?==)/]? || "")
+        end
+      when "Block"
+        case name
+        when "body"
+          b = n.field(Syntax::Field::Body) || n.named_children.find(&.kind.expressions?)
+          return b ? convert(b) : NopV.new
+        when "args"
+          params = [] of Value
+          n.named_children.each do |c|
+            if c.kind.block_param?
+              params << MacroIdV.new(c.field_text(Syntax::Field::Name) || c.text).as(Value)
+            elsif c.kind.param_list?
+              c.named_children.each do |p|
+                params << MacroIdV.new(p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text) || p.text).as(Value)
+              end
+            end
+          end
+          return ArrV.new(params)
+        when "splat_index"
+          idx : Int32? = nil
+          i = 0
+          n.named_children.each do |c|
+            if c.kind.block_param?
+              i += 1
+            elsif c.kind.param_list?
+              c.named_children.each do |p|
+                if p.kind.splat_param?
+                  idx = i
+                end
+                i += 1
+              end
+            end
+          end
+          return idx ? NumV.new(idx.to_i64) : NilV.new
+        end
+      when "NamedArgument"
+        case name
+        when "name"  then return MacroIdV.new(Converter.named_key(n))
+        when "value" then return convert(Converter.named_value(n))
+        end
+      when "Splat", "DoubleSplat"
+        if name == "exp"
+          inner = n.named_children.first?
+          return inner ? convert(inner) : NopV.new
+        end
+      when "Def"
+        case name
+        when "name"
+          return MacroIdV.new(n.field_text(Syntax::Field::Name) || "")
+        when "args"
+          params = n.field(Syntax::Field::Params)
+          return ArrV.new((params.try(&.named_children) || [] of Syntax::Node).map { |p| convert(p) })
+        when "body"
+          b = n.field(Syntax::Field::Body)
+          return b ? convert(b) : NopV.new
+        when "return_type"
+          t = n.field(Syntax::Field::Type)
+          return t ? convert(t) : NopV.new
+        when "receiver"
+          r = n.field(Syntax::Field::Receiver)
+          return r ? convert(r) : NopV.new
+        end
+      when "ProcLiteral"
+        case name
+        when "args", "body", "return_type"
+          # delegate to def-like structure
+          inner_def = n.named_children.find { |c| c.kind.method_def? || c.kind.block? }
+          return NopV.new unless inner_def
+          return interpret_node(NodeV.new(inner_def, inner_def.kind.method_def? ? "Def" : "Block"), name == "return_type" ? "type" : name, args, block, node)
+        end
+      when "If"
+        case name
+        when "cond" then return node_child(recv, Syntax::Field::Cond)
+        when "then" then return node_child(recv, Syntax::Field::Then)
+        when "else" then return node_child(recv, Syntax::Field::Else)
+        end
+      when "And", "Or"
+        case name
+        when "left"  then return node_child(recv, Syntax::Field::Lhs)
+        when "right" then return node_child(recv, Syntax::Field::Rhs)
+        end
+      when "Not"
+        if name == "exp"
+          inner = n.named_children.first?
+          return inner ? convert(inner) : NopV.new
+        end
+      when "Expressions"
+        if name == "expressions"
+          return ArrV.new(n.named_children.map { |c| convert(c) })
+        end
+      when "StringInterpolation"
+        if name == "pieces" || name == "expressions"
+          pieces = n.named_children.map do |c|
+            c.kind.literal_content? ? StrV.new(Converter.unescape(c.text)).as(Value) : convert(c)
+          end
+          return ArrV.new(pieces)
+        end
+      when "Yield"
+        if name == "expressions" || name == "exps"
+          return ArrV.new(n.named_children.map { |c| convert(c) })
+        end
+      when "MacroId"
+        # unreachable — MacroId is its own value class
+      when "TypeOf", "SizeOf", "UninitializedVar", "PointerOf"
+        if name == "exp" || name == "type"
+          inner = n.named_children.first?
+          return inner ? convert(inner) : NopV.new
+        end
+      when "While"
+        case name
+        when "cond" then return node_child(recv, Syntax::Field::Cond)
+        when "body" then return node_child(recv, Syntax::Field::Body)
+        end
+      when "Rescue"
+        if name == "body"
+          return node_child(recv, Syntax::Field::Body)
+        end
+      when "ExceptionHandler"
+        case name
+        when "body"    then return node_child(recv, Syntax::Field::Body)
+        when "rescues" then return ArrV.new(n.named_children.select(&.kind.rescue?).map { |c| convert(c) })
+        end
+      end
+
+      fail!("unsupported method #{recv.desc}##{name}", node)
+    end
+  end
+end

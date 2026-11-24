@@ -1,0 +1,1077 @@
+require "semantic_version"
+require "./value"
+require "./convert"
+require "./methods"
+
+module ClearLS::Macros
+  # Caller-side context. Stage 1 defaults; stage 2/3 subclass it.
+  class Host
+    # `@type`; nil → the expansion fails (stage 3 returns a TypeNode).
+    def at_type : Value?
+      nil
+    end
+
+    # `flag?(:x)`; nil → fail.
+    def flag?(name : String) : Bool?
+      nil
+    end
+
+    # Whether a bare identifier argument is a caller local (compiler's
+    # var_scopes: a local becomes `Var`, otherwise a `Call`).
+    def local?(name : String) : Bool
+      false
+    end
+
+    # Paths in macro code (`Foo`, `T`); nil → fail (stage 3).
+    def resolve_path(text : String) : Value?
+      nil
+    end
+
+    # `Crystal::VERSION` in macro code; nil → fail.
+    def crystal_version : String?
+      nil
+    end
+  end
+
+  record Failure, message : String, range : TextRange?, in_caller : Bool
+
+  record Result, text : String?, failure : Failure? do
+    def ok? : Bool
+      !text.nil?
+    end
+  end
+
+  class Expander
+    def initialize(@host : Host = Host.new, *, @step_limit = 100_000, @max_output = 256 * 1024)
+    end
+
+    # *call*: the caller's call CST node (`call`, `index_call` like `Di[X]`
+    # whose args are direct children, a bare `identifier` call). Its
+    # file/line give `__FILE__`/`__LINE__` defaults.
+    def expand(macro_def : Syntax::Node, call : Syntax::Node, file : String) : Result
+      interp = Interpreter.new(@host, call, file, @step_limit, @max_output)
+      Result.new(text: interp.run(macro_def), failure: nil)
+    rescue f : Failed
+      Result.new(text: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
+    rescue ex : Exception
+      Result.new(text: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+    end
+  end
+
+  # Internal failure; caught by `Expander#expand`.
+  class Failed < Exception
+    getter range : TextRange?
+    getter in_caller : Bool
+
+    def initialize(message : String, @range : TextRange? = nil, @in_caller : Bool = false)
+      super(message)
+    end
+  end
+
+  # A `do ... end` / `{ |x| ... }` block attached to a macro call or a
+  # method call inside macro code. `&.meth` shorthand stores the method
+  # name in `implicit` instead of a body.
+  struct CallBlock
+    getter params : Array(String)
+    getter splat_index : Int32?
+    getter body : Syntax::Node?
+    getter implicit : String?
+
+    def initialize(@params : Array(String), @splat_index : Int32?, @body : Syntax::Node?, @implicit : String? = nil)
+    end
+  end
+
+  class Interpreter
+    # `Crystal::VERSION` paths resolved through `Host#crystal_version`.
+    VERSION_PATHS = {"::Crystal::VERSION", "Crystal::VERSION"}
+
+    @vars = {} of String => Value
+    @fresh = {} of String => String
+    @temp_counter = 0
+    @steps = 0
+    @io : IO::Memory
+    @call_block : CallBlock?
+    @converter : Converter
+    @parser = Syntax::Parser.new
+
+    getter host : Host
+    getter call : Syntax::Node
+    getter file : String
+    getter line : Int32
+    getter max_output : Int32
+
+    def initialize(@host : Host, @call : Syntax::Node, @file : String, @step_limit : Int32, @max_output : Int32)
+      @io = IO::Memory.new
+      @line = @call.lines[0].to_i + 1
+      @converter = Converter.new(@host, @file, @line)
+    end
+
+    def run(macro_def : Syntax::Node) : String
+      bind(macro_def)
+      body = macro_def.field(Syntax::Field::Body)
+      if body
+        write_body(body)
+      end
+      @io.to_s
+    end
+
+    def fail!(message : String, node : Syntax::Node? = nil, in_caller : Bool = false) : NoReturn
+      raise Failed.new(message, node.try(&.range), in_caller)
+    end
+
+    def step!(node : Syntax::Node? = nil) : Nil
+      @steps += 1
+      fail!("macro expansion exceeded #{@steps} steps (possible infinite loop)", node) if @steps > @step_limit
+    end
+
+    def write(text : String) : Nil
+      @io << text
+      fail!("macro expansion exceeded #{@max_output} bytes") if @io.size > @max_output
+    end
+
+    def convert(node : Syntax::Node) : Value
+      @converter.convert(node)
+    end
+
+    def lookup_var(name : String, node : Syntax::Node) : Value?
+      @vars[name]?
+    end
+
+    def set_var(name : String, value : Value) : Nil
+      @vars[name] = value
+    end
+
+    def delete_var(name : String) : Nil
+      @vars.delete(name)
+    end
+
+    def call_block : CallBlock?
+      @call_block
+    end
+
+    # ------------------------------------------------------------------
+    # Argument binding (compiler Macro#matches? + Splat.match semantics)
+    # ------------------------------------------------------------------
+
+    private struct Param
+      getter name : String
+      getter extern_name : String
+      getter default : Syntax::Node?
+
+      def initialize(@name, @extern_name, @default)
+      end
+    end
+
+    private def bind(macro_def : Syntax::Node) : Nil
+      params_node = macro_def.field(Syntax::Field::Params)
+      pre_splat = [] of Param
+      post_splat = [] of Param
+      splat_name : String? = nil
+      double_name : String? = nil
+      block_name : String? = nil
+
+      (params_node.try(&.named_children) || [] of Syntax::Node).each do |p|
+        case p.kind
+        when .param?
+          name = p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text) || "_"
+          ext = p.field_text(Syntax::Field::ExternName) || name
+          default = p.field(Syntax::Field::Default)
+          param = Param.new(name, ext, default)
+          splat_name ? post_splat << param : pre_splat << param
+        when .splat_param?
+          splat_name = p.named_children.find(&.kind.identifier?).try(&.text)
+        when .double_splat_param?
+          double_name = p.named_children.find(&.kind.identifier?).try(&.text)
+        when .block_param?
+          block_name = p.named_children.find(&.kind.identifier?).try(&.text)
+        end
+      end
+
+      # Caller arguments.
+      positional = [] of Syntax::Node
+      named = [] of {String, Syntax::Node}
+      block_node : Syntax::Node? = nil
+
+      if @call.kind.identifier?
+        # bare `m` call: no args
+      elsif @call.kind.index_call?
+        index_call_args(@call).each do |c|
+          c.kind.named_expr? ? named << {Converter.named_key(c), Converter.named_value(c)} : positional << c
+        end
+      else
+        if args_node = @call.field(Syntax::Field::Arguments)
+          args_node.named_children.each do |c|
+            c.kind.named_expr? ? named << {Converter.named_key(c), Converter.named_value(c)} : positional << c
+          end
+        else
+          # `m x, y` command-style call: non-method named children are args
+          @call.named_children.each_with_index do |c, i|
+            next if c == @call.field(Syntax::Field::Method) || c == @call.field(Syntax::Field::Receiver) || c == @call.field(Syntax::Field::Block)
+            c.kind.named_expr? ? named << {Converter.named_key(c), Converter.named_value(c)} : positional << c
+          end
+        end
+        block_node = @call.field(Syntax::Field::Block)
+      end
+
+      block_node.try { |b| @call_block = make_block(b) }
+
+      # Positional binding.
+      ai = 0
+      pre_splat.each do |param|
+        if ai < positional.size
+          @vars[param.name] = convert(positional[ai])
+          ai += 1
+        elsif (entry = named.find { |(k, _)| k == param.extern_name })
+          named.delete(entry)
+          @vars[param.name] = convert(entry[1])
+        elsif default = param.default
+          @vars[param.name] = convert_default(default)
+        else
+          fail!("wrong number of arguments (expected #{pre_splat.size}+, got #{positional.size})", @call, in_caller: true)
+        end
+      end
+
+      if splat_name
+        @vars[splat_name] = TupV.new(positional[ai..].map { |a| convert(a) })
+        ai = positional.size
+      elsif ai < positional.size
+        fail!("wrong number of arguments (expected #{pre_splat.size}, got #{positional.size})", @call, in_caller: true)
+      end
+
+      # Post-splat params: named args or defaults only.
+      post_splat.each do |param|
+        if (entry = named.find { |(k, _)| k == param.extern_name })
+          named.delete(entry)
+          @vars[param.name] = convert(entry[1])
+        elsif default = param.default
+          @vars[param.name] = convert_default(default)
+        else
+          fail!("missing argument #{param.extern_name}", @call, in_caller: true)
+        end
+      end
+
+      # Leftover named args → double splat, else error.
+      if double_name
+        @vars[double_name] = NTupV.new(named.map { |e| NamedV.new(e[0], convert(e[1])) })
+      elsif !named.empty?
+        fail!("no parameter named '#{named.first[0]}'", @call, in_caller: true)
+      end
+
+      if block_name
+        @vars[block_name] = block_node ? NodeV.new(block_node, "Block") : NopV.new.as(Value)
+      end
+    end
+
+    private def convert_default(node : Syntax::Node) : Value
+      # Magic constants take the call site (compiler expands them there).
+      convert(node)
+    end
+
+    private def make_block(node : Syntax::Node) : CallBlock
+      params = [] of String
+      splat_index : Int32? = nil
+      body : Syntax::Node? = nil
+      node.named_children.each do |c|
+        case c.kind
+        when .block_param?
+          params << (c.field_text(Syntax::Field::Name) || c.text.lchop('|'))
+        when .param_list?
+          c.named_children.each_with_index do |p, i|
+            if p.kind.splat_param?
+              splat_index = params.size
+              params << (p.named_children.find(&.kind.identifier?).try(&.text) || "*")
+            else
+              params << (p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text) || "_")
+            end
+          end
+        else
+          body ||= c if c.kind.expressions? || c.kind.begin?
+        end
+      end
+      body ||= node.field(Syntax::Field::Body)
+      CallBlock.new(params, splat_index, body)
+    end
+
+    # ------------------------------------------------------------------
+    # Body writer: emits expansion text
+    # ------------------------------------------------------------------
+
+    private MACRO_NODES = Set{
+      Syntax::Kind::MacroExpression, Syntax::Kind::MacroStatement,
+      Syntax::Kind::MacroIf, Syntax::Kind::MacroUnless, Syntax::Kind::MacroElsif,
+      Syntax::Kind::MacroElse, Syntax::Kind::MacroFor, Syntax::Kind::MacroBegin,
+      Syntax::Kind::MacroVerbatim, Syntax::Kind::MacroVar,
+    }
+
+    private def write_body(body : Syntax::Node) : Nil
+      children = body.named_children
+      # Precompute escapes: a macro node right after macro_content whose
+      # text ends with `\` is escaped (grammar gap C3).
+      strip_backslash = Set(Int32).new
+      escaped = Set(Int32).new
+      children.each_with_index do |c, i|
+        next if i == 0
+        if MACRO_NODES.includes?(c.kind)
+          prev = children[i - 1]
+          if prev.kind.macro_content? && content_tail(prev).ends_with?('\\')
+            strip_backslash << i - 1
+            escaped << i
+          end
+        end
+      end
+
+      children.each_with_index do |c, i|
+        step!(c)
+        if c.has_error?
+          fail!("cannot expand macro (parse error in body)", c)
+        end
+        case c.kind
+        when .macro_content?
+          emit_content(c, strip_backslash: strip_backslash.includes?(i))
+        when .macro_expression?
+          if escaped.includes?(i)
+            write_verbatim_escaped(c.text)
+          else
+            emit_expression(c)
+          end
+        when .macro_statement?
+          if escaped.includes?(i)
+            write_verbatim_escaped(c.text)
+          else
+            c.named_children.each { |s| exec_stmt(s) }
+          end
+        when .macro_if?, .macro_unless?
+          if escaped.includes?(i)
+            write_verbatim_escaped(c.text)
+          else
+            emit_if(c)
+          end
+        when .macro_for?
+          if escaped.includes?(i)
+            write_verbatim_escaped(c.text)
+          else
+            emit_for(c)
+          end
+        when .macro_begin?
+          if escaped.includes?(i)
+            write_verbatim_escaped(c.text)
+          else
+            inner = c.field(Syntax::Field::Body)
+            inner.try { |b| write_body(b) }
+          end
+        when .macro_verbatim?
+          inner = c.field(Syntax::Field::Body)
+          write(inner.try(&.text) || "")
+        when .macro_var?
+          write(fresh_name(c))
+        when .comment?
+          # skip
+        else
+          if MACRO_NODES.includes?(c.kind)
+            write_verbatim_escaped(c.text) if escaped.includes?(i)
+          else
+            fail!("unsupported macro body node #{c.type}", c)
+          end
+        end
+      end
+    end
+
+    private def content_tail(node : Syntax::Node) : String
+      children = node.named_children
+      last = children.last?
+      if last && last.kind.literal_content?
+        last.text
+      elsif children.empty?
+        node.text
+      else
+        ""
+      end
+    end
+
+    # Emits escaped macro node source: keeps text verbatim but removes `\`
+    # immediately before `{{`/`{%` inside it.
+    private def write_verbatim_escaped(text : String) : Nil
+      write(text.gsub(/\\(?=\{\{|\{%)/, ""))
+    end
+
+    private def emit_content(node : Syntax::Node, strip_backslash : Bool = false) : Nil
+      text = node.text
+      text = text[0...-1]? || "" if strip_backslash && text.ends_with?('\\')
+      emit_spliced(node, text)
+    end
+
+    # Emits *node*'s source text, splicing out the outermost macro
+    # constructs anywhere inside it (`{{x}}`, `{% ... %}`, `%var`) by their
+    # evaluation. `#{...}` interpolations stay verbatim except that macro
+    # nodes inside them still expand (compiler behaviour, verified).
+    private def emit_spliced(node : Syntax::Node, text : String? = nil) : Nil
+      text ||= node.text
+      splices = [] of Syntax::Node
+      node.walk do |c|
+        next true if c == node
+        if c.kind.interpolation? || MACRO_NODES.includes?(c.kind)
+          splices << c
+          false
+        else
+          true
+        end
+      end
+      base = node.start_byte
+      pos = 0
+      splices.each do |c|
+        rel = (c.start_byte - base).to_i
+        emit_text_with_inline_macros(text[pos...rel], node) if rel > pos
+        emit_splice(c)
+        pos = (c.end_byte - base).to_i
+      end
+      emit_text_with_inline_macros(text[pos..], node) if pos < text.size
+    end
+
+    private def emit_splice(c : Syntax::Node) : Nil
+      case c.kind
+      when .interpolation?
+        children = c.named_children
+        if children.size == 1 && children[0].kind.macro_expression?
+          # `#{ {{e}} }` splices the value of `e` (string-interpolated).
+          inner = children[0].named_child(0) || fail!("can't execute MacroExpression in a macro", children[0])
+          v = eval(inner)
+          if v.is_a?(StrV)
+            write(v.value)
+          else
+            write(v.to_s)
+          end
+        else
+          write("\#{")
+          children.each do |ch|
+            if ch.kind.interpolation? || MACRO_NODES.includes?(ch.kind)
+              emit_splice(ch)
+            else
+              emit_spliced(ch)
+            end
+          end
+          write("}")
+        end
+      when .macro_expression?
+        emit_expression(c)
+      when .macro_statement?
+        c.named_children.each { |s| exec_stmt(s) }
+      when .macro_if?, .macro_unless?
+        emit_if(c)
+      when .macro_for?
+        emit_for(c)
+      when .macro_begin?
+        (c.field(Syntax::Field::Body) || c).tap { |b| write_body(b) if b != c }
+      when .macro_verbatim?
+        inner = c.field(Syntax::Field::Body)
+        write(inner.try(&.text) || "")
+      when .macro_var?
+        write(fresh_name(c))
+      else
+        write(c.text)
+      end
+    end
+
+    # `{{`/`{%` inside string literal_content of macro_content are real
+    # macro escapes (verified against the compiler); evaluate them.
+    private def emit_text_with_inline_macros(text : String, node : Syntax::Node) : Nil
+      i = 0
+      start = 0
+      size = text.size
+      while i < size
+        if text[i] == '\\' && i + 2 < size && (text[i + 1] == '{' && (text[i + 2] == '{' || text[i + 2] == '%'))
+          write(text[start...i])
+          write(text[(i + 1)..(i + 2)])
+          i += 3
+          start = i
+          next
+        end
+        if text[i] == '{' && i + 1 < size && (text[i + 1] == '{' || text[i + 1] == '%')
+          expr = text[i + 1] == '{'
+          write(text[start...i])
+          close = find_tag_close(text, i + 2, expr)
+          fail!("unterminated #{(expr ? "{{" : "{%")} in macro content", node) unless close
+          inner = text[(i + 2)...close[0]]
+          if expr
+            v = eval_source(inner, node)
+            write(v.to_s)
+          else
+            exec_source(inner, node)
+          end
+          i = close[1]
+          start = i
+          next
+        end
+        i += 1
+      end
+      write(text[start..]) if start < size
+    end
+
+    # Finds matching `}}`/`%}` tracking `{}` nesting. Returns {inner_end, after}.
+    private def find_tag_close(text : String, from : Int32, expr : Bool) : {Int32, Int32}?
+      depth = 1
+      i = from
+      size = text.size
+      while i < size
+        c = text[i]
+        if expr && c == '}' && i + 1 < size && text[i + 1] == '}'
+          if depth == 1
+            return {i, i + 2}
+          else
+            depth -= 2
+            i += 1
+          end
+        elsif c == '{'
+          depth += 1
+        elsif c == '}'
+          depth -= 1
+        elsif c == '%' && !expr && i + 1 < size && text[i + 1] == '}'
+          return {i, i + 2}
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def eval_source(src : String, node : Syntax::Node) : Value
+      tree = @parser.parse(src)
+      fail!("can't parse {{ #{src} }}", node) if tree.has_error?
+      last : Value = NopV.new
+      tree.root.named_children.each { |c| last = eval(c) }
+      last
+    end
+
+    private def exec_source(src : String, node : Syntax::Node) : Nil
+      tree = @parser.parse(src)
+      fail!("can't parse {% #{src} %}", node) if tree.has_error?
+      tree.root.named_children.each { |c| exec_stmt(c) }
+    end
+
+    private def emit_expression(node : Syntax::Node) : Nil
+      node.named_children.each do |inner|
+        if inner.kind.yield?
+          emit_yield(inner)
+        else
+          v = eval(inner)
+          write(v.to_s)
+        end
+      end
+    end
+
+    private def emit_yield(node : Syntax::Node) : Nil
+      unless node.named_children.empty?
+        fail!("can't use `yield` with arguments in a macro", node)
+      end
+      if block = @call_block
+        if body = block.body
+          write("begin\n")
+          write(body.text)
+          write(" end")
+        end
+      end
+    end
+
+    private def emit_if(node : Syntax::Node) : Nil
+      cond = node.field(Syntax::Field::Cond)
+      cond_val = cond ? eval(cond) : NilV.new
+      take_then = node.kind.macro_unless? ? !cond_val.truthy? : cond_val.truthy?
+      if take_then
+        then_body = node.field(Syntax::Field::Then)
+        then_body.try { |b| write_body(b) }
+      else
+        else_node = node.field(Syntax::Field::Else)
+        return unless else_node
+        case else_node.kind
+        when .macro_else?
+          body = else_node.field(Syntax::Field::Body) || else_node.named_children.first?
+          body.try { |b| write_body(b) }
+        when .macro_elsif?
+          emit_if(else_node)
+        else
+          write_body(else_node)
+        end
+      end
+    end
+
+    private def emit_for(node : Syntax::Node) : Nil
+      var_nodes = node.fields(Syntax::Field::Var)
+      iterable_node = node.field(Syntax::Field::Cond)
+      fail!("malformed for loop in macro", node) unless iterable_node
+      iterable = eval(iterable_node)
+      body = node.field(Syntax::Field::Body)
+
+      names = var_nodes.map(&.text)
+      index = 0
+      each_entry(iterable, node) do |entry|
+        step!(node)
+        entry.each_with_index do |v, i|
+          @vars[names[i]] = v if i < names.size
+        end
+        body.try { |b| write_body(b) }
+        index += 1
+      end
+      names.each { |n| @vars.delete(n) }
+    end
+
+    private def each_entry(v : Value, node : Syntax::Node, & : Array(Value) -> Nil) : Nil
+      case v
+      when ArrV, TupV
+        v.elems.each_with_index { |e, i| yield [e, NumV.new(i.to_i64)] }
+      when HashV
+        v.entries.each_with_index { |e, i| yield [e.key, e.value, NumV.new(i.to_i64)] }
+      when NTupV
+        v.entries.each_with_index { |e, i| yield [MacroIdV.new(e.name), e.value, NumV.new(i.to_i64)] }
+      when RangeV
+        elems = v.to_a || fail!("can't iterate #{v.class_desc} in macro for", node)
+        elems.each_with_index { |e, i| yield [e, NumV.new(i.to_i64)] }
+      else
+        fail!("can't iterate #{v.class_desc} in macro for", node)
+      end
+    end
+
+    private def fresh_name(node : Syntax::Node) : String
+      children = node.named_children
+      name = children.first?.try(&.text) || node.text
+      key = String.build do |io|
+        io << name
+        (children[1..]? || [] of Syntax::Node).each do |k|
+          v = eval(k)
+          io << ':' << v.to_s
+        end
+      end
+      @fresh[key] ||= begin
+        n = "__temp_#{@temp_counter}"
+        @temp_counter += 1
+        n
+      end
+    end
+
+    # ------------------------------------------------------------------
+    # Statement / expression evaluation (code inside {{ }} and {% %})
+    # ------------------------------------------------------------------
+
+    private def exec_stmt(node : Syntax::Node) : Nil
+      case node.kind
+      when .expressions?
+        node.named_children.each { |c| exec_stmt(c) }
+      else
+        eval(node)
+      end
+    end
+
+    def eval(node : Syntax::Node) : Value
+      step!(node)
+      case node.kind
+      when .integer?
+        NumV.new(Converter.parse_int(node.text), node.text)
+      when .float_node?
+        NumV.new(Converter.parse_float(node.text), node.text)
+      when .string_node?
+        eval_string(node)
+      when .chained_string?
+        StrV.new(node.named_children.map { |c| eval(c).as(StrV).value }.join)
+      when .symbol_node?
+        SymV.new(Converter.unescape(node.text[1..]))
+      when .char_node?
+        CharV.new(Converter.char_value(node.text))
+      when .true_node?
+        BoolV.new(true)
+      when .false_node?
+        BoolV.new(false)
+      when .nil_node?
+        NilV.new
+      when .regex_node?
+        RegexV.new(node.text)
+      when .array_node?
+        eval_collection(node)
+      when .tuple_node?
+        TupV.new(node.named_children.map { |c| eval(c) })
+      when .hash_node?
+        entries = [] of PairV
+        of_key = node.field(Syntax::Field::OfKey)
+        of_value = node.field(Syntax::Field::OfValue)
+        node.named_children.each do |entry|
+          next if entry == of_key || entry == of_value
+          if entry.kind.hash_entry?
+            entries << PairV.new(eval(entry.named_child(0).not_nil!), eval(entry.named_child(1).not_nil!))
+          else
+            entries << PairV.new(eval(entry), NilV.new.as(Value))
+          end
+        end
+        HashV.new(entries)
+      when .named_tuple?
+        ntup = [] of NamedV
+        node.named_children.each do |entry|
+          next unless entry.kind.named_expr?
+          ntup << NamedV.new(Converter.named_key(entry), eval(Converter.named_value(entry)))
+        end
+        NTupV.new(ntup)
+      when .range_node?
+        from = node.field(Syntax::Field::Begin)
+        to = node.field(Syntax::Field::End)
+        f : Value = from ? eval(from) : NilV.new
+        t : Value = to ? eval(to) : NilV.new
+        RangeV.new(f, t, node.text.includes?("..."))
+      when .identifier?
+        name = node.text
+        @vars[name]? || eval_top_level(name, [] of Value, node)
+      when .instance_var?
+        eval_instance_var(node)
+      when .global_var?, .class_var?
+        convert(node)
+      when .self_node?
+        NodeV.new(node, "Self")
+      when .pseudo_constant?
+        convert(node)
+      when .constant?, .generic_instance_type?, .union_type?, .nilable_type?, .nilable_constant?, .proc_type?, .generic_type?, .pointer_type?, .static_array_type?, .tuple_type?, .named_tuple_type?, .class_type?, .splat_type?, .double_splat_type?
+        if VERSION_PATHS.includes?(node.text)
+          @host.crystal_version.try { |v| StrV.new(v) } ||
+            fail!("can't resolve path #{node.text} in macro", node)
+        else
+          resolve_path(node)
+        end
+      when .heredoc_start?
+        eval_string_pieces(heredoc_children(node))
+      when .heredoc_body?
+        eval_string_pieces(node.named_children.reject(&.kind.heredoc_end?))
+      when .call?, .implicit_object_call?
+        eval_call(node)
+      when .index_call?
+        recv_node = node.named_child(0)
+        fail!("malformed index call", node) unless recv_node
+        recv = eval_for_receiver(recv_node)
+        args = index_call_args(node).map { |a| eval(a) }
+        interpret(recv, "[]", args, nil, nil, node)
+      when .assign?
+        eval_assign(node)
+      when .op_assign?
+        eval_op_assign(node)
+      when .and?
+        parts = node.named_children.reject(&.kind.operator?)
+        l = eval(parts[0])
+        l.truthy? ? eval(parts[1]) : l
+      when .or?
+        parts = node.named_children.reject(&.kind.operator?)
+        l = eval(parts[0])
+        l.truthy? ? l : eval(parts[1])
+      when .not?
+        operand = node.named_children.reject(&.kind.operator?).first? || node.field(Syntax::Field::Rhs)
+        BoolV.new(!(operand ? eval(operand) : NilV.new).truthy?)
+      when .if?, .unless?, .conditional?, .modifier_if?, .modifier_unless?, .elsif?
+        eval_if(node)
+      when .yield?
+        if node.named_children.empty?
+          eval_yield(node)
+        else
+          fail!("can't use `yield` with arguments in a macro", node)
+        end
+      when .begin?
+        last : Value = NopV.new
+        node.named_children.each { |c| last = eval(c) }
+        last
+      when .expressions?, .then?, .else?, .in?, .when?
+        last = NopV.new.as(Value)
+        node.named_children.each { |c| last = eval(c) }
+        last
+      when .underscore?
+        NodeV.new(node, "Underscore")
+      when .splat?, .double_splat?
+        operand = node.named_children.first?
+        interpret(operand ? eval(operand) : NilV.new, node.kind.splat? ? "splat" : "double_splat", [] of Value, nil, nil, node)
+      else
+        desc = convert(node).class_desc
+        fail!("can't execute #{desc} in a macro", node)
+      end
+    end
+
+    private def eval_string(node : Syntax::Node) : Value
+      children = node.named_children
+      if children.empty?
+        return StrV.new(Converter.string_value(node))
+      end
+      # StringInterpolation: concatenate literal_content (cooked) and
+      # interpolation pieces (eval then to_s — the compiler's quirk of
+      # printing StringLiteral quoted is kept).
+      eval_string_pieces(children)
+    end
+
+    private def eval_string_pieces(children : Array(Syntax::Node)) : Value
+      StrV.new(String.build do |io|
+        children.each do |c|
+          case c.kind
+          when .literal_content?, .escape_sequence?
+            io << Converter.unescape(c.text)
+          when .interpolation?
+            inner = c.named_children.first?
+            io << (inner ? eval(inner) : NilV.new).to_s
+          when .heredoc_end?
+            # skip delimiter
+          else
+            io << c.text
+          end
+        end
+      end)
+    end
+
+    # A heredoc's `heredoc_body` node is a sibling of the statement holding
+    # `heredoc_start`, not a child of the argument list.
+    private def heredoc_children(node : Syntax::Node) : Array(Syntax::Node)
+      anc = node
+      parent = node.parent
+      while parent && !parent.kind.expressions?
+        anc = parent
+        parent = parent.parent
+      end
+      if parent
+        siblings = parent.named_children
+        if (idx = siblings.index(anc))
+          if (body = siblings[idx + 1..].find(&.kind.heredoc_body?))
+            return body.named_children
+          end
+        end
+      end
+      [] of Syntax::Node
+    end
+
+    private def eval_collection(node : Syntax::Node) : Value
+      elems = [] of Value
+      of_node = node.field(Syntax::Field::Of)
+      node.named_children.each do |c|
+        next if c == of_node
+        if c.kind.splat?
+          inner = c.named_children.first?
+          v = inner ? eval(inner) : NilV.new
+          case v
+          when ArrV, TupV then elems.concat(v.elems)
+          else                 elems << interpret(v, "splat", [] of Value, nil, nil, c)
+          end
+        else
+          elems << eval(c)
+        end
+      end
+      ArrV.new(elems)
+    end
+
+    private def eval_instance_var(node : Syntax::Node) : Value
+      case node.text
+      when "@type"
+        @host.at_type || fail!("can't use @type here (no type context)", node)
+      when "@caller"
+        ArrV.new([NodeV.new(@call, "Call").as(Value)])
+      when "@def", "@top_level"
+        fail!("can't use #{node.text} in this expansion", node)
+      else
+        NodeV.new(node, "InstanceVar")
+      end
+    end
+
+    private def resolve_path(node : Syntax::Node) : Value
+      @host.resolve_path(node.text) || fail!("can't resolve path #{node.text} in macro", node)
+    end
+
+    private def eval_if(node : Syntax::Node) : Value
+      cond = node.field(Syntax::Field::Cond)
+      cond_val = cond ? eval(cond) : NilV.new
+      positive = node.kind.if? || node.kind.conditional? || node.kind.modifier_if? || node.kind.elsif?
+      take_then = positive ? cond_val.truthy? : !cond_val.truthy?
+      branch = node.field(take_then ? Syntax::Field::Then : Syntax::Field::Else)
+      return NopV.new unless branch
+      last : Value = NopV.new
+      if branch.kind.expressions? || branch.kind.else? || branch.kind.elsif?
+        if branch.kind.elsif?
+          return eval(branch)
+        end
+        branch.named_children.each { |c| last = eval(c) }
+      else
+        last = eval(branch)
+      end
+      last
+    end
+
+    private def eval_yield(node : Syntax::Node) : Value
+      if block = @call_block
+        if body = block.body
+          last : Value = NopV.new
+          eval_children(body) { |c| last = eval(c) }
+          return last
+        end
+      end
+      NopV.new
+    end
+
+    private def eval_children(node : Syntax::Node, & : Syntax::Node ->) : Nil
+      if node.kind.expressions?
+        node.named_children.each { |c| yield c }
+      else
+        yield node
+      end
+    end
+
+    private def eval_for_receiver(node : Syntax::Node) : Value
+      # Var shortcut like the compiler: a macro var is used directly.
+      eval(node)
+    end
+
+    private def eval_assign(node : Syntax::Node) : Value
+      lhs = node.field(Syntax::Field::Lhs)
+      rhs_node = node.field(Syntax::Field::Rhs)
+      fail!("malformed assign in macro", node) unless lhs && rhs_node
+      value = eval(rhs_node)
+      assign_to(lhs, value, node)
+      value
+    end
+
+    private def assign_to(lhs : Syntax::Node, value : Value, node : Syntax::Node) : Nil
+      case lhs.kind
+      when .identifier?, .underscore?
+        @vars[lhs.text] = value
+      when .index_call?
+        recv_node = lhs.named_child(0).not_nil!
+        recv = eval(recv_node)
+        args = index_call_args(lhs).map { |a| eval(a) }
+        interpret(recv, "[]=", args + [value], nil, nil, node)
+      when .call?, .implicit_object_call?
+        recv_node = lhs.field(Syntax::Field::Receiver)
+        if recv_node
+          recv = eval(recv_node)
+          name = (lhs.field_text(Syntax::Field::Method) || "") + "="
+          interpret(recv, name, [value], nil, nil, node)
+        else
+          fail!("can't assign to #{lhs.text} in a macro", lhs)
+        end
+      else
+        fail!("can't assign to #{lhs.text} in a macro", lhs)
+      end
+    end
+
+    private def eval_op_assign(node : Syntax::Node) : Value
+      lhs = node.field(Syntax::Field::Lhs).not_nil!
+      rhs_node = node.field(Syntax::Field::Rhs).not_nil!
+      current = eval(lhs)
+      rhs = eval(rhs_node)
+      op_text = node.text[/[+\-*\/%|&^]+(?==)/]? || "+"
+      value = interpret(current, op_text, [rhs], nil, nil, node)
+      assign_to(lhs, value, node)
+      value
+    end
+
+    # Argument nodes of an `index_call` (`recv[a, k: v]`): receiver skipped,
+    # the `operator` token skipped, `argument_list` flattened.
+    private def index_call_args(node : Syntax::Node) : Array(Syntax::Node)
+      args = [] of Syntax::Node
+      (node.named_children[1..]? || [] of Syntax::Node).each do |ch|
+        if ch.kind.argument_list?
+          args.concat(ch.named_children)
+        elsif !ch.kind.operator?
+          args << ch
+        end
+      end
+      args
+    end
+
+    private def eval_call(node : Syntax::Node) : Value
+      receiver_node = node.field(Syntax::Field::Receiver)
+      method_node = node.field(Syntax::Field::Method)
+      name = method_node.try(&.text) || (receiver_node ? "call" : node.named_child(0).try(&.text) || "")
+
+      args_node = node.field(Syntax::Field::Arguments)
+      positional_nodes = [] of Syntax::Node
+      named_nodes = [] of {String, Syntax::Node}
+      (args_node.try(&.named_children) || [] of Syntax::Node).each do |c|
+        next if c.kind.block_argument?
+        c.kind.named_expr? ? named_nodes << {Converter.named_key(c), Converter.named_value(c)} : positional_nodes << c
+      end
+
+      # `x.is_a?(T)` / `x.responds_to?(T)`: the type arg is a macro class
+      # name resolved here, not through the host.
+      if receiver_node && name == "is_a?" && positional_nodes.size == 1
+        recv = eval(receiver_node)
+        return BoolV.new(macro_type_check(recv, positional_nodes[0]))
+      end
+
+      block_node = node.field(Syntax::Field::Block)
+      block = block_node ? make_block(block_node) : nil
+      if block.nil?
+        # `&.meth` shorthand
+        ba = node.named_children.find(&.kind.block_argument?) ||
+             args_node.try(&.named_children).try(&.find(&.kind.block_argument?))
+        if ba
+          if (ioc = ba.named_children.find(&.kind.implicit_object_call?))
+            mname = (ioc.field_text(Syntax::Field::Method) || ioc.text).lchop('&').lchop('.')
+            block = CallBlock.new([""], nil, nil, mname)
+          else
+            fail!("unsupported block argument #{ba.text} in a macro", ba)
+          end
+        end
+      end
+
+      args = positional_nodes.map { |a| eval(a) }
+      named_args = named_nodes.map { |e| NamedV.new(e[0], eval(e[1])) }
+
+      if receiver_node
+        recv = eval_for_receiver(receiver_node)
+        interpret(recv, name, args, named_args, block, node)
+      else
+        eval_top_level(name, args, node, named_args, block)
+      end
+    end
+
+    private def macro_type_check(recv : Value, arg : Syntax::Node) : Bool
+      # `x.is_a?(A | B)` — union of macro types
+      if arg.kind.union_type?
+        return arg.named_children.any? { |c| macro_type_check(recv, c) }
+      end
+      name = arg.kind.constant? ? arg.text : (convert(arg).is_a?(NodeV) ? arg.text : nil)
+      return false unless name
+      unless KNOWN_TYPES.includes?(name)
+        fail!("undefined macro type '#{name}'", arg)
+      end
+      recv.is_a_type?(name)
+    end
+
+    # Methods callable without a receiver inside macro code (compiler's
+    # top-level macro methods).
+    private def eval_top_level(name : String, args : Array(Value), node : Syntax::Node, named_args = nil, block = nil) : Value
+      case name
+      when "raise"
+        msg = args.first?.try(&.to_s) || "macro raise"
+        fail!(msg, node)
+      when "flag?"
+        flag_name = args.first?.try { |a| a.is_a?(SymV) ? a.name : a.to_s } || ""
+        if (v = @host.flag?(flag_name)).nil?
+          fail!("flag? is not supported here", node)
+        else
+          BoolV.new(v)
+        end
+      when "puts", "print", "p", "pp", "debug!"
+        NopV.new
+      when "compare_versions"
+        a = args[0]?.try { |v| string_arg(v) }
+        b = args[1]?.try { |v| string_arg(v) }
+        fail!("compare_versions expects string literals", node) unless a && b
+        NumV.new(compare_versions(a, b, node).to_i64)
+      when "env", "system", "run", "`", "read_file", "file_exists?", "read_dir",
+           "parse_type", "skip_file", "warning", "pp!", "p!"
+        fail!("unsupported top-level macro method #{name}", node)
+      else
+        fail!("undefined macro variable or method '#{name}'", node)
+      end
+    end
+
+    private def string_arg(v : Value) : String?
+      case v
+      when StrV     then v.value
+      when SymV     then v.name
+      when MacroIdV then v.text
+      else               nil
+      end
+    end
+
+    private def compare_versions(a : String, b : String, node : Syntax::Node?) : Int32
+      va = SemanticVersion.parse(a)
+      vb = SemanticVersion.parse(b)
+      va <=> vb
+    rescue ex : Exception
+      fail!("invalid version in compare_versions: #{ex.message}", node)
+    end
+  end
+end

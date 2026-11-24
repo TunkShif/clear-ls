@@ -1,0 +1,320 @@
+require "./support"
+
+include ClearLS
+
+private def m(body : String) : String
+  "macro m()\n#{body}\nend"
+end
+
+private def expect_expansion(macro_src : String, call_src : String, expected : String, **opts)
+  MacroSpec.normalize(MacroSpec.expand!(macro_src, call_src, **opts)).should eq MacroSpec.normalize(expected)
+end
+
+private class LocalHost < Macros::Host
+  def local?(name : String) : Bool
+    name == "foo"
+  end
+end
+
+private class FlagHost < Macros::Host
+  def flag?(name : String) : Bool?
+    name == "x86" ? true : nil
+  end
+end
+
+private class VersionHost < Macros::Host
+  def crystal_version : String?
+    "1.2.3"
+  end
+end
+
+private def expect_failure(macro_src : String, call_src : String, msg : String, **opts) : Macros::Failure
+  r = MacroSpec.expand(macro_src, call_src, **opts)
+  r.ok?.should be_false
+  f = r.failure.not_nil!
+  f.message.should contain msg
+  f
+end
+
+describe "Macros::Expander binding" do
+  it "binds positional arguments as unevaluated syntax" do
+    expect_expansion "macro m(a, b)\n{{a}} {{b}}\nend", "m(x + 1, foo)", "x + 1 foo"
+  end
+
+  it "applies default values" do
+    expect_expansion "macro m(a, b = 2)\n{{a}} {{b}}\nend", "m(1)", "1 2"
+  end
+
+  it "collects splat arguments into a tuple" do
+    expect_expansion "macro m(*xs)\n{{xs}}|{{xs.size}}|{{xs[0]}}\nend", "m(1, 2)", "{1, 2}|2|1"
+  end
+
+  it "collects double-splat arguments into a named tuple" do
+    expect_expansion "macro m(**opts)\n{{opts}}|{{opts[:a]}}\nend", "m(a: 1, b: 2)", "{a: 1, b: 2}|1"
+  end
+
+  it "binds named arguments by external name" do
+    expect_expansion "macro m(a, to obj)\n{{obj}}\nend", "m(1, to: @x)", "@x"
+  end
+
+  it "binds __LINE__ and __FILE__ from the call site" do
+    MacroSpec.expand!("macro m(l = __LINE__, f = __FILE__)\n{{l}}|{{f}}\nend", "\n\nm", file: "foo/bar.cr")
+      .should contain "3|"
+    MacroSpec.expand!("macro m(l = __LINE__, f = __FILE__)\n{{l}}|{{f}}\nend", "m", file: "foo/bar.cr")
+      .should contain %(|"foo/bar.cr")
+  end
+
+  it "binds the call block and yields its body" do
+    MacroSpec.normalize(MacroSpec.expand!(m("{{yield}}"), "m { x + 1 }")).should eq "begin x + 1 end"
+  end
+
+  it "fails on missing positional argument" do
+    expect_failure "macro m(a, b)\nend", "m(1)", "wrong number of arguments"
+  end
+
+  it "fails on too many positional arguments" do
+    expect_failure "macro m(a)\nend", "m(1, 2)", "wrong number of arguments"
+  end
+
+  it "fails on unknown named argument" do
+    expect_failure "macro m(a)\nend", "m(1, z: 2)", "no parameter named"
+  end
+
+  it "marks caller-side failures with in_caller" do
+    f = expect_failure "macro m(a, b)\nend", "m(1)", "wrong number of arguments"
+    f.in_caller.should be_true
+  end
+
+  it "treats identifier args as calls unless host.local? says otherwise" do
+    expect_expansion "macro m(a)\n{{a.is_a?(Call)}}|{{a.is_a?(Var)}}\nend", "m(foo)", "true|false"
+    MacroSpec.normalize(MacroSpec.expand!("macro m(a)\n{{a.is_a?(Call)}}|{{a.is_a?(Var)}}\nend", "m(foo)", host: LocalHost.new)).should eq "false|true"
+  end
+
+  it "binds index-call arguments (receiver, operator and argument_list excluded)" do
+    src = "module Di\n  macro [](type, name = nil)\n{{type}}.new({{name}})\n  end\nend"
+    MacroSpec.normalize(MacroSpec.expand!(src, "Di[Foo]")).should eq "Foo.new(nil)"
+    MacroSpec.normalize(MacroSpec.expand!(src, "Di[Foo, :x]")).should eq "Foo.new(:x)"
+    MacroSpec.normalize(MacroSpec.expand!(src, "Di[Foo, name: :x]")).should eq "Foo.new(:x)"
+  end
+
+  it "supports []= on hashes and arrays in macro code" do
+    expect_expansion m("{% h = {:a => 0} %}{% h[:a] = 1 %}{{h[:a]}}"), "m", "1"
+    expect_expansion m("{% a = [0] %}{% a[0] = 7 %}{{a[0]}}"), "m", "7"
+  end
+end
+
+describe "Macros::Expander control constructs" do
+  it "evaluates {{ }} expressions with to_s" do
+    expect_expansion m(%[{{1 + 2}} {{ "s" }} {{ :sym }} {{ [1, 2] }}]), "m", %[3 "s" :sym [1, 2]]
+  end
+
+  it "supports {% if %}/{% elsif %}/{% else %} with truthiness" do
+    expect_expansion "macro m()\n{% if false %}a{% elsif nil %}b{% elsif 1 %}c{% else %}d{% end %}\nend", "m", "c"
+    expect_expansion "macro m()\n{% x = 1 %}{% x = nil %}{% if x %}a{% else %}b{% end %}\nend", "m", "b"
+  end
+
+  it "supports {% unless %}" do
+    expect_expansion "macro m()\n{% unless false %}ok{% end %}\nend", "m", "ok"
+  end
+
+  it "iterates {% for %} over arrays and tuples" do
+    expect_expansion "macro m(*xs)\n{% for x in xs %}[{{x}}]{% end %}\nend", "m(1, 2)", "[1][2]"
+  end
+
+  it "iterates {% for %} with two variables over arrays" do
+    expect_expansion "macro m(*xs)\n{% for x, i in xs %}[{{i}}:{{x}}]{% end %}\nend", "m(9, 8)", "[0:9][1:8]"
+  end
+
+  it "iterates {% for %} with two variables over hashes and named tuples" do
+    expect_expansion "macro m(**kw)\n{% for k, v in kw %}[{{k}}={{v}}]{% end %}\nend", "m(a: 1)", "[a=1]"
+    expect_expansion m("{% for k, v in {1 => 2} %}[{{k}}={{v}}]{% end %}"), "m", "[1=2]"
+  end
+
+  it "iterates {% for %} over ranges" do
+    expect_expansion m("{% for i in 1..3 %}{{i}}{% end %}"), "m", "123"
+  end
+
+  it "removes loop variables after {% for %}" do
+    expect_failure m("{% for x in [1] %}{% end %}{{x}}"), "m", "undefined macro variable or method"
+  end
+
+  it "supports {% begin %}" do
+    expect_expansion m("{% begin %}ok{% end %}"), "m", "ok"
+  end
+
+  it "emits {% verbatim do %} body unchanged" do
+    expect_expansion m("{% verbatim do %}{{ x }}{% end %}"), "m", "{{ x }}"
+  end
+
+  it "supports assignment to macro variables" do
+    expect_expansion m("{% x = 1 %}{% x = x + 1 %}{{x}}"), "m", "2"
+  end
+
+  it "evaluates ternary, and/or/not in code" do
+    expect_expansion m("{{true ? 1 : 2}} {{true && false}} {{false || true}} {{!false}}"), "m", "1 false true true"
+  end
+
+  it "emits escaped \\{{ }} and \\{% %} verbatim" do
+    MacroSpec.normalize(MacroSpec.expand!(m("\\{{ x }}"), "m")).should eq "{{ x }}"
+    MacroSpec.normalize(MacroSpec.expand!(m("\\{% if true %}x\\{% end %}"), "m")).should eq "{% if true %}x{% end %}"
+  end
+
+  it "expands {{ }} nested inside {{ }} interpolation contexts" do
+    expect_expansion m(%[{% x = 1 %}foo_{{x}}_bar]), "m", "foo_1_bar"
+  end
+
+  it "evaluates %var into fresh names" do
+    MacroSpec.normalize(MacroSpec.expand!(m("%a = 1\n%a\n%a"), "m")).should eq "__t0 = 1 __t0 __t0"
+    MacroSpec.normalize(MacroSpec.expand!(m("%a = 1\n%b = 2\n%a %b"), "m")).should eq "__t0 = 1 __t1 = 2 __t0 __t1"
+  end
+
+  it "keys %var{...} fresh names per key" do
+    MacroSpec.normalize(MacroSpec.expand!(m(%[%v{"a"} %v{"b"} %v{"a"}]), "m")).should eq "__t0 __t1 __t0"
+  end
+
+  it "string-interpolates nested splices" do
+    MacroSpec.normalize(MacroSpec.expand!(m(%[%p = "#{{{ "x" }}} !"]), "m")).should eq %(__t0 = "x !")
+  end
+end
+
+describe "Macros::Expander methods" do
+  it "supports core universal methods" do
+    expect_expansion m(%[{{ 1.id }}|{{ 1.stringify }}|{{ 1.is_a?(NumberLiteral) }}|{{ 1 == 1 }}|{{ 1 != 2 }}|{{ nil.nil? }}|{{ !1.nil? }}]),
+      "m", "1|\"1\"|true|true|true|true|true"
+  end
+
+  it "supports string methods" do
+    expect_expansion m(%[{{ "ab".size }}|{{ "ab"[0] }}|{{ "a" + "b" }}|{{ "a-b".split("-") }}|{{ "abc".gsub("b", "x") }}|{{ "aB".upcase }}|{{ "AB".downcase }}|{{ "FooBar".underscore }}|{{ "foo_bar".camelcase }}|{{ "abc".starts_with?("a") }}|{{ "abc".ends_with?("c") }}|{{ " x ".strip }}|{{ "a-b-c".tr("-", "+") }}|{{ "12".to_i }}]),
+      "m", %{2|"a"|"ab"|["a", "b"]|"axc"|"AB"|"ab"|"foo_bar"|"FooBar"|true|true|"x"|"a+b+c"|12}
+  end
+
+  it "supports number methods" do
+    expect_expansion m(%[{{ 3 - 1 }}|{{ 2 * 4 }}|{{ 7 / 2 }}|{{ 7 % 3 }}|{{ 2 ** 3 }}|{{ 1 < 2 }}|{{ 2 <= 2 }}|{{ 3 > 2 }}|{{ 3 >= 4 }}|{{ 1 <=> 2 }}]),
+      "m", "2|8|3.5|1|8.0|true|true|true|false|-1"
+  end
+
+  it "supports array/tuple methods" do
+    expect_expansion m(%[{{ [1, 2].size }}|{{ [1, 2].first }}|{{ [1, 2].last }}|{{ [1, 2].empty? }}|{{ [1, 2].includes?(2) }}|{{ [1, 2, 1].uniq }}|{{ [2, 1].sort }}|{{ [1, 2].join("-") }}|{{ [1, 2].map(&.id) }}|{{ {1, 2}.to_a }}]),
+      "m", %{2|1|2|false|true|[1, 2]|[1, 2]|"1-2"|[1, 2]|[1, 2]}
+  end
+
+  it "supports hash/named-tuple methods" do
+    expect_expansion "macro m(**kw)\n{{kw.keys}}|{{kw.values}}|{{kw.has_key?(:a)}}|{{kw.size}}\nend",
+      "m(a: 1)", "[a]|[1]|true|1"
+  end
+
+  it "supports symbol and char methods" do
+    expect_expansion m(%[{{ :foo.id }}|{{ :foo.stringify }}|{{ 'a'.id }}]), "m", %{foo|":foo"|a}
+  end
+
+  it "supports AST node introspection" do
+    expect_expansion "macro m(a)\n{{a.class_name}}|{{a.name.stringify}}\nend", "m(foo(1, x: 2))", %[Call|"foo"]
+    expect_expansion "macro m(a)\n{{a.receiver.stringify}}|{{a.block_arg.stringify}}\nend", "m(x.y(&.z))", %["x"|"z"]
+    expect_expansion "macro m(a)\n{{a.var.id}}|{{a.type}}|{{a.value.stringify}}\nend", "m(x : Int32)", "x|Int32|\"\""
+    expect_expansion "macro m(a)\n{{a.target.id}}|{{a.value}}\nend", "m(x = 1)", "x|1"
+    expect_expansion "macro m(a)\n{{a.named_args[0].name}}|{{a.named_args[0].value.id}}\nend", "m(foo(x: 1))", "x|1"
+  end
+
+  it "supports the is_a? hierarchy" do
+    expect_expansion "macro m(a)\n{{a.is_a?(ASTNode)}}|{{a.is_a?(TypeDeclaration)}}|{{a.is_a?(Call)}}|{{a.is_a?(Var)}}\nend",
+      "m(x : Int32)", "true|true|false|false"
+  end
+
+  it "supports @caller" do
+    expect_expansion m("{{@caller.size}}|{{@caller[0].name.id}}"), "m", "1|m"
+  end
+
+  it "supports flag? via host" do
+    MacroSpec.expand!(m("{{flag?(:x86)}}"), "m", host: FlagHost.new).should contain "true"
+  end
+
+  it "supports regex matching and flags" do
+    expect_expansion m(%[{{ "abc" =~ /b/ }}|{{ "abc" =~ /d/ }}|{{ "abc" =~ 1 }}|{{ /A/i =~ "a" }}|{{ /x/ === "x" }}|{{ "aB".gsub(/b/i, "x") }}]),
+      "m", %{true|false|false|true|true|"ax"}
+  end
+
+  it "supports Crystal::VERSION via host" do
+    MacroSpec.normalize(MacroSpec.expand!(m("{{::Crystal::VERSION}}|{{Crystal::VERSION}}"), "m", host: VersionHost.new))
+      .should eq %("1.2.3"|"1.2.3")
+    expect_failure m("{{::Crystal::VERSION}}"), "m", "can't resolve path"
+  end
+
+  it "supports compare_versions" do
+    expect_expansion m("{{compare_versions(\"1.0.0\", \"1.1.0\") < 0}}|{{compare_versions(::Crystal::VERSION, \"1.0.0\") >= 0}}"),
+      "m", "true|true", host: VersionHost.new
+    expect_failure m("{{compare_versions(\"x\", \"1.0.0\")}}"), "m", "invalid version"
+  end
+
+  it "mutates collections in place" do
+    expect_expansion m("{% list = [] of Nil %}{% for x in [1, 2] %}{% list << x %}{% end %}{{ list }}"), "m", "[1, 2]"
+    expect_expansion m("{% a = [1] %}{% a.push(2) %}{% a.unshift(0) %}{{ a }}"), "m", "[0, 1, 2]"
+    expect_expansion m("{% a = [1] %}{% b = a %}{% a << 2 %}{{ b.size }}"), "m", "2"
+    expect_expansion m("{% h = {:k => [] of Nil} %}{% h[:k] << 1 %}{{ h[:k].size }}"), "m", "1"
+    expect_expansion m("{% h = {:a => 0} %}{% g = h %}{% h[:b] = 1 %}{{ g[:b] }}"), "m", "1"
+    expect_expansion m("{% t = {a: 0} %}{% s = t %}{% t[:b] = 2 %}{{ s[:b] }}"), "m", "2"
+    expect_expansion m("{% a = [1, 2] %}{{ a[0] = 9 }}|{{ a }}"), "m", "9|[9, 2]"
+    expect_expansion m("{% a = [1, 2] %}{% a.clear %}{{ a.size }}"), "m", "0"
+    # The compiler shares ArrayLiteral/TupleLiteral mutators (methods.cr
+    # interpret_array_or_tuple_method); TupleLiteral#clear is the only one
+    # it lacks.
+    expect_expansion m("{% t = {1} %}{% t << 2 %}{{ t }}"), "m", "{1, 2}"
+    expect_failure m("{% t = {1} %}{% t.clear %}"), "m", "TupleLiteral"
+  end
+
+  it "returns new collections for non-mutating methods" do
+    expect_expansion m("{% a = [2, 1] %}{% b = a.sort %}{% a << 3 %}{{ b }}|{{ a }}"), "m", "[1, 2]|[2, 1, 3]"
+    expect_expansion m("{% a = [1] %}{% b = a + [2] %}{% a << 3 %}{{ b.size }}"), "m", "2"
+    expect_expansion m("{% t = {1} %}{% a = t.to_a %}{% a << 2 %}{{ t.size }}"), "m", "1"
+  end
+
+  it "evaluates literals fresh each time" do
+    expect_expansion m("{% for i in [1, 2] %}{% a = [] of Nil %}{% a << i %}{{ a.size }}{% end %}"), "m", "11"
+  end
+end
+
+describe "Macros::Expander failures" do
+  it "fails on unsupported method" do
+    expect_failure m("{{1.frobnicate}}"), "m", "unsupported method"
+  end
+
+  it "fails on paths in macro code" do
+    expect_failure m("{{Foo}}"), "m", "can't resolve path"
+  end
+
+  it "fails on @type without a host" do
+    expect_failure m("{{@type}}"), "m", "@type"
+  end
+
+  it "fails with the {% raise %} message" do
+    r = MacroSpec.expand(m("{% raise \"boom\" %}"), "m")
+    r.ok?.should be_false
+    r.failure.not_nil!.message.should contain "boom"
+  end
+
+  it "fails on step limit" do
+    r = MacroSpec.expand(m("{% for i in 1..1000000 %}{{i}}{% end %}"), "m", step_limit: 100)
+    r.ok?.should be_false
+    r.failure.not_nil!.message.should contain "steps"
+  end
+
+  it "fails on unsupported top-level macro methods" do
+    expect_failure m("{{env(\"X\")}}"), "m", "unsupported top-level macro method"
+    expect_failure m("{{run(\"x\")}}"), "m", "unsupported top-level macro method"
+  end
+
+  it "fails on yield with arguments" do
+    expect_failure m("{{yield(1)}}"), "m { }", "yield"
+  end
+
+  it "fails on unknown identifiers" do
+    expect_failure m("{{bogus}}"), "m", "undefined macro variable or method"
+  end
+
+  it "turns uncaught exceptions into an internal-error failure" do
+    expect_failure m("{{ \"a\".gsub(/(/, \"b\") }}"), "m", "internal error: ArgumentError"
+  end
+
+  it "fails on has_attribute?" do
+    expect_failure m("{{1.has_attribute?(:x)}}"), "m", "unsupported method"
+  end
+end
