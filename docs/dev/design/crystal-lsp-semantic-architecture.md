@@ -54,7 +54,9 @@ individual analysis passes.
 
 - Reimplement Crystal code generation, ABI lowering, or LLVM integration.
 - Match every detail of the compiler's type inference and overload ordering.
-- Execute arbitrary macros in the first implementation.
+- Execute arbitrary macros. Expression macros (a macro call used as a
+  value) are evaluated best-effort, failing closed (section 22, Level 4);
+  declaration macros and hooks stay with compiler facts.
 - Publish approximate type errors as compiler diagnostics.
 - Require a whole-workspace semantic rebuild after every edit.
 - Model the entire program in SSA before basic editor features work.
@@ -1384,7 +1386,7 @@ publish approximate overload or type errors as compiler truth.
 Complete Crystal semantics eventually require macro execution. Do not make
 general macro evaluation a prerequisite for useful editing.
 
-Implement three levels.
+Implement four levels.
 
 ### Level 1: visible macro declarations
 
@@ -1417,6 +1419,24 @@ project flags
 dependency graph
 source revisions
 ```
+
+### Level 4: expression macro evaluation
+
+A macro call whose value is used (`Di[T]`, `Slice[1, 2]`, `pp!(x)`) has
+no compiler-derived source: facts list generated defs, never call-site
+expansions. clear-ls evaluates these macros itself, best-effort: it
+matches the compiler where that is cheap and fails closed elsewhere (an
+unsupported method or node, an unknown value, `{% raise %}`, a depth or
+step limit leaves the call unknown). No placeholders, and no type from a
+partial expansion. The expansion is typed as if written at the call site
+and stays internal: only the call's type is published.
+
+Accepted deviations: reflection sees the whole program rather than what
+is declared so far; no "macro must be defined before" errors; a depth
+and step limit; `run`, `env`, `system` and `read_file` stop the
+expansion. Declaration macros, hooks and macro code in def bodies stay
+with Level 3. Design and plan:
+[#25](https://github.com/TunkShif/clear-ls/issues/25).
 
 ## 23. Query database and invalidation
 
