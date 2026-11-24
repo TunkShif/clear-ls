@@ -343,3 +343,55 @@ describe "completion on a narrowed return type" do
     complete_in(source).map(&.["label"].as_s).should contain("capacity")
   end
 end
+
+describe "macro completion" do
+  it "offers macros on type receivers, not on instances" do
+    src = <<-CR
+      class Object
+        macro obj_helper(x)
+        end
+      end
+      class Box
+        macro make(x)
+        end
+        macro [](x)
+        end
+        macro inherited
+        end
+        def self.build : Box
+          new
+        end
+        def fill : Int32
+          1
+        end
+      end
+      module Di
+        macro provide(x)
+        end
+      end
+      b = Box.new
+      CR
+    complete = ->(line : String) do
+      text = src + "\n" + line + "\n"
+      c = FeatureClient.new({"src/m.cr" => text}, PRELUDE_FILES)
+      begin
+        c.completion_items("src/m.cr", c.pos("src/m.cr", line, line.size)).map(&.["label"].as_s)
+      ensure
+        c.cleanup
+      end
+    end
+    ls = complete.call("Box.")
+    ls.should contain("make")
+    ls.should contain("[]")
+    ls.should contain("build")
+    ls.should contain("obj_helper")
+    ls.should_not contain("inherited")
+    ls.should_not contain("fill")
+    ls = complete.call("b.")
+    ls.should contain("fill")
+    ls.should_not contain("make")
+    ls.should_not contain("obj_helper")
+    complete.call("Di.pro").should eq ["provide"]
+    complete.call("Di.").should contain("obj_helper")
+  end
+end

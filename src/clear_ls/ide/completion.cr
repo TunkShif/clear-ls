@@ -399,15 +399,19 @@ module ClearLS::IDE
                             else next
                             end
         ancestors = map.ancestors(owner)
-        ancestors.each_with_index do |anc, depth|
+        levels = ancestors
+        if class_side && map[owner].kind.module? && (obj = map.lookup_path("::Object"))
+          levels += map.ancestors(obj)
+        end
+        levels.each_with_index do |anc, depth|
           map[anc].members.each do |key, sites|
-            name = if class_side
-                     key.starts_with?("self.") ? key.lchop("self.") : next
-                   else
-                     key.starts_with?("self.") ? next : key
-                   end
+            name = key.lchop("self.")
+            type_macro = class_side && name == key
+            next if !class_side && name != key
+            next if depth >= ancestors.size && !type_macro
             next unless name.starts_with?(prefix)
-            defs = sites.select { |s| s.item.kind.def? || s.item.kind.macro? }
+            next if type_macro && HOOK_MACROS.includes?(name)
+            defs = sites.select { |s| type_macro ? s.item.kind.macro? : s.item.kind.def? }
             next if defs.empty?
             defs = defs.reject { |s| s.item.visibility.private? }
             next if defs.empty?
@@ -512,6 +516,9 @@ module ClearLS::IDE
     # own methods.
     GENERIC_OWNERS = %w(Object Reference Value Struct Class Comparable Kernel)
 
+    # Macros the compiler calls on its own; never written as `Foo.x`.
+    HOOK_MACROS = %w(inherited included extended method_added method_missing finished)
+
     # Sort tier: 0 the receiver's methods, 1 methods from universal base
     # types, 2 operators (`==`, `+`, `[]`, ...); 3 is added in front for
     # the methods of a `forward_missing_to` target.
@@ -527,10 +534,15 @@ module ClearLS::IDE
               when .tuple?, .named_tuple?, .proc? then Types.structural_def(map, t)
               end
       return true unless owner
-      key = t.kind.metaclass? ? "self.#{name}" : name
-      map.lookup_member(owner, key).any? { |s| s.item.kind.def? || s.item.kind.macro? } ||
-        (t.kind.metaclass? && map.extends(owner).any? { |e| !map.lookup_member(e, name).empty? }) ||
-        (t.kind.metaclass? && name == "new")
+      return map.lookup_member(owner, name).any?(&.item.kind.def?) unless t.kind.metaclass?
+      macro_owners = [owner]
+      if map[owner].kind.module? && (obj = map.lookup_path("::Object"))
+        macro_owners << obj
+      end
+      map.lookup_member(owner, "self.#{name}").any?(&.item.kind.def?) ||
+        macro_owners.any? { |o| map.lookup_member(o, name).any?(&.item.kind.macro?) } ||
+        map.extends(owner).any? { |e| !map.lookup_member(e, name).empty? } ||
+        name == "new"
     end
 
     private def member_tier(name : String, sites : Array(Semantics::Site)) : Int32
