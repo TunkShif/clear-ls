@@ -23,6 +23,47 @@ RETURN_APP = {
     CR
 }
 
+NARROWED_APP = {
+  "src/n.cr" => <<-CR,
+    abstract class Base
+    end
+    class Foo < Base
+    end
+    class Bar < Base
+    end
+    def u : Int32 | String
+      1
+    end
+    def n2 : Base?
+      Foo.new
+    end
+    def n : Foo?
+      Foo.new
+    end
+    def num : Int32
+      1
+    end
+    abstract class Shape
+      abstract def area : Number
+    end
+    class Sq < Shape
+      def area : Number
+        1.5
+      end
+    end
+    class Pl
+      def m : Base
+        Foo.new
+      end
+    end
+    class Pl2 < Pl
+      def m : Base
+        Bar.new
+      end
+    end
+    CR
+}
+
 describe "inlay type hints" do
   it "returns inlay type hints for non-obvious locals" do
     with_client(TYPED_APP, PRELUDE_FILES) do |c|
@@ -55,6 +96,25 @@ describe "inferred return types" do
       got.map(&.[0]).should_not contain(10) # raw(x): unknown
       got.map(&.[0]).should_not contain(13) # declared
       got.map(&.[0]).should_not contain(2)  # initialize
+    end
+  end
+
+  it "shows the narrowed body type on annotated def names" do
+    with_client(NARROWED_APP, PRELUDE_FILES) do |c|
+      c.open("src/n.cr")
+      c.hover!("src/n.cr", "u :").should contain("→ `Int32` (inferred)")
+      c.hover!("src/n.cr", "n2 :").should contain("→ `Foo` (inferred)")
+      # `Foo` is a leaf: `Foo?` keeps the annotation.
+      c.hover!("src/n.cr", "n :").should_not contain("(inferred)")
+      # A leaf annotation cannot be narrowed.
+      c.hover!("src/n.cr", "num :").should_not contain("(inferred)")
+      # The abstract def shows only its annotation (first `area` name).
+      c.hover!("src/n.cr", "area : Number").should_not contain("(inferred)")
+      c.hover!("src/n.cr", "area : Number\n    1.5").should contain("→ `Float64` (inferred)")
+      # `Pl2` overrides `Pl#m`, so `Pl#m` keeps its annotation; nothing
+      # overrides `Pl2#m`.
+      c.hover!("src/n.cr", "m : Base\n    Foo").should_not contain("(inferred)")
+      c.hover!("src/n.cr", "m : Base\n    Bar").should contain("→ `Bar` (inferred)")
     end
   end
 end

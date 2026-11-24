@@ -33,7 +33,7 @@ __t(ext(to: 3))
 def ret_restr : Int32 | String
   1
 end
-__t(ret_restr) # cls: (Int32 | String)  the declared return is the contract
+__t(ret_restr)
 def nil_ret : Nil
   1
 end

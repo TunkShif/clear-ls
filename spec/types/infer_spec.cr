@@ -236,6 +236,98 @@ describe Types::Infer do
     type_of_local(r, "n1").should eq "Int32"
   end
 
+  it "narrows a union return annotation to the body's type" do
+    r = infer(<<-CR, 4)
+      abstract class Base
+      end
+      class Foo < Base
+      end
+      def u : Int32 | String
+        1
+      end
+      def u3 : Int32 | String | Nil
+        "s"
+      end
+      def n2 : Base?
+        Foo.new
+      end
+      def n : Foo?
+        Foo.new
+      end
+      def main
+        a = u
+        b = u3
+        c = n2
+        d = n
+      end
+      CR
+    type_of_local(r, "a").should eq "Int32"
+    type_of_local(r, "b").should eq "String"
+    type_of_local(r, "c").should eq "Foo"
+    # `Foo` is a leaf: `Foo?` keeps the annotation (accepted deviation).
+    type_of_local(r, "d").should eq "Foo?"
+  end
+
+  it "keeps the annotation when the body names a bare generic" do
+    r = infer(<<-CR, 1)
+      class Holder
+        @raw : Hash(String, Int32) | String
+        def h : Hash(String, Int32) | String
+          @raw.as(Hash)
+        end
+      end
+      def main(hd : Holder)
+        x = hd.h
+      end
+      CR
+    type_of_local(r, "x").should eq "String | Hash(String, Int32)"
+  end
+
+  it "gives an abstract annotated def call the join of its implementations' returns" do
+    r = infer(<<-CR, 2)
+      abstract class Shape
+        abstract def area : Number
+      end
+      class Sq < Shape
+        def area : Number
+          1.5
+        end
+      end
+      class Ci < Shape
+        def area : Number
+          2.5
+        end
+      end
+      def main(s : Shape)
+        a = s.area
+      end
+      CR
+    type_of_local(r, "a").should eq "Float64"
+  end
+
+  it "keeps an abstract def's annotation when an impl returns its annotation" do
+    r = infer(<<-CR, 2)
+      abstract class Shape
+        abstract def area : Number
+      end
+      class Sq < Shape
+        @v : Number = 1.5
+        def area : Number
+          @v
+        end
+      end
+      class Ci < Shape
+        def area : Number
+          2.5
+        end
+      end
+      def main(s : Shape)
+        a = s.area
+      end
+      CR
+    type_of_local(r, "a").should eq "Number"
+  end
+
   it "substitutes generics in a narrowed body type" do
     r = infer(<<-CR, 2)
       module Coll(T)

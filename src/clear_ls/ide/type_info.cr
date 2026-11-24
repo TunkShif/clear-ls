@@ -460,8 +460,15 @@ the current instance"
         io << owner << (item.signature.try(&.receiver) ? "." : "#") unless owner.empty?
         io << item.name << item.signature << "
 ```"
-        if item.kind.def? && item.signature.try(&.return_type).nil? && (rt = inferred_return(def_node))
-          io << "\n\n→ `" << rt << "` (inferred)"
+        if item.kind.def?
+          sig = item.signature
+          if sig && sig.return_type.nil?
+            if rt = inferred_return(def_node)
+              io << "\n\n→ `" << rt << "` (inferred)"
+            end
+          elsif sig && (nt = narrowed_return(def_node, site, ns))
+            io << "\n\n→ `" << nt << "` (inferred)"
+          end
         end
         if node == recv_node && !owner.empty?
           io << "
@@ -644,11 +651,26 @@ class method: `self` is `" << owner << ".class`"
     # Return type of an unannotated def's body, inferred with its declared
     # param types (unrestricted params unknown); nil when unknown.
     def inferred_return(def_node : Syntax::Node) : String?
-      body, inf = @typing.infer_at(@state, @bodies, def_node.start_byte + 1) || return nil
-      return nil unless body.range == def_node.range
+      _, inf = def_infer(def_node) || return nil
       t = inf.return_type
       return nil if table.unknown?(t)
       table.to_s(t)
+    end
+
+    # The narrowed body type of an annotated def (same rule call sites
+    # use); nil when the annotation stays.
+    private def narrowed_return(def_node : Syntax::Node, site : Semantics::Site, ns : Semantics::TypeId) : String?
+      _, inf = def_infer(def_node) || return nil
+      t = inf.narrowed_return(site, ns) || return nil
+      table.to_s(t)
+    end
+
+    # The inference of the def's own body (`def_node` is the def); nil
+    # when it has none or the position landed elsewhere.
+    private def def_infer(def_node : Syntax::Node) : {HIR::Body, Types::Infer}?
+      body, inf = @typing.infer_at(@state, @bodies, def_node.start_byte + 1) || return nil
+      return nil unless body.range == def_node.range
+      {body, inf}
     end
 
     def inlay_hints(range : TextRange, kinds = InlayHintKinds.new) : Array(InlayHint)

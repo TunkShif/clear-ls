@@ -16,16 +16,20 @@ private APP = {
       end
     end
 
+    def coin : Bool
+      1 == 1
+    end
+
     def pick_ab : A | B
-      A.new
+      coin ? A.new : B.new
     end
 
     def pick_h : Hash(String, Int32) | Hash(String, Bool)
-      {"a" => 1}
+      coin ? {"a" => 1} : {"a" => true}
     end
 
     def pick_h2 : Hash(String, Bool) | Hash(String, Int32)
-      {"a" => true}
+      coin ? {"a" => true} : {"a" => 1}
     end
 
     pick_ab.each { |x| x }
@@ -52,7 +56,7 @@ describe "blocks on union receivers" do
       v2.should eq v.gsub("v :", "v2 :")
       # Same-size tuples merge element by element before the join, so one
       # block arg gets the merged tuple.
-      c.hover!("src/app.cr", "kv }").should contain "kv : Tuple(String, Int32 | Bool)\n"
+      c.hover!("src/app.cr", "kv }").should contain "kv : Tuple(String, Bool | Int32)\n"
       # Non-union control: a plain Hash#each.
       c.hover!("src/app.cr", "v3 }").should contain "v3 : Int32\n"
     end

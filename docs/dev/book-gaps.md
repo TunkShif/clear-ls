@@ -227,16 +227,20 @@ book's examples are marked as accepted deviations (`# cls:`).
   remaining unions of (named) tuples give per-position unions.
 - M3: `x : T = v` and later assignments take the value's type when it
   fits T, else T; hover adds "(declared `T`)".
-- M4: unchanged (declared returns are the contract).
+- M4: a declared return narrows to the body's type when that is narrower
+  and the annotation is a named type with subtypes, a union with 2+
+  non-nil members, or `T?` where T has subtypes. Abstract annotated defs
+  use their implementations' join (up to 8). Leaf `T?`, overridden defs
+  and bodyless items keep the annotation.
 - M5: `A | B` on types and `T?` in expression position are metaclasses.
 
 | ID | Example | Compiler | clear-ls |
 |---|---|---|---|
 | M1 | `cond ? Bar.new : Baz.new` (both `< Foo`), `rescue ex : A \| B` | `Foo+` (printed `Foo`), `Exception+` | `Foo`, `Exception` |
 | M2 | `cond ? {1, "a"} : {true, nil}`, same-key named tuples | `Tuple(Bool \| Int32, String \| Nil)` | merged, same as the compiler; other tuple unions stay unions |
-| M3 | `nn : Int32 \| Float64 = 1`, `n : Int32? = nil` | `Int32`, `Nil` (assigned type) | declared type |
-| M4 | `def f : Int32 \| String` whose body returns `1` | `Int32` | `Int32 \| String` |
-| M5 | `Int32 \| String`, `Int32?` used as values | `(Int32 \| String).class` | `?` |
+| M3 | `nn : Int32 \| Float64 = 1`, `n : Int32? = nil` | `Int32`, `Nil` (assigned type) | flow type, plus "(declared `T`)" at uses; on its own declaration line a union-declared local (`nn : Int32 \| Float64 = 1`) shows the declared type with no note (`n : Int32? = nil` shows `Nil` + note) |
+| M4 | `def f : Int32 \| String` whose body returns `1` | `Int32` | `Int32` (**fixed**; leaf `T?` keeps the annotation: `def n : Foo?; Foo.new; end` stays `Foo?`, and overridden defs keep it: `Pl.new.m` stays `Base`) |
+| M5 | `Int32 \| String`, `Int32?` used as values | `(Int32 \| String).class` | `(Int32 \| String).class` (**fixed**) |
 
 ### N. Out of scope for this phase
 
@@ -261,6 +265,8 @@ These came up in the comparison but are not about inference. They stay in
 | `ivars.cr` `@lib_age`, `@out_age` | `?` / from facts | `Int32` | Rules 6–7 (lib fun results, `out`) come from compiler facts only (decision 5) |
 | `ivars.cr` `Gen#x` | `T` | `Int32` | Generic def analysed on its own; `Gen.new(1).x` at the call site is `Int32` |
 | `primitives.cr:85` | `spawn { }` unknown | `Fiber` | `def spawn` is inside `{% begin %}` with a macro in its parameter list; macro bodies are not modelled (N) |
+| `restricted_returns.cr` `n` | `Foo \| Nil` | `Foo` | Leaf `T?` keeps the annotation: narrowing it would mean summarising every `: T?` def (decision 4) |
+| `restricted_returns.cr` `Pl.new.m` | `Base` | `Foo` | Overridden defs keep the annotation: overrides have no virtual identity (#17) |
 
 ## Decisions
 
@@ -284,15 +290,25 @@ Agreed before step 1. Steps 7 and 8 implement them.
    still take the per-position union over the unions that remain.
 3. **Declared locals (M3).** Hover shows the flow type (`Int32`) and the
    declared type as a note. Later assignments are still allowed anywhere
-   within the declared type.
-4. **Restricted returns (M4).** Use the declared return type; it is the
-   method's contract, and narrowing it would make callers look wrong
-   whenever the body changes.
+   within the declared type. One inconsistency: on its own declaration
+   line a union-declared local (`nn : Int32 | Float64 = 1`) hovers as the
+   declared type with no note, while `n : Int32? = nil` shows `Nil` plus
+   the note.
+4. **Restricted returns (M4).** A declared return narrows to the body's
+   type when that is narrower and the annotation is a named type with
+   subtypes, a union with 2+ non-nil members, or `T?` where T has
+   subtypes; abstract annotated defs use their implementations' join (up
+   to 8). Leaf `T?`, overridden defs and bodyless items keep the
+   annotation. Leaf `T?` stays: covering it would mean summarising every
+   `: T?` def (about 2x summary work on annotation-heavy code, a cold def
+   of 100 ms or more, and default-`nil` hooks becoming `Nil`), and the
+   annotation is the method's contract. Overrides keep the annotation
+   because they lack a virtual identity (#17).
 5. **Ivar rules (J).** Implement the book's rules 1–5 in clear-ls
    (literals, `T.new`, restricted or defaulted params, plus `Nil` when not
    set in every `initialize`), so ivars are typed before the first check
    and in unsaved buffers. Compiler facts win when present. Rules 6–7
    (lib funs, `out`) come from facts only.
-6. **Types as values (M5).** Type `Int32 | String` / `Int32?` in
-   expression position as metaclasses only if the grammar gives them a
-   type node; if they parse as calls to `|`, leave them unknown.
+6. **Types as values (M5).** Implemented: `Int32 | String` / `Int32?`
+   in expression position type as metaclasses, since the grammar gives
+   them a type node.

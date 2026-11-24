@@ -278,6 +278,28 @@ module ClearLS::Types
       union_or_unknown(ts.uniq)
     end
 
+    # The type a call gets from this def's body when it is narrower than
+    # its return annotation (same rule as `declared_return`); nil
+    # otherwise. Run on the def's own body inference, so its type params
+    # (`T`) are meaningful and stay open.
+    def narrowed_return(site : Semantics::Site, owner : Semantics::TypeId) : TyId?
+      item = site.item
+      return nil unless item.kind.def?
+      sig = item.signature || return nil
+      return nil if sig.is_abstract
+      text = sig.return_type || return nil
+      declared = parse_type(text)
+      return nil if declared == @table.void
+      return nil unless narrowed_by_body?(declared)
+      name = item.name
+      key = sig.receiver ? "self.#{name}" : name
+      return nil unless owner == Semantics::DefMap::PROGRAM || !overridden_below?(owner, key)
+      body = return_type
+      return nil if @table.unknown?(body) || body == @table.no_return || bare_generic?(body)
+      return nil unless subtypes?(body, declared) && !subtype?(declared, body)
+      body
+    end
+
     # Entry state of a reachable or analysed-unreachable block.
     def block_entry(b : Flow::BlockId) : Env?
       @in[b.value]?
@@ -1748,6 +1770,17 @@ module ClearLS::Types
       @table.members(a).all? { |m| subtype?(m, b) }
     end
 
+    # Whether a member of *t* names a generic type without its arguments
+    # (a bare `Hash` for `Hash(K, V)`, from `@raw.as?(Hash)`). `subtype?`
+    # ignores generic args, so such a type would wrongly pass the return
+    # narrowing check.
+    private def bare_generic?(t : TyId) : Bool
+      @table.members(t).any? do |m|
+        ty = @table[m]
+        ty.kind.named? && ty.args.empty? && (id = ty.def_id) && !map[id].type_params.empty?
+      end
+    end
+
     private def bool?(t : TyId) : Bool
       ty = @table[t]
       ty.kind.named? && map[ty.def_id.not_nil!].full_name == "Bool"
@@ -2986,16 +3019,30 @@ module ClearLS::Types
       return nil_t if ret == @table.void
       declared = Subst.apply(@table, ret, free_var_bindings(c, block_ret))
       return nil if still_open?(declared)
+      # An abstract def with an annotation narrows to the join of its
+      # implementations' returns when the annotation could be narrowed
+      # (`abstract def area : Number` with Float64 impls gives Float64);
+      # otherwise the annotation.
+      if sig.is_abstract
+        if narrowed_by_body?(declared) && (vr = virtual_return(c, block_ret)) &&
+           !@table.unknown?(vr) && !still_open?(vr) && !bare_generic?(vr) &&
+           subtypes?(vr, declared) && !subtype?(declared, vr)
+          return vr
+        end
+        return declared
+      end
       # The annotation is a restriction: the compiler gives the call the
       # body's type when that one is narrower (`def f : Number; 1; end`
       # is Int32 at the call). A compiler fact has the body the compiler
       # typed, when it could be exported; macro items have none. Summarising
       # every annotated def would blow the summary budget, so only when the
-      # annotation has subtypes in this program (nothing narrower exists
-      # otherwise).
-      if item.kind.def? && body_source?(item) && !sig.is_abstract && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
+      # annotation can be narrowed: a named type with subtypes, or a union
+      # with 2+ non-nil members or a `T?` whose T has subtypes (nothing
+      # narrower exists otherwise). A body naming a bare generic
+      # (`@raw.as?(Hash)`) keeps the annotation.
+      if item.kind.def? && body_source?(item) && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
         body = Subst.apply(@table, summary(c, block_ret).returns, free_var_bindings(c, block_ret))
-        if !still_open?(body) && !@table.unknown?(body) && subtypes?(body, declared) && !subtype?(declared, body)
+        if !still_open?(body) && !@table.unknown?(body) && !bare_generic?(body) && subtypes?(body, declared) && !subtype?(declared, body)
           return body
         end
       end
@@ -3092,11 +3139,26 @@ module ClearLS::Types
       t.kind.metaclass? ? t.args[0] : receiver_type
     end
 
-    # Whether a narrower body type is possible: the declared return type
-    # has subtypes in this program (`Number` has Int32, `Marten::Conf::Settings`
-    # has its namespaces). A concrete leaf type cannot be narrowed.
+    # Whether a narrower body type is possible. A named annotation can
+    # narrow when it has subtypes in this program (`Number` has Int32,
+    # `Marten::Conf::Settings` has its namespaces). A union annotation can
+    # narrow when it has 2+ non-nil members (`Int32 | String`), or when a
+    # non-nil member has subtypes (`Base?` with `Foo < Base`). A concrete
+    # leaf type cannot be narrowed (`Foo?` keeps its annotation).
     private def narrowed_by_body?(declared : TyId) : Bool
       ty = @table[declared]
+      if ty.kind.union?
+        non_nil = @table.members(declared).reject { |m| @table.nil_type?(m) }
+        return true if non_nil.size >= 2
+        return non_nil.any? { |m| named_with_subtypes?(m) }
+      end
+      named_with_subtypes?(declared)
+    end
+
+    # A named type with subtypes in this program: something narrower than
+    # the annotation exists.
+    private def named_with_subtypes?(t : TyId) : Bool
+      ty = @table[t]
       return false unless ty.kind.named?
       id = ty.def_id || return false
       !map.subtypes(id).empty?
@@ -3113,9 +3175,14 @@ module ClearLS::Types
       return false if c.match.owner == Semantics::DefMap::PROGRAM
       recv = @table[c.self_type]
       return true unless recv.kind.named?
-      recv_id = recv.def_id.not_nil!
       name = c.match.site.item.name
       key = c.match.site.item.signature.try(&.receiver) ? "self.#{name}" : name
+      overridden_below?(recv.def_id.not_nil!, key)
+    end
+
+    # Whether a descendant of *recv_id* defines *key* beyond the defs
+    # *recv_id* itself offers (the cached core of the candidate check).
+    private def overridden_below?(recv_id : Semantics::TypeId, key : String) : Bool
       k = {recv_id, key}
       @overridden_below.fetch(k) do
         visible = map.lookup_member(recv_id, key)
