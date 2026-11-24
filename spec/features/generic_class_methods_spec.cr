@@ -45,9 +45,10 @@ describe "class methods of a bare generic" do
        "b1" => "Set(Int32)", "b2" => "Deque(Int32)", "b3" => "Slice(Int32)", "b4" => "Pointer(Int32)",
        "b5" => "Iterator::SingletonIterator(Int32)", "b6" => "Hash(Int32, String)", "b7" => "MyBox(Int32)",
        "c1" => "Range(Int32, Int32)", "k1" => "Array(String)", "k2" => "MyBox(Int32)",
-       # Gaps (the type comes from the body's summary; the compiler:
-       # `SingletonProcIterator(Int32)`, `Slice(Float64)`).
-       "g1" => "Iterator::SingletonProcIterator(?)", "g2" => "Slice",
+       "g1" => "Iterator::SingletonProcIterator(Int32)",
+       # Gap (the type comes from the body's summary; the compiler:
+       # `Slice(Float64)`).
+       "g2" => "Slice",
        # An argument with no type: other overloads may fit
        # (`new(size, value : T)` would bind T to Int32).
        "u1" => "Slice", "u2" => "Pointer(?)"}.each do |name, type|
