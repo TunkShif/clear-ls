@@ -394,6 +394,96 @@ describe "macro completion" do
     complete.call("Di.pro").should eq ["provide"]
     complete.call("Di.").should contain("obj_helper")
   end
+
+  it "offers macros on bare identifiers per the scope's self" do
+    src = <<-CR
+      class Object
+        macro getter(x)
+        end
+        macro getter?(x)
+        end
+        macro property(x)
+        end
+      end
+      class Widget
+        macro own(x)
+        end
+        macro inherited
+        end
+        def self.cm : Int32
+          1
+        end
+        def im : Int32
+          1
+        end
+        gett
+        cm
+        im
+        own
+      end
+      module Exp
+        macro twice(x)
+        end
+        macro included
+        end
+        twi
+        prop
+        inc
+      end
+      class Inst
+        macro twice(x)
+        end
+        def self.cm : Int32
+          1
+        end
+        def im : Int32
+          1
+        end
+        def test
+          twi
+          cm
+          im
+        end
+        def self.test
+          twi
+          cm
+        end
+      end
+      CR
+    # *needle* is a unique text whose end (after `twi`/`cm` etc.) is the
+    # cursor; `line` is the identifier to complete.
+    complete = ->(needle : String, line : String) do
+      c = FeatureClient.new({"src/m.cr" => src}, PRELUDE_FILES)
+      begin
+        pos = c.pos("src/m.cr", needle, needle.size)
+        c.completion_items("src/m.cr", pos).map(&.["label"].as_s)
+      ensure
+        c.cleanup
+      end
+    end
+    # class body: self is the metaclass — class-side defs and macros.
+    ls = complete.call("  gett", "gett")
+    ls.should contain("getter")
+    ls.should contain("getter?")
+    complete.call("  own", "own").should contain("own")
+    complete.call("  cm", "cm").should contain("cm")
+    complete.call("  im", "im").should_not contain("im")
+    complete.call("  own", "own").should_not contain("inherited")
+    # module body: own macros plus Object's macros (modules); hook
+    # macros stay out.
+    complete.call("  twi", "twi").should contain("twice")
+    complete.call("  prop", "prop").should contain("property")
+    complete.call("  inc", "inc").should_not contain("included")
+    # instance def body: own macros via the class, instance defs.
+    complete.call("def test\n    twi", "twi").should contain("twice")
+    complete.call("def test\n    twi\n    cm\n    im", "im").should contain("im")
+    complete.call("def test\n    twi\n    cm", "cm").should_not contain("cm")
+    # `def self.x` body: self is the metaclass again.
+    ls = complete.call("self.test\n    twi", "twi")
+    ls.should contain("twice")
+    ls = complete.call("self.test\n    twi\n    cm", "cm")
+    ls.should contain("cm")
+  end
 end
 
 describe "block completion of mixed-overload methods" do

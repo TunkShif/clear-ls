@@ -894,7 +894,14 @@ module ClearLS::Types
     end
 
     private def self_at(e : HIR::Expr) : TyId
-      @type_body_self.try(&.call(e.range.start)) || @ctx.self_type
+      self_type_at(e.range.start)
+    end
+
+    # `self` at *offset*: the enclosing type's metaclass inside a
+    # file-level type body or `def self.x`, else the body's instance
+    # self.
+    def self_type_at(offset : UInt32) : TyId
+      @type_body_self.try(&.call(offset)) || @ctx.self_type
     end
 
     # Implicit receiver: `self` at the call site, or the `with x yield`

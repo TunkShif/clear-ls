@@ -696,6 +696,7 @@ module ClearLS::IDE
       patched, at = patch(text, start, offset, PLACEHOLDER)
       _, state = patched_node(patched, at)
       with_self = nil.as(Types::TyId?)
+      inf = nil.as(Types::Infer?)
       if state
         bodies = Bodies.new(state)
         if body = bodies.at(at)
@@ -716,10 +717,20 @@ module ClearLS::IDE
       map = @typing.def_map
       ns = map.namespace_at(@state.id, start)
       # Inside `with x yield` blocks, calls without a receiver go to x.
-      self_t = with_self || @typing.self_type(ns)
+      # Otherwise self is what inference sees here: the metaclass in
+      # type bodies and `def self.x`, the instance in instance defs.
+      self_t = with_self || inf.try(&.self_type_at(at)) || @typing.self_type(ns)
       unless @typing.table.unknown?(self_t)
         method_items(self_t, prefix).each do |i|
           items << CompletionItem.new(i.label, i.kind, i.detail, i.documentation, "1#{i.sort_text}", i.insert_text, i.overloads) if seen.add?(i.label)
+        end
+        # Instance self: bare macro calls still reach the class's
+        # macros (the compiler's `Call#lookup_macro`).
+        if @typing.table[self_t].kind.named?
+          method_items(@typing.table.metaclass(self_t), prefix).each do |i|
+            next unless i.kind.macro?
+            items << CompletionItem.new(i.label, i.kind, i.detail, i.documentation, "1#{i.sort_text}", i.insert_text, i.overloads) if seen.add?(i.label)
+          end
         end
       end
       # Top-level defs and macros, then those of modules included at the
