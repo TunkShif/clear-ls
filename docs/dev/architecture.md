@@ -25,7 +25,7 @@ above it in this table):
 | types | `types/ty.cr`, `type_expr.cr`, `infer.cr`, `call_resolver.cr`, `summaries.cr` | interned `Ty`, restriction parser, `Subst`, dataflow `Infer`, overload resolution, per-call-shape return summaries |
 | compiler | `compiler/job.cr`, `output.cr`, `toolchain.cr`, `checker.cr`, `exporter.cr` | `crystal` subprocesses and their output (no LSP types) |
 | ide | `ide/*.cr` | protocol-free features: analysis, locals, typing, completion, type info, tokens, signature help, navigation, references/rename |
-| lsp | `lsp/transport.cr`, `json_rpc.cr`, `server.cr`, `features.cr`, `diagnostics.cr`, `formatting.cr`, `expand.cr`, `context.cr`, `code_actions.cr`, `job.cr`, `warmup.cr` | stdio server, one index per workspace root; `features.cr` and the others reopen `Server` |
+| lsp | `lsp/transport.cr`, `json_rpc.cr`, `server.cr`, `features.cr`, `diagnostics.cr`, `formatting.cr`, `expand.cr`, `code_actions.cr`, `job.cr`, `warmup.cr` | stdio server, one index per workspace root; `features.cr` and the others reopen `Server` |
 
 `compiler/` sits beside `types/`: it does not depend on analysis, and
 `workspace/compiler_facts.cr` turns its output into DefMap members.
@@ -43,7 +43,7 @@ VFS (disk + overlays) → snapshot → Tree-sitter CST
    ├── item lowering → ItemTree → DefMap (+ compiler facts) / Index
    └── body lowering (on demand) → HIR → CFG → Infer → CallResolver
                                                 ↑ Summaries (other defs' bodies)
-crystal build/tool (background fibers) → diagnostics, facts, expansions, contexts
+crystal build/tool (background fibers) → diagnostics, facts, expansions
 ```
 
 ## Design decisions
@@ -82,7 +82,7 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions, conte
 - **The compiler is authoritative but never blocks.** Diagnostics come only
   from `crystal build --no-codegen`; clear-ls publishes no approximate
   errors. Compiler work runs on fibers. Requests that need it either use
-  cached results (facts, contexts) or are answered later (`LSP::Deferred`).
+  cached results (facts) or are answered later (`LSP::Deferred`).
 - **Compiler facts only fill gaps.** Generated methods and ivar types are
   added when source declarations lack them, labelled `Origin::Compiler`,
   and dropped for files saved since the check. Two sources: per-check
@@ -435,7 +435,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - `Compiler::Job`: subprocess with timeout and cancel. `wait` yields, so
   only spawned fibers call it.
 - `Output`: JSON error frames on stderr, text warnings.
-- `Toolchain`: check/expand/context/format commands; `EntryPoints` from
+- `Toolchain`: check/expand/format commands; `EntryPoints` from
   shard targets.
 - `Checker`: debounces and supersedes per entry point, merges per file,
   and clears files that became clean.
@@ -445,7 +445,7 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   literal.
 - `Workspace::CompilerFacts` merges facts into the DefMap
   (`DefMap#add_synthetic`), parsing headers once per facts object.
-- LSP side: `diagnostics.cr`, `formatting.cr`, `expand.cr`, `context.cr`.
+- LSP side: `diagnostics.cr`, `formatting.cr`, `expand.cr`.
   didOpen republishes known problems; fact changes send
   `workspace/inlayHint/refresh` and `semanticTokens/refresh`.
 

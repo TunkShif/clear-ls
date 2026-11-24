@@ -104,7 +104,6 @@ module ClearLS::LSP
       @checked.reject! { |e| gone.call(e) }
       @entry_facts.reject! { |e, _| gone.call(e) }
       @entry_points.reject! { |d, _| d == root || d.starts_with?(prefix) }
-      @contexts.reject! { |k, _| gone.call(k.file) }
     end
 
     private def stop_compiler : Nil
@@ -289,8 +288,6 @@ module ClearLS::LSP
 
     # didSave / disk change of *uri*: everything checked before is stale.
     private def compiler_saved(uri : String) : Nil
-      # Failed context runs (e.g. the program did not compile) may succeed now.
-      @contexts.reject! { |_, v| v.nil? }
       entries = entries_for(uri) || return
       @checked.clear
       check_entries(entries)

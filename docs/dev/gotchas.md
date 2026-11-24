@@ -153,10 +153,8 @@ changing it. Grammar quirks are in
   Exporter `puts` output goes to stdout.
 - `--stdin-filename` replaces only the main file, so compiler results
   describe saved files.
-- `tool expand`/`tool context` ignore cursors in required files unless the
-  file is also passed as a source. `tool expand` never finds hook
-  expansions. `tool context` returns top-level variables for
-  uninstantiated defs.
+- `tool expand` ignores cursors in required files unless the file is also
+  passed as a source, and never finds hook expansions.
 - Macro variables don't survive between `{% %}` tags inside a def body, and
   naming a private type in macro code fails. Keep exporter logic in one
   tag.
