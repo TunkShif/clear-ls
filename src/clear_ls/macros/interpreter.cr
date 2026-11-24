@@ -496,7 +496,7 @@ module ClearLS::Macros
           inner = text[(i + 2)...close[0]]
           if expr
             v = eval_source(inner, node)
-            write(v.to_s)
+            emit_value(v)
           else
             exec_source(inner, node)
           end
@@ -549,13 +549,20 @@ module ClearLS::Macros
       tree.root.named_children.each { |c| exec_stmt(c) }
     end
 
+    # A literal with an `of` type is emitted in parens: `{{e}}.m` would
+    # otherwise give `[] of T.m`, where `.m` continues the type.
+    private def emit_value(v : Value) : Nil
+      typed = (v.is_a?(ArrV) && v.of) || (v.is_a?(HashV) && v.of)
+      write(typed ? "(#{v})" : v.to_s)
+    end
+
     private def emit_expression(node : Syntax::Node) : Nil
       node.named_children.each do |inner|
         if inner.kind.yield?
           emit_yield(inner)
         else
           v = eval(inner)
-          write(v.to_s)
+          emit_value(v)
         end
       end
     end
@@ -700,7 +707,8 @@ module ClearLS::Macros
             entries << PairV.new(eval(entry), NilV.new.as(Value))
           end
         end
-        HashV.new(entries)
+        of = of_key && of_value ? PairV.new(convert(of_key), convert(of_value)) : nil
+        HashV.new(entries, of)
       when .named_tuple?
         ntup = [] of NamedV
         node.named_children.each do |entry|
@@ -851,7 +859,8 @@ module ClearLS::Macros
           elems << eval(c)
         end
       end
-      ArrV.new(elems)
+      # The `of` type is syntax: convert it, don't eval or resolve it.
+      ArrV.new(elems, of_node.try { |n| convert(n) })
     end
 
     private def eval_instance_var(node : Syntax::Node) : Value

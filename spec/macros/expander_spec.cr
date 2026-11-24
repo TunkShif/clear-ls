@@ -246,7 +246,7 @@ describe "Macros::Expander methods" do
   end
 
   it "mutates collections in place" do
-    expect_expansion m("{% list = [] of Nil %}{% for x in [1, 2] %}{% list << x %}{% end %}{{ list }}"), "m", "[1, 2]"
+    expect_expansion m("{% list = [] of Nil %}{% for x in [1, 2] %}{% list << x %}{% end %}{{ list }}"), "m", "([1, 2] of Nil)"
     expect_expansion m("{% a = [1] %}{% a.push(2) %}{% a.unshift(0) %}{{ a }}"), "m", "[0, 1, 2]"
     expect_expansion m("{% a = [1] %}{% b = a %}{% a << 2 %}{{ b.size }}"), "m", "2"
     expect_expansion m("{% h = {:k => [] of Nil} %}{% h[:k] << 1 %}{{ h[:k].size }}"), "m", "1"
@@ -265,6 +265,33 @@ describe "Macros::Expander methods" do
     expect_expansion m("{% a = [2, 1] %}{% b = a.sort %}{% a << 3 %}{{ b }}|{{ a }}"), "m", "[1, 2]|[2, 1, 3]"
     expect_expansion m("{% a = [1] %}{% b = a + [2] %}{% a << 3 %}{{ b.size }}"), "m", "2"
     expect_expansion m("{% t = {1} %}{% a = t.to_a %}{% a << 2 %}{{ t.size }}"), "m", "1"
+  end
+
+  it "keeps the declared `of` type on collection literals" do
+    em = ->(body : String) { "macro m(e)\n#{body}\nend" }
+    expect_expansion em.call("{{ e }}"), "m([] of Int32)", "([] of Int32)"
+    expect_expansion em.call("{{ e }}"), "m([1, 2] of Int32)", "([1, 2] of Int32)"
+    expect_expansion em.call("{{ e }}"), "m({} of String => Int32)", "({} of String => Int32)"
+    expect_expansion em.call("{{ e }}"), %(m({"a" => 1} of String => Int32)), %(({"a" => 1} of String => Int32))
+    expect_expansion m("{% a = [] of Nil %}{{ a }}"), "m", "([] of Nil)"
+    expect_expansion m("{% h = {} of String => Int32 %}{{ h }}"), "m", "({} of String => Int32)"
+    # `of`/`of_key`/`of_value` (compiler: the `of` node or Nop).
+    expect_expansion m("{% a = [] of Int32 %}{{ a.of }}"), "m", "Int32"
+    expect_expansion m("{% a = [1] %}{{ a.of }}"), "m", ""
+    expect_expansion m("{% h = {} of String => Int32 %}{{ h.of_key }}|{{ h.of_value }}"), "m", "String|Int32"
+    # The compiler builds derived collections without `of`
+    # (klass.new(elements) in interpret_array_or_tuple_method); in-place
+    # mutation keeps it.
+    expect_expansion m("{% a = [1, 2] of Int32 %}{{ a + [3] }}"), "m", "[1, 2, 3]"
+    expect_expansion m("{% a = [] of Int32 %}{% a << 1 %}{{ a }}"), "m", "([1] of Int32)"
+    # `of` participates in equality (compiler def_equals includes it).
+    expect_expansion m("{{ [1] == [1] of Int32 }}"), "m", "false"
+    expect_expansion m("{% a = [] of Int32 %}{% b = [] of Int32 %}{{ a == b }}"), "m", "true"
+    # Emitted typed literals are parenthesised: a trailing `.`/`[` would
+    # otherwise continue the `of` type.
+    expect_expansion em.call("{{ e }}.size"), "m([] of Int32)", "([] of Int32).size"
+    expect_expansion em.call("{{ e }}[0]"), "m([1] of Int32)", "([1] of Int32)[0]"
+    expect_expansion em.call("{{ e }} + {{ e }}"), "m([] of Int32)", "([] of Int32) + ([] of Int32)"
   end
 
   it "evaluates literals fresh each time" do

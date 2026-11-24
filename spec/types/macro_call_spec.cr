@@ -151,6 +151,20 @@ describe "Types::Infer macro-call expansion" do
     local_type(infer_expanding(src), "v").should eq "Array(Int32 | String)"
   end
 
+  it "keeps the `of` type on collection literal arguments" do
+    src = <<-CR
+      macro id(e)
+        {{e}}
+      end
+      def foo
+        a = id([] of Int32)
+        h = id({} of String => Int32)
+      end
+      CR
+    local_type(infer_expanding(src), "a").should eq "Array(Int32)"
+    local_type(infer_expanding(src), "h").should eq "Hash(String, Int32)"
+  end
+
   it "expands a stdlib-shaped pp!" do
     # The real pp! calls `::print`/`::pp`; identity stubs stand in.
     src = <<-CR

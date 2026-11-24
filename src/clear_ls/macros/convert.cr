@@ -31,7 +31,8 @@ module ClearLS::Macros
         RegexV.new(node.text)
       when .array_node?
         of_node = node.field(Syntax::Field::Of)
-        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert(c) })
+        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert(c) },
+          of_node.try { |n| convert(n) })
       when .tuple_node?
         TupV.new(node.named_children.map { |c| convert(c) })
       when .hash_node?
@@ -46,7 +47,8 @@ module ClearLS::Macros
             entries << PairV.new(convert(entry), NilV.new.as(Value))
           end
         end
-        HashV.new(entries)
+        of = of_key && of_value ? PairV.new(convert(of_key), convert(of_value)) : nil
+        HashV.new(entries, of)
       when .named_tuple?
         entries = [] of NamedV
         node.named_children.each do |entry|

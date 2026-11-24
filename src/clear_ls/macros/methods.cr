@@ -346,6 +346,8 @@ module ClearLS::Macros
       tuple = recv.is_a?(TupV)
       wrap = ->(es : Array(Value)) { tuple ? TupV.new(es).as(Value) : ArrV.new(es).as(Value) }
       case name
+      when "of"
+        recv.is_a?(ArrV) ? (recv.of || NopV.new.as(Value)) : fail!("unsupported method TupleLiteral#of", node)
       when "size"   then NumV.new(elems.size.to_i64)
       when "empty?" then BoolV.new(elems.empty?)
       when "first"  then elems.first? || NilV.new
@@ -565,11 +567,13 @@ module ClearLS::Macros
     private def interpret_hash(recv : HashV, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
       entries = recv.entries
       case name
-      when "size"   then NumV.new(entries.size.to_i64)
-      when "empty?" then BoolV.new(entries.empty?)
-      when "keys"   then ArrV.new(entries.map(&.key.as(Value)))
-      when "values" then ArrV.new(entries.map(&.value))
-      when "to_a"   then ArrV.new(entries.map { |e| TupV.new([e.key, e.value]).as(Value) })
+      when "of_key"   then recv.of.try(&.key) || NopV.new.as(Value)
+      when "of_value" then recv.of.try(&.value) || NopV.new.as(Value)
+      when "size"     then NumV.new(entries.size.to_i64)
+      when "empty?"   then BoolV.new(entries.empty?)
+      when "keys"     then ArrV.new(entries.map(&.key.as(Value)))
+      when "values"   then ArrV.new(entries.map(&.value))
+      when "to_a"     then ArrV.new(entries.map { |e| TupV.new([e.key, e.value]).as(Value) })
       when "has_key?"
         a = args.first?
         BoolV.new(a ? entries.any? { |e| Macros.value_equals?(e.key, a) } : false)

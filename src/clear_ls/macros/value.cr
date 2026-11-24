@@ -193,7 +193,11 @@ module ClearLS::Macros
   class ArrV < Value
     getter elems : Array(Value)
 
-    def initialize(@elems : Array(Value))
+    # The `of T` element type, kept as syntax (a converted/evaluated node
+    # value, never resolved through the host).
+    property of : Value?
+
+    def initialize(@elems : Array(Value), @of : Value? = nil)
     end
 
     def macro_to_s(io : IO) : Nil
@@ -203,6 +207,10 @@ module ClearLS::Macros
         e.macro_to_s(io)
       end
       io << ']'
+      if of = @of
+        io << " of "
+        of.macro_to_s(io)
+      end
     end
 
     def class_desc : String
@@ -252,7 +260,10 @@ module ClearLS::Macros
   class HashV < Value
     getter entries : Array(PairV)
 
-    def initialize(@entries : Array(PairV))
+    # The `of K => V` declared types, kept as syntax like `ArrV#of`.
+    property of : PairV?
+
+    def initialize(@entries : Array(PairV), @of : PairV? = nil)
     end
 
     def macro_to_s(io : IO) : Nil
@@ -264,6 +275,12 @@ module ClearLS::Macros
         e.value.macro_to_s(io)
       end
       io << '}'
+      if of = @of
+        io << " of "
+        of.key.macro_to_s(io)
+        io << " => "
+        of.value.macro_to_s(io)
+      end
     end
 
     def class_desc : String
@@ -493,12 +510,15 @@ module ClearLS::Macros
     when {RegexV, RegexV}
       a.text == b.text
     when {ArrV, ArrV}
-      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y) }
+      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y) } &&
+        of_equals?(a.of, b.of)
     when {TupV, TupV}
       a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y) }
     when {HashV, HashV}
       a.entries.size == b.entries.size &&
-        a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key) && value_equals?(e1.value, e2.value) }
+        a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key) && value_equals?(e1.value, e2.value) } &&
+        of_equals?(a.of.try(&.key), b.of.try(&.key)) &&
+        of_equals?(a.of.try(&.value), b.of.try(&.value))
     when {TypeNodeV, TypeNodeV}
       a.ref == b.ref
     when {NTupV, NTupV}
@@ -508,6 +528,14 @@ module ClearLS::Macros
       value_equals?(a.from, b.from) && value_equals?(a.to, b.to) && a.exclusive == b.exclusive
     else
       a.class_desc == b.class_desc && a.to_s == b.to_s
+    end
+  end
+
+  private def self.of_equals?(a : Value?, b : Value?) : Bool
+    if a.nil? || b.nil?
+      a.nil? && b.nil?
+    else
+      value_equals?(a, b)
     end
   end
 end
