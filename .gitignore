@@ -9,3 +9,6 @@
 __pycache__/
 /tools/macro_survey/corpus/
 /tools/macro_survey/out/
+/tools/macro_diff/lib/
+/tools/macro_diff/out/
+/tools/macro_diff/shard.lock

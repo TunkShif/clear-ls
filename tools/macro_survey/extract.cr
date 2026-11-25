@@ -521,7 +521,10 @@ class FileVisitor < Visitor
   def visit(node : Call)
     obj = node.obj
     if obj.nil? || obj.is_a?(Crystal::Path)
-      rec = {k: "call", group: @ctx.group, path: @ctx.path, line: line(node), ns: ns, name: node.name,
+      # col: 1-based column of the method name (of `[` for `Di[...]`);
+      # meaningful only for nest 0.
+      rec = {k: "call", group: @ctx.group, path: @ctx.path, line: line(node),
+             col: (node.name_location || node.location).try(&.column_number) || 0, ns: ns, name: node.name,
              recv: obj.is_a?(Crystal::Path) ? obj.names.join("::") : nil,
              npos: node.args.size, nnamed: node.named_args.try(&.size) || 0,
              block: !node.block.nil? || !node.block_arg.nil?,

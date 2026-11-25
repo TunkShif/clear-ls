@@ -174,7 +174,7 @@ PROBES := $(patsubst tools/probes/%.cr,bin/probes/%,$(wildcard tools/probes/*.cr
 
 probes: $(PROBES)
 
-bin/probes/%: tools/probes/%.cr $(DEP_FILES) $(SOURCES)
+bin/probes/%: tools/probes/%.cr $(wildcard tools/probes/support/*.cr) $(DEP_FILES) $(SOURCES)
 	@mkdir -p bin/probes
 	$(CRYSTAL) build --release $(CRYSTAL_FLAGS) $< -o $@
 
