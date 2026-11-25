@@ -70,6 +70,10 @@ describe Types::TypeExprParser do
     p.call("-> Nil").should eq "Proc(Nil)"
     p.call("Hash(String, Array(T))").should eq "Hash(String, Array(T))"
     p.call("Int32.class").should eq "Int32.class"
+    # Keys the parser does not read give unknown, not an exception.
+    p.call("NamedTuple(a: Int32, %[k]: String)").should eq "?"
+    p.call("NamedTuple(a: Int32, String)").should eq "?"
+    p.call("{a: Int32, String}").should eq "?"
     p.call("UInt8*").should eq "Pointer(UInt8)"
     p.call("Missing::Type").should eq "?"
     p.call("(Int32 -> Nil)?").should eq "Proc(Int32, Nil)?"

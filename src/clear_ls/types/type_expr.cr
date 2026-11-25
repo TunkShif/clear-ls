@@ -175,7 +175,9 @@ module ClearLS::Types
       loop do
         skip_ws
         if named
-          key = @text[@pos..][/\A("[^"]*"|[a-z_]\w*)/]
+          # A later entry without a `name:` (`{a: Int32, String}`) is not
+          # a type: unknown, like any other parse error.
+          key = @text[@pos..][/\A("[^"]*"|[a-z_]\w*)/]? || raise IndexError.new
           @pos += key.size
           expect(':')
           names << key.strip('"')
@@ -219,7 +221,8 @@ module ClearLS::Types
             # `a: T, "b c": U`
             loop do
               skip_ws
-              key = @text[@pos..][/\A("[^"]*"|\w+)/]
+              # `%[k]: T` keys and keyless later entries: unknown.
+              key = @text[@pos..][/\A("[^"]*"|\w+)/]? || raise IndexError.new
               @pos += key.size
               expect(':')
               names << (key.starts_with?('"') ? key[1...-1] : key)
