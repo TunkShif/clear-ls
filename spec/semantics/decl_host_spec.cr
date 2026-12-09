@@ -1,0 +1,618 @@
+require "../spec_helper"
+require "../../src/clear_ls/semantics/decl_host"
+
+include ClearLS
+include ClearLS::Semantics
+
+private def parse_and_loader(files : Hash(FileId, String)) : {Hash(FileId, Syntax::Tree), Proc(Site, Syntax::Node?)}
+  parser = Syntax::Parser.new
+  trees = {} of FileId => Syntax::Tree
+  files.each { |fid, src| trees[fid] = parser.parse(src) }
+  loader = ->(site : Site) : Syntax::Node? do
+    tree = trees[site.file]? || return nil
+    r = site.item.range
+    node = tree.node_at(r.start, r.end, named: true)
+    while n = node
+      return n if (n.kind.method_def? || n.kind.const_assign? || n.kind.macro_def?) && n.range == r
+      node = n.parent
+    end
+    nil
+  end
+  {trees, loader}
+end
+
+private def expand_snippet(
+  macro_src : String,
+  call_src : String,
+  host : DeclHost,
+  call_file : FileId = FileId.new(0_u32),
+) : Macros::SpanResult
+  parser = Syntax::Parser.new
+  macro_tree = parser.parse(macro_src)
+  call_tree = parser.parse(call_src)
+  macro_def = macro_tree.root.named_children.find(&.kind.macro_def?).not_nil!
+  call_node = call_tree.root.named_children.first
+  Macros::Expander.new(host).expand_with_spans(macro_def, call_node, "test.cr", call_file)
+end
+
+private def dummy_site(file : FileId, name : String = "m") : Site
+  item = Items::Item.new(Items::ItemKind::Macro, name, TextRange.new(0_u32, 1_u32), TextRange.new(0_u32, 1_u32))
+  Site.new(file, item)
+end
+
+describe ExpansionStore do
+  it "adds expansions, indexes by file, parses trees lazily, and locates CST nodes" do
+    store = ExpansionStore.new
+    ExpansionStore::MAX_TREES.should eq 256
+    store.empty?.should be_true
+    store.size.should eq 0
+
+    f0 = FileId.new(0_u32)
+    f1 = FileId.new(1_u32)
+    text0 = "def foo\n  1 + 2\nend\nX = 42\n"
+    sm0 = Macros::SpanMap.new(f0, TextRange.new(0_u32, 5_u32))
+    exp0 = store.add(f0, TextRange.new(0_u32, 5_u32), "gen", dummy_site(f0), text0, sm0, raw_fingerprint: 123_u64)
+
+    text1 = "class Generated\nend\n"
+    sm1 = Macros::SpanMap.new(f1, TextRange.new(10_u32, 20_u32))
+    exp1 = store.add(f1, TextRange.new(10_u32, 20_u32), "make", dummy_site(f1), text1, sm1)
+
+    store.empty?.should be_false
+    store.size.should eq 2
+    store[0_u32].should be exp0
+    store[1_u32].should be exp1
+    store[2_u32]?.should be_nil
+    store.for_file(f0).should eq [exp0]
+    store.for_file(f1).should eq [exp1]
+    store.for_file(FileId.new(99_u32)).should be_empty
+
+    # Tree is parsed lazily.
+    store.tree_cached?(0_u32).should be_false
+    tree0 = store.tree_for(0_u32).not_nil!
+    store.tree_cached?(0_u32).should be_true
+    store.tree_for(0_u32).should be tree0
+
+    # `node_at` finds exact declaration CST nodes in the expanded text.
+    def_start = text0.byte_index("def foo").not_nil!.to_u32
+    def_end = (text0.byte_index("end").not_nil! + 3).to_u32
+    def_node = store.node_at(0_u32, TextRange.new(def_start, def_end)).not_nil!
+    def_node.kind.method_def?.should be_true
+    def_node.text.should eq "def foo\n  1 + 2\nend"
+
+    const_start = text0.byte_index("X = 42").not_nil!.to_u32
+    const_end = (const_start + "X = 42".bytesize).to_u32
+    const_node = store.node_at(0_u32, TextRange.new(const_start, const_end)).not_nil!
+    const_node.kind.const_assign?.should be_true
+    const_node.text.should eq "X = 42"
+
+    # Non-matching or out-of-bounds range returns nil.
+    store.node_at(0_u32, TextRange.new(def_start, def_end + 2_u32)).should be_nil
+    store.node_at(0_u32, TextRange.new(0_u32, 9999_u32)).should be_nil
+    store.node_at(99_u32, TextRange.new(0_u32, 1_u32)).should be_nil
+  end
+
+  it "evicts least-recently-used trees and supports drop_tree" do
+    store = ExpansionStore.new(max_trees: 2)
+    f = FileId.new(0_u32)
+    sm = Macros::SpanMap.new(f, TextRange.new(0_u32, 1_u32))
+    3.times do |i|
+      store.add(f, TextRange.new(0_u32, 1_u32), "m#{i}", dummy_site(f), "def f#{i}; #{i}; end", sm)
+    end
+
+    t0 = store.tree_for(0_u32).not_nil!
+    t1 = store.tree_for(1_u32).not_nil!
+    store.cached_tree_count.should eq 2
+
+    # Promote id 0 so id 1 becomes least recently used.
+    store.tree_for(0_u32).should be t0
+    store.tree_for(2_u32).not_nil!
+
+    store.cached_tree_count.should eq 2
+    store.tree_cached?(0_u32).should be_true
+    store.tree_cached?(1_u32).should be_false
+    store.tree_cached?(2_u32).should be_true
+
+    # Dropping id 0 removes it and causes a fresh parse on next access.
+    store.drop_tree(0_u32)
+    store.tree_cached?(0_u32).should be_false
+    t0_again = store.tree_for(0_u32).not_nil!
+    t0_again.same?(t0).should be_false
+    t1.should_not be_nil
+  end
+end
+
+describe "DefMap mapped namespaces and incremental helpers" do
+  it "uses Expansion#mapped_namespaces as innermost namespace and refreshes on positions_changed" do
+    src = <<-CR
+      class Outer
+        node MyNode do
+          def foo
+            1
+          end
+        end
+      end
+      CR
+    f = FileId.new(0_u32)
+    parser = Syntax::Parser.new
+    map = DefMap.new
+    map.add_file(f, Items::Lower.lower(parser.parse(src)))
+
+    outer = map.lookup_path("Outer").not_nil!
+    call_start = src.byte_index("node MyNode").not_nil!.to_u32
+    call_end = (src.byte_index("  end\nend").not_nil! + 5).to_u32
+    call_range = TextRange.new(call_start, call_end)
+
+    # Declare synthesized MyNode at call_range under Outer.
+    my_node_item = Items::Item.new(
+      Items::ItemKind::Class,
+      "MyNode",
+      call_range,
+      call_range,
+      origin: Items::Origin::Macro,
+      header: Items::TypeHeader.new(["MyNode"], false, [] of String, nil, nil, false, nil),
+    )
+    my_node = map.declare_namespace(f, my_node_item, outer)
+
+    # Register an expansion whose exact yield block range is smaller than call_range.
+    body_start = src.byte_index("def foo").not_nil!.to_u32
+    body_end = (src.byte_index("    end\n  end").not_nil! + 7).to_u32
+    body_range = TextRange.new(body_start, body_end)
+
+    exp = map.expansions.add(
+      f,
+      call_range,
+      "node",
+      dummy_site(f, "node"),
+      "class MyNode\n  def foo\n    1\n  end\nend",
+      Macros::SpanMap.new(f, call_range),
+      mapped_namespaces: [{f, body_range, my_node}],
+    )
+    map.invalidate_caches
+
+    # Inside `def foo`, namespace_at resolves to MyNode (innermost range).
+    foo_offset = src.byte_index("1").not_nil!.to_u32
+    map.namespace_at(f, foo_offset).should eq my_node
+    # Outside the call inside Outer, namespace_at resolves to Outer.
+    map.namespace_at(f, 0_u32).should eq outer
+
+    # Also test nested mapped namespace winning over an outer call_range site.
+    inner_item = Items::Item.new(
+      Items::ItemKind::Class,
+      "Inner",
+      call_range,
+      call_range,
+      origin: Items::Origin::Macro,
+      header: Items::TypeHeader.new(["Inner"], false, [] of String, nil, nil, false, nil),
+    )
+    inner = map.declare_namespace(f, inner_item, my_node)
+    # Prime @namespace_sites cache before mutating mapped_namespaces.
+    map.namespace_at(f, foo_offset).should eq my_node
+
+    inner_range = TextRange.new(foo_offset - 2_u32, foo_offset + 2_u32)
+    exp.mapped_namespaces << {f, inner_range, inner}
+    map.positions_changed
+    map.namespace_at(f, foo_offset).should eq inner
+  end
+
+  it "supports incremental statement-level helpers without recursing into children" do
+    f = FileId.new(0_u32)
+    src = <<-CR
+      module Mixin
+        def mixed; end
+      end
+      class Base
+        def base_m; end
+      end
+      class Child < Base
+        include Mixin
+        def own_m; end
+      end
+      CR
+    tree = Items::Lower.lower(Syntax::Parser.new.parse(src))
+    map = DefMap.new
+
+    mixin_item = tree.items[0]
+    base_item = tree.items[1]
+    child_item = tree.items[2]
+
+    mixin_id = map.declare_namespace(f, mixin_item)
+    base_id = map.declare_namespace(f, base_item)
+    child_id = map.declare_namespace(f, child_item)
+
+    # declare_namespace does NOT add children or includes yet.
+    map.lookup_member(child_id, "own_m").should be_empty
+    map.includes(child_id).should be_empty
+    map.superclass(child_id).should eq base_id
+
+    # Now add member and include incrementally.
+    map.add_member(mixin_id, f, mixin_item.children[0])
+    map.add_member(child_id, f, child_item.children[0])
+    map.add_include(child_id, "Mixin", Site.new(f, child_item))
+
+    map.includes(child_id).should eq [mixin_id]
+    map.lookup_member(child_id, "own_m").size.should eq 1
+    map.lookup_member(child_id, "mixed").size.should eq 1
+  end
+end
+
+describe DeclHost do
+  it "reflects @type properties, hierarchy, methods, constants, annotations, paths, flags, and Crystal::VERSION" do
+    f0 = FileId.new(0_u32)
+    src = <<-CR
+      annotation Tag
+      end
+
+      class Object; end
+      class Reference < Object; end
+      class Value < Object; end
+      struct Struct < Value; end
+
+      module M1
+      end
+
+      module M2
+        include M1
+      end
+
+      abstract class Base
+        def base_fn : Int32
+          1
+        end
+      end
+
+      @[Tag("v1", flag: true)]
+      class Child < Base
+        include M2
+
+        VAL = 42
+        STR = "hello"
+
+        def own_fn(x : Int32)
+          x
+        end
+
+        def self.cls_fn
+          :ok
+        end
+      end
+
+      class GrandChild < Child
+      end
+
+      private struct Box(T, U)
+      end
+
+      enum Color
+        Red = 1
+      end
+
+      module Outer
+        class Shadow
+        end
+
+        module Inner
+          Shadow = 99
+          LOCAL = "inside"
+        end
+      end
+
+      TOP_CONST = 7
+      CR
+
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new(Set{"linux", "custom_flag"})
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+
+    child = map.lookup_path("Child").not_nil!
+    box = map.lookup_path("Box").not_nil!
+    base = map.lookup_path("Base").not_nil!
+    m1 = map.lookup_path("M1").not_nil!
+    color = map.lookup_path("Color").not_nil!
+    inner = map.lookup_path("Outer::Inner").not_nil!
+
+    # 1. @type reflection on Child
+    host = DeclHost.new(map, child, f0, flags: map.flags, crystal_version: "1.22.2", node_loader: loader)
+    res = expand_snippet(<<-CR, "inspect_child", host, f0)
+      macro inspect_child
+        name={{@type.name}}
+        short={{@type.name(generic_args: false)}}
+        sup={{@type.superclass.name}}
+        ancs={{@type.ancestors.map(&.name).join(",")}}
+        lt={{@type < Base}}
+        le={{@type <= Child}}
+        gt={{Base > @type}}
+        ge={{Base >= @type}}
+        unrel={{@type < Color}}
+        preds={{@type.class?}},{{@type.struct?}},{{@type.module?}},{{@type.enum?}},{{@type.abstract?}},{{@type.generic?}},{{@type.private?}}
+        has_own={{@type.has_method?(:own_fn)}}
+        has_base={{@type.has_method?(:base_fn)}}
+        has_cls={{@type.class.has_method?(:cls_fn)}}
+        has_inst_on_cls={{@type.class.has_method?(:own_fn)}}
+        inst_back={{@type.class.instance == @type}}
+        own_m={{@type.methods.map(&.name).join(",")}}
+        all_m={{@type.all_methods.map(&.name).join(",")}}
+        cls_m={{@type.class.methods.map(&.name).join(",")}}
+        consts={{@type.constants.join(",")}}
+        has_val={{@type.has_constant?(:VAL)}}
+        val={{@type.constant(:VAL)}}
+        str={{@type.constant("STR")}}
+        miss={{@type.constant(:MISSING)}}
+        subs={{@type.subclasses.map(&.name).join(",")}}
+        ann0={{@type.annotation(Tag)[0]}}
+        ann_flag={{@type.annotation(Tag)[:flag]}}
+        anns_count={{@type.annotations(Tag).size}}
+        all_anns={{@type.annotations.size}}
+        flag_on={{flag?(:custom_flag)}}
+        flag_off={{flag?(:missing_flag)}}
+        ver={{Crystal::VERSION}}
+      end
+      CR
+    res.ok?.should be_true, res.failure.try(&.message)
+    out = res.text.not_nil!
+    out.should contain("name=Child")
+    out.should contain("short=Child")
+    out.should contain("sup=Base")
+    out.should contain(%(ancs="M2,M1,Base,Reference,Object"))
+    out.should contain("lt=true")
+    out.should contain("le=true")
+    out.should contain("gt=true")
+    out.should contain("ge=true")
+    out.should contain("unrel=false")
+    out.should contain("preds=true,false,false,false,false,false,false")
+    out.should contain("has_own=true")
+    out.should contain("has_base=true")
+    out.should contain("has_cls=true")
+    out.should contain("has_inst_on_cls=false")
+    out.should contain("inst_back=true")
+    out.should contain(%(own_m="own_fn"))
+    out.should contain(%(all_m="own_fn,base_fn"))
+    out.should contain(%(cls_m="cls_fn"))
+    out.should contain(%(consts="VAL,STR"))
+    out.should contain("has_val=true")
+    out.should contain("val=42")
+    out.should contain(%(str="hello"))
+    out.should contain("miss=nil")
+    out.should contain(%(subs="GrandChild"))
+    out.should contain(%(ann0="v1"))
+    out.should contain("ann_flag=true")
+    out.should contain("anns_count=1")
+    out.should contain("all_anns=1")
+    out.should contain("flag_on=true")
+    out.should contain("flag_off=false")
+    out.should contain(%(ver="1.22.2"))
+
+    # 2. Generic, struct, private, type_vars on Box(T, U)
+    box_host = DeclHost.new(map, box, f0, node_loader: loader)
+    box_res = expand_snippet(<<-CR, "inspect_box", box_host, f0)
+      macro inspect_box
+        full={{@type.name}}
+        bare={{@type.name(generic_args: false)}}
+        vars={{@type.type_vars.map(&.name).join(",")}}
+        is_s={{@type.struct?}}
+        is_g={{@type.generic?}}
+        is_p={{@type.private?}}
+        param_t={{T.name}}
+      end
+      CR
+    box_res.ok?.should be_true, box_res.failure.try(&.message)
+    box_out = box_res.text.not_nil!
+    box_out.should contain("full=Box(T, U)")
+    box_out.should contain("bare=Box")
+    box_out.should contain(%(vars="T,U"))
+    box_out.should contain("is_s=true")
+    box_out.should contain("is_g=true")
+    box_out.should contain("is_p=true")
+    box_out.should contain("param_t=T")
+
+    # 3. Abstract, subclasses, all_subclasses on Base
+    base_host = DeclHost.new(map, base, f0, node_loader: loader)
+    base_res = expand_snippet(<<-CR, "inspect_base", base_host, f0)
+      macro inspect_base
+        abs={{@type.abstract?}}
+        direct={{@type.subclasses.map(&.name).join(",")}}
+        all={{@type.all_subclasses.map(&.name).join(",")}}
+      end
+      CR
+    base_res.ok?.should be_true, base_res.failure.try(&.message)
+    base_res.text.not_nil!.should contain("abs=true")
+    base_res.text.not_nil!.should contain(%(direct="Child"))
+    base_res.text.not_nil!.should contain(%(all="Child,GrandChild"))
+
+    # 4. Module, includers, all_includers on M1
+    m1_host = DeclHost.new(map, m1, f0, node_loader: loader)
+    m1_res = expand_snippet(<<-CR, "inspect_m1", m1_host, f0)
+      macro inspect_m1
+        mod={{@type.module?}}
+        inc={{@type.includers.map(&.name).join(",")}}
+        all_inc={{@type.all_includers.map(&.name).join(",")}}
+      end
+      CR
+    m1_res.ok?.should be_true, m1_res.failure.try(&.message)
+    m1_res.text.not_nil!.should contain("mod=true")
+    m1_res.text.not_nil!.should contain(%(inc="M2"))
+    m1_res.text.not_nil!.should contain(%(all_inc="M2,Child,GrandChild"))
+
+    # 5. Enum predicate, metaclass equality, & top-level `main`
+    color_host = DeclHost.new(map, color, f0, node_loader: loader)
+    expand_snippet("macro m\n{{@type.enum?}}\nend", "m", color_host, f0).text.not_nil!.strip.should eq "true"
+    expand_snippet("macro m\n{{@type == Color}} {{@type.class == Color.class}} {{@type != Color.class}}\nend", "m", color_host, f0).text.not_nil!.strip.should eq "true true true"
+
+    prog_host = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+    expand_snippet("macro m\n{{@type}}\nend", "m", prog_host, f0).text.not_nil!.strip.should eq "main"
+
+    # 6. resolve_path: shadowing constant overrides outer type, qualified path reaches outer type,
+    #    constants resolve, and nilable/pointer suffixes fail closed.
+    inner_host = DeclHost.new(map, inner, f0, node_loader: loader)
+    path_res = expand_snippet(<<-CR, "inspect_paths", inner_host, f0)
+      macro inspect_paths
+        shadow={{Shadow}}
+        outer_type={{Outer::Shadow.name}}
+        local_c={{LOCAL}}
+        qual_c={{Child::VAL}}
+        top_c={{::TOP_CONST}}
+      end
+      CR
+    path_res.ok?.should be_true, path_res.failure.try(&.message)
+    pout = path_res.text.not_nil!
+    pout.should contain("shadow=99")
+    pout.should contain("outer_type=Outer::Shadow")
+    pout.should contain(%(local_c="inside"))
+    pout.should contain("qual_c=42")
+    pout.should contain("top_c=7")
+    inner_host.resolve_path("Child?").should be_nil
+    inner_host.resolve_path("Child*").should be_nil
+  end
+
+  it "fails closed for instance_vars, class_vars, and unsupported TypeNode methods" do
+    f0 = FileId.new(0_u32)
+    src = "class Foo\n  @x : Int32 = 1\n  @@y : Int32 = 2\nend\n"
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    foo = map.lookup_path("Foo").not_nil!
+
+    host = DeclHost.new(map, foo, f0, node_loader: loader)
+    expand_snippet("macro m; {{@type.instance_vars}}; end", "m", host, f0).ok?.should be_false
+    expand_snippet("macro m; {{@type.class_vars}}; end", "m", host, f0).ok?.should be_false
+    expand_snippet("macro m; {{@type.totally_unsupported}}; end", "m", host, f0).ok?.should be_false
+  end
+
+  it "reflects declarations in program order as items are added incrementally" do
+    f0 = FileId.new(0_u32)
+    src = <<-CR
+      class Base
+        def bar
+          1
+        end
+      end
+      class Sub < Base
+      end
+      CR
+    trees, loader = parse_and_loader({f0 => src})
+    item_tree = Items::Lower.lower(trees[f0])
+    base_item = item_tree.items[0]
+    bar_item = base_item.children[0]
+    sub_item = item_tree.items[1]
+
+    map = DefMap.new
+    base_id = map.declare_namespace(f0, base_item)
+
+    # Before adding `def bar` and `class Sub < Base`:
+    host_before = DeclHost.new(map, base_id, f0, node_loader: loader)
+    res_before = expand_snippet(
+      "macro m\nhas={{@type.has_method?(:bar)}} subs={{@type.subclasses.size}}\nend",
+      "m",
+      host_before,
+      f0,
+    )
+    res_before.ok?.should be_true
+    res_before.text.not_nil!.strip.should eq "has=false subs=0"
+
+    # After adding `def bar` and `class Sub < Base`:
+    map.add_member(base_id, f0, bar_item)
+    map.declare_namespace(f0, sub_item)
+
+    host_after = DeclHost.new(map, base_id, f0, node_loader: loader)
+    res_after = expand_snippet(
+      "macro m\nhas={{@type.has_method?(:bar)}} subs={{@type.subclasses.size}}\nend",
+      "m",
+      host_after,
+      f0,
+    )
+    res_after.ok?.should be_true
+    res_after.text.not_nil!.strip.should eq "has=true subs=1"
+  end
+
+  it "validates recorded HostReads and invalidates when methods, constants, subclasses, paths, flags, or version change" do
+    f0 = FileId.new(0_u32)
+    src = <<-CR
+      class Base
+        A = 1
+        def foo; end
+        def bar; end
+        B = 2
+      end
+      class Sub < Base
+      end
+      class Later
+      end
+      CR
+    trees, loader = parse_and_loader({f0 => src})
+    item_tree = Items::Lower.lower(trees[f0])
+    base_item = item_tree.items[0]
+    const_a = base_item.children[0]
+    def_foo = base_item.children[1]
+    def_bar = base_item.children[2]
+    const_b = base_item.children[3]
+    sub_item = item_tree.items[1]
+    later_item = item_tree.items[2]
+
+    flags = Set{"linux"}
+    ver = "1.22.2"
+
+    # Build initial partial DefMap with only Base, A, and foo.
+    map = DefMap.new(flags)
+    base_id = map.declare_namespace(f0, base_item)
+    map.add_member(base_id, f0, const_a)
+    map.add_member(base_id, f0, def_foo)
+
+    # 1. Method read invalidation
+    h_method = DeclHost.new(map, base_id, f0, flags: flags, crystal_version: ver, node_loader: loader)
+    expand_snippet("macro m; {{@type.has_method?(:bar)}}; end", "m", h_method, f0).ok?.should be_true
+    DeclHost.validate_reads?(h_method.reads, map, flags, ver, loader).should be_true
+
+    # 2. Constant read invalidation
+    h_const = DeclHost.new(map, base_id, f0, flags: flags, crystal_version: ver, node_loader: loader)
+    expand_snippet("macro m; {{@type.constants.size}} {{@type.constant(:B)}}; end", "m", h_const, f0).ok?.should be_true
+    DeclHost.validate_reads?(h_const.reads, map, flags, ver, loader).should be_true
+
+    # 3. Subclass read invalidation
+    h_sub = DeclHost.new(map, base_id, f0, flags: flags, crystal_version: ver, node_loader: loader)
+    expand_snippet("macro m; {{@type.subclasses.size}}; end", "m", h_sub, f0).ok?.should be_true
+    DeclHost.validate_reads?(h_sub.reads, map, flags, ver, loader).should be_true
+
+    # 4. Path read invalidation (missing path -> later declared)
+    h_path = DeclHost.new(map, base_id, f0, flags: flags, crystal_version: ver, node_loader: loader)
+    h_path.resolve_path("Later").should be_nil
+    DeclHost.validate_reads?(h_path.reads, map, flags, ver, loader).should be_true
+
+    # 5. Flag & version read invalidation
+    h_env = DeclHost.new(map, base_id, f0, flags: flags, crystal_version: ver, node_loader: loader)
+    expand_snippet("macro m; {{flag?(:linux)}} {{Crystal::VERSION}}; end", "m", h_env, f0).ok?.should be_true
+    DeclHost.validate_reads?(h_env.reads, map, flags, ver, loader).should be_true
+    DeclHost.validate_reads?(h_env.reads, map, Set{"darwin"}, ver, loader).should be_false
+    DeclHost.validate_reads?(h_env.reads, map, flags, "1.23.0", loader).should be_false
+
+    # Mutate DefMap incrementally and verify only affected reads invalidate!
+    map.add_member(base_id, f0, def_bar)
+    DeclHost.validate_reads?(h_method.reads, map, flags, ver, loader).should be_false
+    DeclHost.validate_reads?(h_const.reads, map, flags, ver, loader).should be_true
+    DeclHost.validate_reads?(h_sub.reads, map, flags, ver, loader).should be_true
+
+    map.add_member(base_id, f0, const_b)
+    DeclHost.validate_reads?(h_const.reads, map, flags, ver, loader).should be_false
+    DeclHost.validate_reads?(h_sub.reads, map, flags, ver, loader).should be_true
+
+    map.declare_namespace(f0, sub_item)
+    DeclHost.validate_reads?(h_sub.reads, map, flags, ver, loader).should be_false
+    DeclHost.validate_reads?(h_path.reads, map, flags, ver, loader).should be_true
+
+    map.declare_namespace(f0, later_item)
+    DeclHost.validate_reads?(h_path.reads, map, flags, ver, loader).should be_false
+
+    # 6. Annotation read invalidation when a reopened type adds an annotation
+    ann_src = "annotation Tag; end\n@[Tag]\nclass Base\nend\n"
+    ann_trees, ann_loader = parse_and_loader({f0 => ann_src})
+    ann_tree = Items::Lower.lower(ann_trees[f0])
+    tag_item = ann_tree.items[0]
+    reopen_base = ann_tree.items[1]
+    map.declare_namespace(f0, tag_item)
+
+    h_ann = DeclHost.new(map, base_id, f0, flags: flags, crystal_version: ver, node_loader: ann_loader)
+    expand_snippet("macro m\n{{@type.annotation(Tag)}}\nend", "m", h_ann, f0).ok?.should be_true
+    DeclHost.validate_reads?(h_ann.reads, map, flags, ver, ann_loader).should be_true
+
+    map.declare_namespace(f0, reopen_base)
+    DeclHost.validate_reads?(h_ann.reads, map, flags, ver, ann_loader).should be_false
+  end
+end

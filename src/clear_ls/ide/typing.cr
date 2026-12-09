@@ -240,6 +240,11 @@ module ClearLS::IDE
     # The `macro_def` node spanning the macro's site, in its file (open
     # buffer or saved text; the def-range parse cache is reused).
     private def macro_node(site : Semantics::Site) : Syntax::Node?
+      if site.item.origin.macro? && !site.item.exact_source? && (exp = site.item.expansion)
+        node = @def_map.expansions.node_at(exp[0], exp[1])
+        return node if node && node.kind.macro_def?
+        return nil
+      end
       r = site.item.range
       if state = @vfs.file?(@vfs.uri(site.file))
         if node = macro_node_at(state.tree, r)
@@ -310,6 +315,14 @@ module ClearLS::IDE
     def generator(site : Semantics::Site) : String?
       item = site.item
       return nil unless item.origin.macro? || item.origin.compiler?
+      if item.origin.macro?
+        # User-written declarations inside `{{ yield }}` belong to source,
+        # not to the enclosing macro call.
+        return nil if item.exact_source?
+        if exp = item.expansion
+          return @def_map.expansions[exp[0]]?.try(&.macro_name)
+        end
+      end
       tree = full_tree(site.file) || return nil
       node = tree.node_at(item.range.start)
       while n = node
@@ -349,6 +362,12 @@ module ClearLS::IDE
       # A compiler fact's range is the code that generated the def, not a
       # def; its body comes from the facts.
       return fact_node(site.item) if site.item.origin.compiler?
+      # Synthesized declaration-macro items have their CST in the DefMap's
+      # ExpansionStore; exact-source (`{{ yield }}`) items point at real
+      # source in `site.file` and fall through below.
+      if site.item.origin.macro? && !site.item.exact_source? && (exp = site.item.expansion)
+        return @def_map.expansions.node_at(exp[0], exp[1])
+      end
       r = site.item.range
       if state = @vfs.file?(@vfs.uri(site.file))
         if node = node_at(state.tree, r)

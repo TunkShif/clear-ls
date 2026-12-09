@@ -162,8 +162,9 @@ module ClearLS::Macros
 
   class MacroIdV < Value
     getter text : String
+    getter source_range : TextRange?
 
-    def initialize(@text : String)
+    def initialize(@text : String, @source_range : TextRange? = nil)
     end
 
     def macro_to_s(io : IO) : Nil
@@ -353,6 +354,10 @@ module ClearLS::Macros
     getter desc : String
 
     def initialize(@node : Syntax::Node, @desc : String)
+    end
+
+    def source_range : TextRange
+      @node.range
     end
 
     def macro_to_s(io : IO) : Nil

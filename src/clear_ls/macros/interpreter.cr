@@ -1,4 +1,5 @@
 require "semantic_version"
+require "./span_map"
 require "./value"
 require "./convert"
 require "./methods"
@@ -44,6 +45,12 @@ module ClearLS::Macros
     end
   end
 
+  record SpanResult, text : String?, span_map : SpanMap?, failure : Failure? do
+    def ok? : Bool
+      !text.nil?
+    end
+  end
+
   class Expander
     def initialize(@host : Host = Host.new, *, @step_limit = 100_000, @max_output = 256 * 1024)
     end
@@ -58,6 +65,17 @@ module ClearLS::Macros
       Result.new(text: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
     rescue ex : Exception
       Result.new(text: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+    end
+
+    def expand_with_spans(macro_def : Syntax::Node, call : Syntax::Node, file : String, call_file : FileId, macro_file : FileId = call_file) : SpanResult
+      recorder = SpanRecorder.new
+      interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file)
+      text = interp.run(macro_def)
+      SpanResult.new(text: text, span_map: recorder.finish(call_file, call.range), failure: nil)
+    rescue f : Failed
+      SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
+    rescue ex : Exception
+      SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
     end
   end
 
@@ -79,8 +97,9 @@ module ClearLS::Macros
     getter splat_index : Int32?
     getter body : Syntax::Node?
     getter implicit : String?
+    getter yield_range : TextRange?
 
-    def initialize(@params : Array(String), @splat_index : Int32?, @body : Syntax::Node?, @implicit : String? = nil)
+    def initialize(@params : Array(String), @splat_index : Int32?, @body : Syntax::Node?, @implicit : String? = nil, @yield_range : TextRange? = nil)
     end
   end
 
@@ -94,8 +113,13 @@ module ClearLS::Macros
     @steps = 0
     @io : IO::Memory
     @call_block : CallBlock?
+    @call_block_range : TextRange? = nil
     @converter : Converter
     @parser = Syntax::Parser.new
+    @recorder : SpanRecorder?
+    @call_file : FileId
+    @macro_file : FileId
+    @macro_range : TextRange = TextRange.empty(0_u32)
 
     getter host : Host
     getter call : Syntax::Node
@@ -103,19 +127,27 @@ module ClearLS::Macros
     getter line : Int32
     getter max_output : Int32
 
-    def initialize(@host : Host, @call : Syntax::Node, @file : String, @step_limit : Int32, @max_output : Int32)
+    def initialize(@host : Host, @call : Syntax::Node, @file : String, @step_limit : Int32, @max_output : Int32,
+                   *, @recorder : SpanRecorder? = nil, call_file : FileId = FileId.new(0_u32), macro_file : FileId = call_file)
+      @call_file = call_file
+      @macro_file = macro_file
       @io = IO::Memory.new
       @line = @call.lines[0].to_i + 1
       @converter = Converter.new(@host, @file, @line)
     end
 
     def run(macro_def : Syntax::Node) : String
+      @macro_range = macro_def.range
       bind(macro_def)
       body = macro_def.field(Syntax::Field::Body)
       if body
         write_body(body)
       end
       @io.to_s
+    end
+
+    def from_caller?(node : Syntax::Node) : Bool
+      node.tree.same?(@call.tree) && @call.range.covers?(node.range)
     end
 
     def fail!(message : String, node : Syntax::Node? = nil, in_caller : Bool = false) : NoReturn
@@ -127,9 +159,21 @@ module ClearLS::Macros
       fail!("macro expansion exceeded #{@steps} steps (possible infinite loop)", node) if @steps > @step_limit
     end
 
-    def write(text : String) : Nil
-      @io << text
-      fail!("macro expansion exceeded #{@max_output} bytes") if @io.size > @max_output
+    def write(text : String, kind : SpanKind = SpanKind::CallSite, file : FileId? = nil, src_range : TextRange? = nil, from_yield : Bool = false) : Nil
+      if rec = @recorder
+        out_start = @io.size.to_u32
+        @io << text
+        fail!("macro expansion exceeded #{@max_output} bytes") if @io.size > @max_output
+        out_end = @io.size.to_u32
+        if out_end > out_start
+          f = file || (kind.macro_def? ? @macro_file : @call_file)
+          r = src_range || (kind.macro_def? ? @macro_range : @call.range)
+          rec.record(out_start, out_end, f, r.start, r.end, kind, from_yield: from_yield)
+        end
+      else
+        @io << text
+        fail!("macro expansion exceeded #{@max_output} bytes") if @io.size > @max_output
+      end
     end
 
     def convert(node : Syntax::Node) : Value
@@ -229,7 +273,10 @@ module ClearLS::Macros
         block_node = @call.field(Syntax::Field::Block)
       end
 
-      block_node.try { |b| @call_block = make_block(b) }
+      if block_node
+        @call_block = make_block(block_node)
+        @call_block_range = block_node.range
+      end
 
       # Positional binding.
       ai = 0
@@ -287,6 +334,7 @@ module ClearLS::Macros
       params = [] of String
       splat_index : Int32? = nil
       body : Syntax::Node? = nil
+      first_comment_start : UInt32? = nil
       node.named_children.each do |c|
         case c.kind
         when .block_param?
@@ -300,12 +348,22 @@ module ClearLS::Macros
               params << (p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text) || "_")
             end
           end
+        when .comment?
+          # In tree-sitter-crystal, leading comments before the first
+          # statement inside `do ... end` attach as sibling children of
+          # `block` before `expressions`. Keep them in `yield_range` so
+          # doc comments on the first yielded declaration are preserved.
+          first_comment_start ||= c.start_byte if body.nil?
         else
           body ||= c if c.kind.expressions? || c.kind.begin?
         end
       end
       body ||= node.field(Syntax::Field::Body)
-      CallBlock.new(params, splat_index, body)
+      yield_range = if b = body
+                      start_byte = first_comment_start && first_comment_start < b.start_byte ? first_comment_start : b.start_byte
+                      TextRange.new(start_byte, b.end_byte)
+                    end
+      CallBlock.new(params, splat_index, body, yield_range: yield_range)
     end
 
     # ------------------------------------------------------------------
@@ -346,45 +404,46 @@ module ClearLS::Macros
           emit_content(c, strip_backslash: strip_backslash.includes?(i))
         when .macro_expression?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text)
+            write_verbatim_escaped(c.text, c.range)
           else
             emit_expression(c)
           end
         when .macro_statement?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text)
+            write_verbatim_escaped(c.text, c.range)
           else
             c.named_children.each { |s| exec_stmt(s) }
           end
         when .macro_if?, .macro_unless?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text)
+            write_verbatim_escaped(c.text, c.range)
           else
             emit_if(c)
           end
         when .macro_for?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text)
+            write_verbatim_escaped(c.text, c.range)
           else
             emit_for(c)
           end
         when .macro_begin?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text)
+            write_verbatim_escaped(c.text, c.range)
           else
             inner = c.field(Syntax::Field::Body)
             inner.try { |b| write_body(b) }
           end
         when .macro_verbatim?
-          inner = c.field(Syntax::Field::Body)
-          write(inner.try(&.text) || "")
+          if inner = c.field(Syntax::Field::Body)
+            write(inner.text, SpanKind::MacroDef, @macro_file, inner.range)
+          end
         when .macro_var?
-          write(fresh_name(c))
+          write(fresh_name(c), SpanKind::CallSite, @call_file, @call.range)
         when .comment?
           # skip
         else
           if MACRO_NODES.includes?(c.kind)
-            write_verbatim_escaped(c.text) if escaped.includes?(i)
+            write_verbatim_escaped(c.text, c.range) if escaped.includes?(i)
           else
             fail!("unsupported macro body node #{c.type}", c)
           end
@@ -406,8 +465,8 @@ module ClearLS::Macros
 
     # Emits escaped macro node source: keeps text verbatim but removes `\`
     # immediately before `{{`/`{%` inside it.
-    private def write_verbatim_escaped(text : String) : Nil
-      write(text.gsub(/\\(?=\{\{|\{%)/, ""))
+    private def write_verbatim_escaped(text : String, range : TextRange? = nil) : Nil
+      write(text.gsub(/\\(?=\{\{|\{%)/, ""), SpanKind::MacroDef, @macro_file, range)
     end
 
     private def emit_content(node : Syntax::Node, strip_backslash : Bool = false) : Nil
@@ -452,12 +511,12 @@ module ClearLS::Macros
           inner = children[0].named_child(0) || fail!("can't execute MacroExpression in a macro", children[0])
           v = eval(inner)
           if v.is_a?(StrV)
-            write(v.value)
+            write(v.value, SpanKind::CallSite, @call_file, @call.range)
           else
-            write(v.to_s)
+            write(v.to_s, SpanKind::CallSite, @call_file, @call.range)
           end
         else
-          write("\#{")
+          write("\#{", SpanKind::MacroDef, @macro_file, c.range)
           children.each do |ch|
             if ch.kind.interpolation? || MACRO_NODES.includes?(ch.kind)
               emit_splice(ch)
@@ -465,7 +524,7 @@ module ClearLS::Macros
               emit_spliced(ch)
             end
           end
-          write("}")
+          write("}", SpanKind::MacroDef, @macro_file, c.range)
         end
       when .macro_expression?
         emit_expression(c)
@@ -478,12 +537,13 @@ module ClearLS::Macros
       when .macro_begin?
         (c.field(Syntax::Field::Body) || c).tap { |b| write_body(b) if b != c }
       when .macro_verbatim?
-        inner = c.field(Syntax::Field::Body)
-        write(inner.try(&.text) || "")
+        if inner = c.field(Syntax::Field::Body)
+          write(inner.text, SpanKind::MacroDef, @macro_file, inner.range)
+        end
       when .macro_var?
-        write(fresh_name(c))
+        write(fresh_name(c), SpanKind::CallSite, @call_file, @call.range)
       else
-        write(c.text)
+        write(c.text, SpanKind::MacroDef, @macro_file, c.range)
       end
     end
 
@@ -495,15 +555,15 @@ module ClearLS::Macros
       size = text.size
       while i < size
         if text[i] == '\\' && i + 2 < size && (text[i + 1] == '{' && (text[i + 2] == '{' || text[i + 2] == '%'))
-          write(text[start...i])
-          write(text[(i + 1)..(i + 2)])
+          write(text[start...i], SpanKind::MacroDef, @macro_file, node.range)
+          write(text[(i + 1)..(i + 2)], SpanKind::MacroDef, @macro_file, node.range)
           i += 3
           start = i
           next
         end
         if text[i] == '{' && i + 1 < size && (text[i + 1] == '{' || text[i + 1] == '%')
           expr = text[i + 1] == '{'
-          write(text[start...i])
+          write(text[start...i], SpanKind::MacroDef, @macro_file, node.range)
           close = find_tag_close(text, i + 2, expr)
           fail!("unterminated #{(expr ? "{{" : "{%")} in macro content", node) unless close
           inner = text[(i + 2)...close[0]]
@@ -519,7 +579,7 @@ module ClearLS::Macros
         end
         i += 1
       end
-      write(text[start..]) if start < size
+      write(text[start..], SpanKind::MacroDef, @macro_file, node.range) if start < size
     end
 
     # Finds matching `}}`/`%}` tracking `{}` nesting. Returns {inner_end, after}.
@@ -565,8 +625,20 @@ module ClearLS::Macros
     # A literal with an `of` type is emitted in parens: `{{e}}.m` would
     # otherwise give `[] of T.m`, where `.m` continues the type.
     private def emit_value(v : Value) : Nil
-      typed = (v.is_a?(ArrV) && v.of) || (v.is_a?(HashV) && v.of)
-      write(typed ? "(#{v})" : v.to_s)
+      if v.is_a?(NodeV) && from_caller?(v.node)
+        text = v.to_s
+        if text.bytesize == v.node.range.size
+          is_block = @call_block_range.try(&.covers?(v.node.range)) || false
+          write(text, SpanKind::Exact, @call_file, v.node.range, from_yield: is_block)
+        else
+          write(text, SpanKind::CallSite, @call_file, @call.range)
+        end
+      elsif v.is_a?(MacroIdV) && (sr = v.source_range) && v.text.bytesize == sr.size
+        write(v.text, SpanKind::Exact, @call_file, sr, from_yield: false)
+      else
+        typed = (v.is_a?(ArrV) && v.of) || (v.is_a?(HashV) && v.of)
+        write(typed ? "(#{v})" : v.to_s, SpanKind::CallSite, @call_file, @call.range)
+      end
     end
 
     private def emit_expression(node : Syntax::Node) : Nil
@@ -586,9 +658,11 @@ module ClearLS::Macros
       end
       if block = @call_block
         if body = block.body
-          write("begin\n")
-          write(body.text)
-          write(" end")
+          yr = block.yield_range || body.range
+          slice = yr == body.range ? body.text : body.tree.text.byte_slice(yr.start, yr.size)
+          write("begin\n", SpanKind::MacroDef, @macro_file, node.range)
+          write(slice, SpanKind::Exact, @call_file, yr, from_yield: true)
+          write(" end", SpanKind::MacroDef, @macro_file, node.range)
         end
       end
     end

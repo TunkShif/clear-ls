@@ -131,6 +131,35 @@ module ClearLS::Items
     is_abstract : Bool,
     base_type : String? # enum base type (`enum E : UInt8`)
 
+  # A declaration-level call (top level or directly inside a namespace body)
+  # that may invoke a macro.
+  record MacroCall,
+    receiver : String?,       # nil, "Foo", "::Bar::Baz"
+    name : String,            # method name or "[]"
+    range : TextRange,        # whole call including block
+    name_range : TextRange,   # method name range (or identifier range)
+    block_range : TextRange?, # byte range of block (`do ... end` / `{ ... }`) if present
+    has_block : Bool,
+    pos_count : Int32,
+    named_keys : Array(String),
+    has_splat : Bool,
+    has_double_splat : Bool,
+    visibility : Visibility,
+    doc : String?,
+    annotations : Array(String),
+    conditions : Array(Cond),
+    text_hash : UInt64,
+    order : UInt32 = 0_u32,
+    level2 : Bool = false do # true when Level 2 hardcoded fast-path also emitted items for this call
+    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+      io << receiver << '\0' << name << '\0' << has_block << '\0' << pos_count << '\0'
+      io << named_keys.join(',') << '\0' << has_splat << '\0' << has_double_splat << '\0'
+      io << visibility << '\0' << doc << '\0' << annotations.join(',') << '\0'
+      io << conditions.join(',') << '\0' << order << '\0' << level2 << '\0'
+      io << text_hash << '\0' if include_text_hash
+    end
+  end
+
   # One declaration in one file.
   #
   # Items form a tree mirroring lexical nesting. Identity is the item's index
@@ -167,22 +196,56 @@ module ClearLS::Items
     # generated at one location (`{% for %}`, the two `delegate` overloads)
     # share a range, so caches keyed by a site use this to tell them apart.
     getter fact_index : UInt32
+    # Statement order within the enclosing scope.
+    getter order : UInt32
     getter children = [] of Item
     # `include`/`extend` directives directly in this namespace, as written.
     getter includes = [] of String
     getter extends = [] of String
+    # Statement order parallel to `includes` and `extends`.
+    getter include_orders = [] of UInt32
+    getter extend_orders = [] of UInt32
+    # Declaration-level macro calls directly inside this namespace body.
+    getter macro_calls = [] of MacroCall
+    # Runtime-only: expansion ID + raw byte range inside expansion text for
+    # synthesized macro items (not persisted, not fingerprinted).
+    property expansion : {UInt32, TextRange}? = nil
+    # Runtime-only: true when a macro-expanded item mapped 1-to-1 from an
+    # `Exact` SpanMap segment in a real file (not persisted, not fingerprinted).
+    property? exact_source : Bool = false
 
     def initialize(@kind, @name, @range, @name_range, *, @visibility = Visibility::Public,
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
                    @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil,
-                   @initializer = false, @fact_body = nil, @fact_header = nil, @fact_index = 0_u32)
+                   @initializer = false, @fact_body = nil, @fact_header = nil, @fact_index = 0_u32,
+                   @order = 0_u32)
     end
 
-    # Discriminator for caches keyed by a site. Facts are numbered, other
-    # items (source, macro) have no number: storing the index + 1 keeps the
-    # first fact (index 0) apart from them.
+    # Updates spans and runtime expansion metadata after mapping a macro
+    # expansion back to source ranges.
+    def apply_mapped_spans(@range : TextRange, @name_range : TextRange, *,
+                           @origin : Origin = Origin::Macro,
+                           @expansion : {UInt32, TextRange}? = nil,
+                           @exact_source : Bool = false,
+                           param_ranges : Array(TextRange)? = nil) : Nil
+      if param_ranges && (s = @signature)
+        @signature = s.copy_with(params: s.params.map_with_index { |p, i|
+          param_ranges[i]?.try { |r| p.copy_with(range: r) } || p
+        })
+      end
+    end
+
+    # Discriminator for caches keyed by a site. Facts are numbered,
+    # macro-expanded items use their expansion id and raw range, and
+    # other items (source, Level 2 macro) use 0.
     def fact_key : UInt32
-      origin.compiler? ? fact_index + 1 : 0_u32
+      return fact_index + 1 if origin.compiler?
+      if exp = @expansion
+        h = StableHash.hash("#{exp[0]}:#{exp[1].start}:#{exp[1].end}").to_u32!
+        h | 0x8000_0000_u32
+      else
+        0_u32
+      end
     end
 
     # Pre-order traversal of all nested items (iterative: yielding blocks
@@ -205,13 +268,14 @@ module ClearLS::Items
       if (s = @signature) && (o = other.signature)
         @signature = s.copy_with(params: s.params.map_with_index { |p, i| o.params[i]?.try { |op| p.copy_with(range: op.range) } || p })
       end
+      @macro_calls.replace(other.macro_calls)
       @children.each_with_index { |c, i| other.children[i]?.try { |oc| c.move_to(oc) } }
     end
 
     # Stable digest of everything except source positions, used to detect
     # whether an edit changed declarations.
-    def fingerprint(io : IO) : Nil
-      io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0'
+    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+      io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0' << order << '\0'
       io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
       if h = header
         io << h.path.join("::") << h.global << h.type_params.join(',') << h.splat_index
@@ -221,19 +285,24 @@ module ClearLS::Items
       if s = signature
         io << s.receiver << s.is_abstract << s.real_name
       end
-      io << '\0' << detail << '\0' << initializer? << '\0' << includes.join(',') << '\0' << extends.join(',') << '\0'
+      io << '\0' << detail << '\0' << initializer? << '\0'
+      io << includes.join(',') << '\0' << include_orders.join(',') << '\0'
+      io << extends.join(',') << '\0' << extend_orders.join(',') << '\0'
+      io << '{'
+      macro_calls.each(&.fingerprint(io, include_text_hash: include_text_hash))
+      io << '}'
       io << '['
-      children.each(&.fingerprint(io))
+      children.each(&.fingerprint(io, include_text_hash: include_text_hash))
       io << ']'
     end
   end
 
   # A `require` statement.
-  record Require, path : String, range : TextRange, conditions : Array(Cond)
+  record Require, path : String, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
 
   # `include M` / `extend M` at the top level: the program includes `M`
   # (its types, constants and instance methods are visible everywhere).
-  record TopLevelMixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond)
+  record TopLevelMixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
 
   # All declarations of one file. Bodies of defs are not represented.
   class ItemTree
@@ -242,8 +311,9 @@ module ClearLS::Items
     # True when declarations were recovered from parse errors.
     getter recovered : Bool
     getter mixins : Array(TopLevelMixin)
+    getter macro_calls : Array(MacroCall)
 
-    def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin)
+    def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin, @macro_calls = [] of MacroCall)
     end
 
     def each_item(& : Item ->) : Nil
@@ -260,15 +330,32 @@ module ClearLS::Items
       @items.each_with_index { |item, i| other.items[i]?.try { |o| item.move_to(o) } }
       @requires = other.requires
       @mixins = other.mixins
+      @macro_calls = other.macro_calls
     end
 
     # Changes only when declarations change, not when def bodies or
     # whitespace do. Stable across processes (persisted in the cache).
     def fingerprint : UInt64
+      compute_fingerprint(include_text_hash: true)
+    end
+
+    # Identical to `#fingerprint`, except ignores `MacroCall#text_hash` so
+    # edits inside a DSL macro block keep the structural fingerprint equal
+    # while changing `#fingerprint`.
+    def structural_fingerprint : UInt64
+      compute_fingerprint(include_text_hash: false)
+    end
+
+    private def compute_fingerprint(*, include_text_hash : Bool) : UInt64
       digest = String.build do |io|
-        @items.each(&.fingerprint(io))
-        @requires.each { |r| io << "require " << r.path << r.conditions.join(',') << '\n' }
-        @mixins.each { |m| io << (m.extend ? "extend " : "include ") << m.path << m.conditions.join(',') << '\n' }
+        @items.each(&.fingerprint(io, include_text_hash: include_text_hash))
+        @requires.each { |r| io << "require " << r.path << '\0' << r.order << '\0' << r.conditions.join(',') << '\n' }
+        @mixins.each { |m| io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0' << m.conditions.join(',') << '\n' }
+        @macro_calls.each do |mc|
+          io << "macro_call "
+          mc.fingerprint(io, include_text_hash: include_text_hash)
+          io << '\n'
+        end
       end
       StableHash.hash(digest)
     end

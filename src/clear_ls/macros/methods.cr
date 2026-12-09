@@ -120,7 +120,18 @@ module ClearLS::Macros
     end
 
     private def interpret_id(recv : Value) : Value
-      MacroIdV.new(recv.to_macro_id)
+      text = recv.to_macro_id
+      case recv
+      when NodeV
+        if from_caller?(recv.node) && recv.node.text == text
+          return MacroIdV.new(text, recv.node.range)
+        end
+      when MacroIdV
+        if (sr = recv.source_range) && recv.text == text
+          return MacroIdV.new(text, sr)
+        end
+      end
+      MacroIdV.new(text)
     end
 
     # ------------------------------------------------------------------

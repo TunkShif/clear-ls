@@ -122,23 +122,30 @@ module ClearLS::IDE
       accessor_target(ctx, offset, t) || t
     end
 
+    # Level 2 hardcoded accessor/record macro items (`getter`, `property`,
+    # `record`): excludes declaration-expanded macros and exact-source
+    # (`{{ yield }}`) items.
+    private def accessor_macro_item?(item : Items::Item) : Bool
+      item.origin.macro? && !item.exact_source? && item.expansion.nil?
+    end
+
     # The accessor declaration whose name is at *offset*, or whose member
     # *t* is (a call of a generated getter/setter, or its `@ivar`).
     private def accessor_target(ctx : Context, offset : UInt32, t : RefTarget?) : AccessorTarget?
       map = ctx.typing.def_map
       seed = case t
              when MethodTarget
-               t.sites.find { |s| s.item.origin.macro? && s.item.kind.def? }
+               t.sites.find { |s| accessor_macro_item?(s.item) && s.item.kind.def? }
              when IvarTarget
                owner = map.lookup_path("::" + t.owner_name)
-               owner.try { |o| map[o].members[t.name]?.try &.find(&.item.origin.macro?) }
+               owner.try { |o| map[o].members[t.name]?.try &.find { |s| accessor_macro_item?(s.item) } }
              else
                # On the name in `property name = "x"` (a class-body local
                # for the body lowering, nothing for the targets above).
                ns = map.namespace_at(ctx.state.id, offset)
                found = nil.as(Semantics::Site?)
                map[ns].each_member_site do |s|
-                 if s.file == ctx.state.id && s.item.origin.macro? && s.item.name_range.touches?(offset) &&
+                 if s.file == ctx.state.id && accessor_macro_item?(s.item) && s.item.name_range.touches?(offset) &&
                     (s.item.kind.def? || s.item.kind.instance_var? || s.item.kind.class_var?)
                    found = s
                  end
@@ -156,7 +163,7 @@ module ClearLS::IDE
       methods = [] of Semantics::Site
       ivar = nil.as(IvarTarget?)
       map[owner].each_member_site do |s|
-        next unless s.file == seed.file && s.item.origin.macro? && s.item.name_range == seed.item.name_range
+        next unless s.file == seed.file && accessor_macro_item?(s.item) && s.item.name_range == seed.item.name_range
         if s.item.kind.def?
           methods << s
         elsif s.item.kind.instance_var? || s.item.kind.class_var?
@@ -170,8 +177,8 @@ module ClearLS::IDE
       # Generated members share the name token: `site_key` alone would
       # merge the getter and the setter.
       init = nil.as(Semantics::Site?)
-      if map[owner].sites.any? { |s| s.item.origin.macro? && s.item.kind.struct? }
-        init = map[owner].members["initialize"]?.try &.find { |s| s.file == seed.file && s.item.origin.macro? }
+      if map[owner].sites.any? { |s| accessor_macro_item?(s.item) && s.item.kind.struct? }
+        init = map[owner].members["initialize"]?.try &.find { |s| s.file == seed.file && accessor_macro_item?(s.item) }
       end
       AccessorTarget.new(base, methods.uniq { |m| {site_key(m), m.item.name} }, ivar, seed.file, seed.item.name_range, init)
     end
@@ -436,9 +443,9 @@ module ClearLS::IDE
       map = ctx.typing.def_map
       owner = map.lookup_path("::" + target.owner_name) || return nil
       sites = map[owner].members[target.name]? || return nil
-      if sites.any?(&.item.origin.macro?)
+      if sites.any? { |s| accessor_macro_item?(s.item) }
         "`#{target.name}` comes from an accessor macro; rename the accessor instead"
-      elsif sites.all?(&.item.origin.compiler?)
+      elsif sites.any? { |s| s.item.origin.macro? && !s.item.exact_source? } || sites.all?(&.item.origin.compiler?)
         # Compiler facts also type ivars written in source; only an ivar
         # known from them alone was made by a macro.
         "`#{target.name}` is defined by a macro"
@@ -603,7 +610,7 @@ module ClearLS::IDE
     private def declarations(target : RefTarget, found : Array(Reference)) : Nil
       return unless target.is_a?(MethodTarget)
       target.sites.each do |s|
-        next unless s.item.origin.source?
+        next unless s.item.origin.source? || s.item.exact_source?
         found << Reference.new(s.file, s.item.name_range, true, true)
       end
     end

@@ -13,7 +13,7 @@ private def same!(a, b, path = "") : Nil
     fail "#{path}: size #{a.size} != #{b.size}" unless a.size == b.size
     a.each_with_index { |x, i| same!(x, b[i], "#{path}[#{i}]") }
   when Items::Item, Items::ItemTree, Items::Cond, Items::Param, Items::Signature,
-       Items::TypeHeader, Items::Require, Items::TopLevelMixin
+       Items::TypeHeader, Items::Require, Items::TopLevelMixin, Items::MacroCall
     fail "#{path}: #{a.class} != #{b.class}" unless a.class == b.class
     same_ivars!(a, b, path)
   else
@@ -101,8 +101,46 @@ describe Cache do
     back = pack.payload("/x/a.cr").not_nil!.tree
     same!(tree, back)
     back.fingerprint.should eq tree.fingerprint
+    back.structural_fingerprint.should eq tree.structural_fingerprint
     pack.meta?("/x/a.cr").should eq Cache::FileMeta.new("/x/a.cr", 1_i64, 2_i64, 3_u64)
     pack.payload("/x/missing.cr").should be_nil
+  end
+
+  it "round-trips MacroCalls, statement orders, and block_range (nil and non-nil)" do
+    src = <<-CR
+      require "./dep"
+      include TopMix
+      # Top DSL macro
+      @[TopAnn]
+      private node MyNode do
+        def inner; end
+      end
+      DSL.define :a, key: 1, *args, **opts
+      bare_macro
+
+      class Box
+        include M1
+        getter x : Int32
+        extend M2
+        {% if flag?(:linux) %}
+          DSL[Foo, flag: true]
+        {% end %}
+      end
+      CR
+    tree = lower(src)
+    tree.macro_calls.size.should eq 3
+    tree.macro_calls[0].block_range.should_not be_nil
+    tree.macro_calls[1].block_range.should be_nil
+    box = tree.items[0]
+    box.include_orders.should eq [0_u32]
+    box.extend_orders.should eq [2_u32]
+    box.macro_calls.map(&.level2).should eq [true, false]
+
+    pack = round_trip({"/x/dsl.cr" => tree})
+    back = pack.payload("/x/dsl.cr").not_nil!.tree
+    same!(tree, back)
+    back.fingerprint.should eq tree.fingerprint
+    back.structural_fingerprint.should eq tree.structural_fingerprint
   end
 
   it "round-trips the indexed stdlib and this repository", tags: "slow" do

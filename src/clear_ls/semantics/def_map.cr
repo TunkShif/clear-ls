@@ -1,4 +1,5 @@
 require "../items"
+require "./expansion_store"
 
 module ClearLS::Semantics
   # Identity of a merged type/namespace in a `DefMap`.
@@ -82,6 +83,7 @@ module ClearLS::Semantics
   class DefMap
     getter types = [] of TypeInfo
     getter flags : Set(String)
+    getter expansions = ExpansionStore.new
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
 
@@ -123,30 +125,83 @@ module ClearLS::Semantics
       @namespace_sites = nil
     end
 
+    # Clears all derived lookup and hierarchy caches.
+    def invalidate_caches : Nil
+      @ancestors_cache.clear
+      @path_cache.clear
+      @subtypes_index = nil
+      @namespace_sites = nil
+    end
+
+    # Declares or reopens a single namespace/alias/typedef item without
+    # recursing into its includes, extends, or children. Used by
+    # program-order builders that walk statements incrementally.
+    def declare_namespace(file : FileId, item : Items::Item, ns : TypeId = PROGRAM) : TypeId
+      prev_types = @types.size
+      target = register_namespace(file, item, ns)
+      @namespace_sites = nil
+      new_type = @types.size != prev_types
+      has_super = !!(item.header.try(&.superclass) || item.kind.type_def?)
+      if new_type || has_super || item.kind.alias?
+        @ancestors_cache.clear
+        @path_cache.clear
+        @subtypes_index = nil
+      end
+      target
+    end
+
+    # Appends an `include` reference on *ns* and clears affected caches.
+    def add_include(ns : TypeId, path : String, site : Site) : Nil
+      self[ns].include_refs << {path, site}
+      @ancestors_cache.clear
+      @path_cache.clear
+      @subtypes_index = nil
+    end
+
+    # Appends an `extend` reference on *ns* and clears affected caches.
+    def add_extend(ns : TypeId, path : String, site : Site) : Nil
+      self[ns].extend_refs << {path, site}
+      @ancestors_cache.clear
+      @path_cache.clear
+      @subtypes_index = nil
+    end
+
+    # Adds a single non-type member item to *ns*.
+    def add_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
+      self[ns].members[member_key(item)] << Site.new(file, item)
+    end
+
+    private def register_namespace(file : FileId, item : Items::Item, ns : TypeId) : TypeId
+      site = Site.new(file, item)
+      target = declare_type(item, ns)
+      info = self[target]
+      info.sites << site
+      info.private_type = true if item.visibility.private?
+      if h = item.header
+        info.type_params.concat(h.type_params) if info.type_params.empty?
+        h.superclass.try { |s| info.superclass_refs << {s, site} }
+      end
+      # A `lib` typedef acts as a subtype of its target: calls find the
+      # target's methods (with `self` = the typedef), and it matches
+      # the target's restrictions.
+      if item.kind.type_def? && (d = item.detail)
+        info.superclass_refs << {DefMap.typedef_target(d), site}
+      end
+      target
+    end
+
     private def add_item(file : FileId, item : Items::Item, ns : TypeId) : Nil
       return if Items::Cond.all(item.conditions, @flags) == false
-      site = Site.new(file, item)
 
       if item.kind.namespace? || item.kind.alias? || item.kind.type_def?
-        target = declare_type(item, ns)
+        target = register_namespace(file, item, ns)
         info = self[target]
-        info.sites << site
-        info.private_type = true if item.visibility.private?
-        if h = item.header
-          info.type_params.concat(h.type_params) if info.type_params.empty?
-          h.superclass.try { |s| info.superclass_refs << {s, site} }
-        end
-        # A `lib` typedef acts as a subtype of its target: calls find the
-        # target's methods (with `self` = the typedef), and it matches
-        # the target's restrictions.
-        if item.kind.type_def? && (d = item.detail)
-          info.superclass_refs << {DefMap.typedef_target(d), site}
-        end
+        site = info.sites.last
         item.includes.each { |i| info.include_refs << {i, site} }
         item.extends.each { |e| info.extend_refs << {e, site} }
         item.children.each { |child| add_item(file, child, target) }
       else
-        self[ns].members[member_key(item)] << site
+        self[ns].members[member_key(item)] << Site.new(file, item)
       end
     end
 
@@ -436,6 +491,11 @@ module ClearLS::Semantics
         @types.each do |t|
           next if t.kind.alias? || t.kind.type_def?
           t.sites.each { |site| h[site.file] << {site.item.range, t.id} }
+        end
+        @expansions.expansions.each do |exp|
+          exp.mapped_namespaces.each do |(f, r, tid)|
+            h[f] << {r, tid}
+          end
         end
         h
       end

@@ -421,6 +421,176 @@ describe Lower do
       names.should contain("bar")
     end
   end
+
+  it "records declaration-level MacroCalls with call metadata" do
+    src = <<-CR
+      # Builds a node class.
+      @[CustomAnn]
+      private node MyNode do
+        def foo; end
+      end
+
+      DSL.define :a, key: 1, "quoted": 2, *rest, **opts
+      ::Bar::Baz(Int32).register(1, 2) { 3 }
+      DSL[Foo, mode: :fast]?
+      enable_feature
+      foo.bar 1
+      A + B
+
+      class Holder
+        # Holder doc
+        @[FieldAnn]
+        protected getter x : Int32
+        record Point, a : Int32
+        {% if flag?(:linux) %}
+          setup_linux
+        {% end %}
+      end
+      CR
+    t = items_of(src)
+
+    t.macro_calls.map(&.name).should eq ["node", "define", "register", "[]?", "enable_feature"]
+
+    node_mc = t.macro_calls[0]
+    node_mc.receiver.should be_nil
+    node_mc.name.should eq "node"
+    src.byte_slice(node_mc.name_range.start, node_mc.name_range.size).should eq "node"
+    node_mc.has_block.should be_true
+    br = node_mc.block_range.not_nil!
+    src.byte_slice(br.start, br.size).should eq "do\n  def foo; end\nend"
+    node_mc.pos_count.should eq 1
+    node_mc.named_keys.should be_empty
+    node_mc.has_splat.should be_false
+    node_mc.has_double_splat.should be_false
+    node_mc.visibility.should eq Visibility::Private
+    node_mc.doc.should eq "Builds a node class."
+    node_mc.annotations.should eq ["CustomAnn"]
+    node_mc.conditions.should be_empty
+    node_mc.level2.should be_false
+
+    dsl_mc = t.macro_calls[1]
+    dsl_mc.receiver.should eq "DSL"
+    dsl_mc.name.should eq "define"
+    dsl_mc.has_block.should be_false
+    dsl_mc.block_range.should be_nil
+    dsl_mc.pos_count.should eq 1
+    dsl_mc.named_keys.should eq ["key", "quoted"]
+    dsl_mc.has_splat.should be_true
+    dsl_mc.has_double_splat.should be_true
+    dsl_mc.level2.should be_false
+
+    gen_mc = t.macro_calls[2]
+    gen_mc.receiver.should eq "::Bar::Baz(Int32)"
+    gen_mc.name.should eq "register"
+    gen_mc.has_block.should be_true
+    gen_mc.block_range.should_not be_nil
+    gen_mc.pos_count.should eq 2
+
+    idx_mc = t.macro_calls[3]
+    idx_mc.receiver.should eq "DSL"
+    idx_mc.name.should eq "[]?"
+    idx_mc.pos_count.should eq 1
+    idx_mc.named_keys.should eq ["mode"]
+    idx_mc.has_block.should be_false
+
+    bare_mc = t.macro_calls[4]
+    bare_mc.receiver.should be_nil
+    bare_mc.name.should eq "enable_feature"
+    bare_mc.range.should eq bare_mc.name_range
+    bare_mc.block_range.should be_nil
+    bare_mc.has_block.should be_false
+    bare_mc.pos_count.should eq 0
+    bare_mc.level2.should be_false
+
+    holder = find(t, "Holder")
+    holder.macro_calls.map(&.name).should eq ["getter", "record", "setup_linux"]
+
+    getter_mc = holder.macro_calls[0]
+    getter_mc.level2.should be_true
+    getter_mc.visibility.should eq Visibility::Protected
+    getter_mc.doc.should eq "Holder doc"
+    getter_mc.annotations.should eq ["FieldAnn"]
+
+    record_mc = holder.macro_calls[1]
+    record_mc.level2.should be_true
+
+    linux_mc = holder.macro_calls[2]
+    linux_mc.level2.should be_false
+    Cond.all(linux_mc.conditions, Set{"linux"}).should be_true
+    Cond.all(linux_mc.conditions, Set{"win32"}).should be_false
+  end
+
+  it "tracks monotonic intra-file statement order per scope" do
+    t = items_of(<<-CR)
+      require "./a"
+      include TopMod
+      dsl_top 1
+      begin
+        extend TopExt
+        {% if flag?(:linux) %}
+          X = 1
+        {% end %}
+      end
+      class Outer
+        include M1
+        getter val : Int32
+        extend M2
+        custom_macro
+        module Inner
+          include IM
+          def f; end
+        end
+        def g; end
+      end
+      CR
+
+    # Top-level scope order: require(0) < include(1) < dsl_top(2) < extend(3) < X(4) < Outer(5)
+    t.requires[0].order.should eq 0_u32
+    t.mixins[0].order.should eq 1_u32
+    t.macro_calls[0].order.should eq 2_u32
+    t.mixins[1].order.should eq 3_u32
+    find(t, "X").order.should eq 4_u32
+    outer = find(t, "Outer")
+    outer.order.should eq 5_u32
+
+    # Outer body starts its own scope at 0:
+    # include M1(0) < getter val(1) < extend M2(2) < custom_macro(3) < Inner(4) < def g(5)
+    outer.includes.should eq ["M1"]
+    outer.include_orders.should eq [0_u32]
+    outer.macro_calls[0].order.should eq 1_u32
+    find(t, "val").order.should eq 1_u32
+    outer.extends.should eq ["M2"]
+    outer.extend_orders.should eq [2_u32]
+    outer.macro_calls[1].order.should eq 3_u32
+    inner = find(t, "Inner")
+    inner.order.should eq 4_u32
+    find(t, "g").order.should eq 5_u32
+
+    # Inner body starts its own scope at 0:
+    inner.include_orders.should eq [0_u32]
+    find(t, "f").order.should eq 1_u32
+  end
+
+  it "updates spans with Item#apply_mapped_spans and preserves MacroCall moves" do
+    t1 = items_of("class A\n  def f(x : Int32); end\n  my_call\nend\n")
+    t2 = items_of("\n\nclass A\n  def f(x : Int32); end\n  my_call\nend\n")
+    t1.fingerprint.should eq t2.fingerprint
+    t1.move_to(t2)
+    t1.items[0].macro_calls[0].range.should eq t2.items[0].macro_calls[0].range
+
+    f = find(t1, "f")
+    new_range = TextRange.new(10_u32, 30_u32)
+    new_name = TextRange.new(14_u32, 15_u32)
+    new_param = TextRange.new(16_u32, 25_u32)
+    f.apply_mapped_spans(new_range, new_name, expansion: {7_u32, TextRange.new(0_u32, 20_u32)},
+      exact_source: true, param_ranges: [new_param])
+    f.range.should eq new_range
+    f.name_range.should eq new_name
+    f.origin.should eq Origin::Macro
+    f.expansion.should eq({7_u32, TextRange.new(0_u32, 20_u32)})
+    f.exact_source?.should be_true
+    f.signature.not_nil!.params[0].range.should eq new_param
+  end
 end
 
 describe "ItemTree#fingerprint" do
@@ -438,6 +608,28 @@ describe "ItemTree#fingerprint" do
     items_of(base.sub("# doc", "# other")).fingerprint.should_not eq a
     items_of(base.sub("class A", "class B")).fingerprint.should_not eq a
     items_of(base + "require \"x\"\n").fingerprint.should_not eq a
+  end
+
+  it "distinguishes fingerprint from structural_fingerprint when editing inside a MacroCall block" do
+    dsl = <<-CR
+      node MyNode do
+        def foo
+          1 + 2
+        end
+      end
+      CR
+    edited_block = dsl.sub("1 + 2", "3 * 4")
+    edited_args = dsl.sub("node MyNode do", "node MyNode, extra: true do")
+
+    t0 = items_of(dsl)
+    t1 = items_of(edited_block)
+    t2 = items_of(edited_args)
+
+    t1.fingerprint.should_not eq t0.fingerprint
+    t1.structural_fingerprint.should eq t0.structural_fingerprint
+
+    t2.fingerprint.should_not eq t0.fingerprint
+    t2.structural_fingerprint.should_not eq t0.structural_fingerprint
   end
 end
 

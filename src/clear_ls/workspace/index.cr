@@ -2,6 +2,7 @@ require "./project"
 require "../base/memory"
 require "../vfs"
 require "../semantics/def_map"
+require "../semantics/def_map_builder"
 require "../semantics/def_id"
 require "./compiler_facts"
 require "../cache/store"
@@ -29,7 +30,13 @@ module ClearLS::Workspace
   # its item fingerprint. Edits inside method bodies keep the fingerprint,
   # so they do not rebuild them (`#rebuilds` counts rebuilds for tests).
   class Index
-    record Entry, path : String, items : Items::ItemTree, fingerprint : UInt64, requires : Array(String)
+    record Entry,
+      path : String,
+      items : Items::ItemTree,
+      fingerprint : UInt64,
+      structural_fingerprint : UInt64,
+      requires : Array(String),
+      resolved_requires : Hash(String, Array(String)) = {} of String => Array(String)
 
     # Identifier-like words of each workspace file (not the stdlib or
     # shards), for narrowing reference searches: a file can only refer to
@@ -64,6 +71,8 @@ module ClearLS::Workspace
     # Views of workspace files outside the project's closure, by file.
     @file_views = {} of FileId => View
     @facts = CompilerFacts.new
+    # Session-level cache of declaration-level macro expansions across DefMap rebuilds.
+    getter expansion_cache = Semantics::ExpansionCache.new
     # Members added from compiler facts in the last built DefMap.
     getter fact_members = 0
 
@@ -282,9 +291,21 @@ module ClearLS::Workspace
     private def map_of(view : View) : Semantics::DefMap
       view.def_map ||= begin
         @rebuilds += 1
-        map = Semantics::DefMap.new(@project.flags)
         visible = files_of(view)
-        @entries.each { |id, e| map.add_file(id, e.items) if visible.includes?(id) }
+        roots = view_roots(view)
+        extra = if view == @library_view
+                  visible.to_a.sort_by! { |id| @entries[id]?.try(&.path) || "" }
+                else
+                  [] of FileId
+                end
+        builder = make_builder
+        map = builder.build(roots, extra)
+        unless builder.visited.subset_of?(visible)
+          updated = visible.dup
+          builder.visited.each { |id| updated << id }
+          view.files = updated
+          visible = updated
+        end
         unless @facts.empty? && @stdlib_facts.empty?
           elapsed = Time.measure do
             file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
@@ -295,6 +316,47 @@ module ClearLS::Workspace
         end
         map
       end
+    end
+
+    private def view_roots(view : View) : Array(FileId)
+      roots = view.roots.empty? ? project_roots : view.roots
+      if p = @project.prelude
+        pid = id_of(p)
+        roots = [pid] + roots.reject { |r| r == pid }
+      end
+      roots
+    end
+
+    private def make_builder : Semantics::DefMapBuilder
+      Semantics::DefMapBuilder.new(
+        flags: @project.flags,
+        crystal_version: @project.crystal_version,
+        cache: @expansion_cache,
+        file_tree: ->(id : FileId) { @entries[id]?.try(&.items) },
+        file_path: ->(id : FileId) { @entries[id]?.try(&.path) || VFS.path_for(@vfs.uri(id)) },
+        file_text: ->(id : FileId) { current_text(id) },
+        resolve_require: ->(req : String, from_path : String) { resolve_require_ids(req, from_path) },
+        stdlib_file: ->(id : FileId) { stdlib_file?(id) },
+      )
+    end
+
+    private def current_text(id : FileId) : String?
+      if state = @vfs.file?(@vfs.uri(id))
+        return state.text
+      end
+      path = @entries[id]?.try(&.path) || VFS.path_for(@vfs.uri(id)) || return nil
+      File.file?(path) ? File.read(path) : nil
+    rescue IO::Error | File::Error
+      nil
+    end
+
+    private def resolve_require_ids(req : String, from_path : String) : Array(FileId)
+      paths = @entries[id_of(from_path)]?.try(&.resolved_requires[req]?) ||
+              @project.resolver.resolve(req, from_path)
+      return [] of FileId if paths.empty?
+      missing = paths.reject { |p| @entries.has_key?(id_of(p)) }
+      load_missing(missing) unless missing.empty?
+      paths.map { |p| id_of(p) }
     end
 
     # Prelude closure plus the view's roots' closure.
@@ -556,6 +618,12 @@ module ClearLS::Workspace
       old = @entries[state.id]?
       changed = old.nil? || old.fingerprint != entry.fingerprint
       if changed
+        if old && !unsaved_changed &&
+           old.structural_fingerprint == entry.structural_fingerprint &&
+           entry.requires == old.requires &&
+           try_early_cutoff(state, path, old, items, entry)
+          return false
+        end
         @entries[state.id] = entry
         invalidate_maps
         load_missing(entry.requires)
@@ -563,8 +631,12 @@ module ClearLS::Workspace
         # Same declarations, possibly moved by a body edit: the DefMap's
         # sites share the old items, so move those (no rebuild).
         old = old.not_nil!
+        each_map do |m|
+          next if m.expansions.for_file(state.id).empty?
+          Semantics::DefMapBuilder.shift_expansions(m, state.id, old.items, items)
+        end
         old.items.move_to(items)
-        @entries[state.id] = Entry.new(path, old.items, old.fingerprint, entry.requires)
+        @entries[state.id] = Entry.new(path, old.items, old.fingerprint, old.structural_fingerprint, entry.requires, entry.resolved_requires)
         # The fingerprint covers the require strings, not what they
         # resolve to: new targets (an appeared file, an opened buffer)
         # still invalidate the maps.
@@ -578,6 +650,35 @@ module ClearLS::Workspace
       end
       changed = rerequire_entries || changed if unsaved_changed
       changed
+    end
+
+    # Attempts local early cutoff for edits that changed only macro-call text
+    # (e.g. typing inside a `def` body inside a DSL macro block): re-expands
+    # changed calls in place across every live DefMap containing *state.id*.
+    private def try_early_cutoff(
+      state : FileState,
+      path : String,
+      old : Entry,
+      new_items : Items::ItemTree,
+      new_entry : Entry,
+    ) : Bool
+      live_maps = [] of Semantics::DefMap
+      each_view do |v|
+        map = v.def_map || next
+        files = v.files
+        next if files && !files.includes?(state.id)
+        live_maps << map
+      end
+      return false if live_maps.empty?
+
+      builder = make_builder
+      live_maps.each do |map|
+        return false unless builder.try_update_in_place(map, state.id, old.items, new_items, state.text, move_tree: false)
+      end
+
+      old.items.move_to(new_items)
+      @entries[state.id] = Entry.new(path, old.items, new_entry.fingerprint, new_entry.structural_fingerprint, new_entry.requires, new_entry.resolved_requires)
+      true
     end
 
     # Removes a file (deleted from disk).
@@ -616,12 +717,15 @@ module ClearLS::Workspace
       @entries.each do |id, e|
         next if library_path?(e.path)
         reqs = [] of String
+        resolved = {} of String => Array(String)
         e.items.requires.each do |r|
           next if Items::Cond.all(r.conditions, @project.flags) == false
-          reqs.concat(@project.resolver.resolve(r.path, e.path))
+          targets = @project.resolver.resolve(r.path, e.path)
+          resolved[r.path] = targets
+          reqs.concat(targets)
         end
-        next if reqs == e.requires
-        @entries[id] = Entry.new(e.path, e.items, e.fingerprint, reqs)
+        next if reqs == e.requires && resolved == e.resolved_requires
+        @entries[id] = Entry.new(e.path, e.items, e.fingerprint, e.structural_fingerprint, reqs, resolved)
         changed.concat(reqs)
         found = true
       end
@@ -675,12 +779,16 @@ module ClearLS::Workspace
       false
     end
 
+    private def each_view(& : View ->) : Nil
+      yield @project_view
+      @file_views.each_value { |v| yield v }
+      @nested_views.each_value { |v| yield v }
+      @library_view.try { |v| yield v }
+      @spec_views.each_value { |v| yield v }
+    end
+
     private def each_map(& : Semantics::DefMap ->) : Nil
-      @project_view.def_map.try { |m| yield m }
-      @file_views.each_value { |v| v.def_map.try { |m| yield m } }
-      @nested_views.each_value { |v| v.def_map.try { |m| yield m } }
-      @library_view.try(&.def_map).try { |m| yield m }
-      @spec_views.each_value { |v| v.def_map.try { |m| yield m } }
+      each_view { |v| v.def_map.try { |m| yield m } }
     end
 
     # Text of a file as the compiler saw it, unless an open buffer differs
@@ -702,11 +810,14 @@ module ClearLS::Workspace
 
     private def make_entry(path : String, items : Items::ItemTree) : Entry
       reqs = [] of String
+      resolved = {} of String => Array(String)
       items.requires.each do |r|
         next if Items::Cond.all(r.conditions, @project.flags) == false
-        reqs.concat(@project.resolver.resolve(r.path, path))
+        targets = @project.resolver.resolve(r.path, path)
+        resolved[r.path] = targets
+        reqs.concat(targets)
       end
-      Entry.new(path, items, items.fingerprint, reqs)
+      Entry.new(path, items, items.fingerprint, items.structural_fingerprint, reqs, resolved)
     end
 
     private def default_workers : Int32

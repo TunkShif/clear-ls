@@ -60,15 +60,73 @@ module ClearLS::IDE
 
     def document_symbols : Array(SymbolInfo)
       items = Items::Lower.lower(tree)
-      items.items.compact_map { |i| symbol(i) }
+      top = items.items.compact_map { |i| symbol(i) }
+      expansions = def_map.expansions.for_file(@state.id)
+      return top if expansions.empty?
+
+      top_modified = false
+      modified_children = [] of Array(SymbolInfo)
+      expansions.each do |exp|
+        generated = exp.root_items.compact_map { |i| symbol(i) }
+        next if generated.empty?
+        if parent = enclosing_namespace(top, exp.call_range)
+          target = parent.children
+          added = append_unique_symbols(target, generated)
+          modified_children << target if added && !modified_children.any?(&.same?(target))
+        else
+          top_modified = true if append_unique_symbols(top, generated)
+        end
+      end
+      sort_symbols!(top) if top_modified
+      modified_children.each { |list| sort_symbols!(list) }
+      top
     end
 
     private def symbol(item : Items::Item) : SymbolInfo?
-      return nil if item.kind.instance_var? && item.origin.macro?
+      return nil if item.kind.instance_var? && item.origin.macro? && !item.exact_source?
       # `initialize(@x)`: shown as the def's param.
       return nil if item.origin.param?
       children = item.children.compact_map { |c| symbol(c).as(SymbolInfo?) }
-      SymbolInfo.new(display_name(item), detail(item), item.kind, item.range, item.name_range, children)
+      range = item.range
+      sel = item.name_range
+      unless range.covers?(sel)
+        range = TextRange.new(Math.min(range.start, sel.start), Math.max(range.end, sel.end))
+      end
+      SymbolInfo.new(display_name(item), detail(item), item.kind, range, sel, children)
+    end
+
+    private def enclosing_namespace(symbols : Array(SymbolInfo), range : TextRange) : SymbolInfo?
+      best = nil.as(SymbolInfo?)
+      best_depth = -1
+      stack = symbols.map { |s| {s, 0} }
+      while entry = stack.pop?
+        sym, depth = entry
+        next unless sym.kind.namespace? && sym.range.covers?(range)
+        if best.nil? || sym.range.size < best.range.size || (sym.range.size == best.range.size && depth > best_depth)
+          best = sym
+          best_depth = depth
+        end
+        sym.children.each { |c| stack << {c, depth + 1} }
+      end
+      best
+    end
+
+    private def append_unique_symbols(target : Array(SymbolInfo), incoming : Array(SymbolInfo)) : Bool
+      existing = target.map { |s| {s.kind, s.name, s.detail, s.selection_range} }.to_set
+      added = false
+      incoming.each do |sym|
+        next unless existing.add?({sym.kind, sym.name, sym.detail, sym.selection_range})
+        target << sym
+        added = true
+      end
+      added
+    end
+
+    private def sort_symbols!(list : Array(SymbolInfo)) : Nil
+      indexed = list.each_with_index.to_a
+      indexed.sort_by! { |(sym, idx)| {sym.range.start, idx} }
+      list.clear
+      indexed.each { |(sym, _)| list << sym }
     end
 
     private def display_name(item : Items::Item) : String
@@ -104,6 +162,7 @@ module ClearLS::IDE
       other = [] of WorkspaceSymbolInfo
       prefixes = roots.map { |r| r.ends_with?('/') ? r : r + "/" }
       seen = Set(FileId).new
+      seen_syms = Set({FileId, Items::ItemKind, String, TextRange}).new
       indexes.each do |index|
         index.each_entry do |file, entry|
           next unless seen.add?(file)
@@ -111,12 +170,53 @@ module ClearLS::IDE
           each_named(entry.items.items, nil) do |item, container|
             next if item.kind.instance_var? || item.kind.class_var? || item.kind.c_field?
             next unless subsequence?(q, item.name.downcase)
+            next unless seen_syms.add?({file, item.kind, item.name, item.name_range})
+            bucket << WorkspaceSymbolInfo.new(item.name, container, item.kind, Location.new(file, item.name_range))
+          end
+        end
+        map = index.def_map
+        map.expansions.expansions.each do |exp|
+          file = exp.call_file
+          path = index.entry?(file).try(&.path)
+          bucket = (path && prefixes.any? { |r| path.starts_with?(r) }) ? own : other
+          base_container = enclosing_container(map, exp)
+          each_named(exp.root_items, base_container) do |item, container|
+            next if item.kind.instance_var? || item.kind.class_var? || item.kind.c_field?
+            next unless subsequence?(q, item.name.downcase)
+            next unless seen_syms.add?({file, item.kind, item.name, item.name_range})
             bucket << WorkspaceSymbolInfo.new(item.name, container, item.kind, Location.new(file, item.name_range))
           end
         end
       end
       rank = ->(s : WorkspaceSymbolInfo) { {s.name.downcase == q ? 0 : s.name.downcase.starts_with?(q) ? 1 : 2, s.name.size} }
       (own.sort_by!(&rank) + other.sort_by!(&rank)).first(MAX_WORKSPACE_SYMBOLS)
+    end
+
+    private def self.enclosing_container(map : Semantics::DefMap, exp : Semantics::Expansion) : String?
+      ns = map.namespace_at(exp.call_file, exp.call_range.start)
+      while ns != Semantics::DefMap::PROGRAM && !encloses_expansion?(map, ns, exp)
+        ns = map[ns].namespace || Semantics::DefMap::PROGRAM
+      end
+      ns == Semantics::DefMap::PROGRAM ? nil : map[ns].full_name.presence
+    end
+
+    private def self.encloses_expansion?(map : Semantics::DefMap, ns : Semantics::TypeId, exp : Semantics::Expansion) : Bool
+      info = map[ns]
+      return true if info.sites.any? do |s|
+                       s.file == exp.call_file &&
+                       s.item.range.covers?(exp.call_range) &&
+                       !site_from_expansion?(s, exp)
+                     end
+      map.expansions.for_file(exp.call_file).any? do |other|
+        next false if other.id == exp.id
+        other.mapped_namespaces.any? { |(f, r, tid)| f == exp.call_file && tid == ns && r.covers?(exp.call_range) }
+      end
+    end
+
+    private def self.site_from_expansion?(site : Semantics::Site, exp : Semantics::Expansion) : Bool
+      return true if site.item.expansion.try(&.[0]) == exp.id
+      return false unless site.item.origin.macro? && site.item.range == exp.call_range
+      exp.root_items.any? { |it| it.same?(site.item) || (it.kind == site.item.kind && it.name == site.item.name && it.range == site.item.range) }
     end
 
     # Yields each item with its full container name. For `class A::B` the
