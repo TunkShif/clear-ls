@@ -317,6 +317,97 @@ describe Lower do
     names.should eq ["F", "ok"]
   end
 
+  it "lowers declarations inside `begin ... end` blocks" do
+    t = items_of(<<-CR)
+      begin
+        require "./dep"
+        X = 1
+        alias Num = Int32
+
+        class Top
+          def top_method; end
+        end
+
+        begin
+          module NestedMod
+            def deep; end
+          end
+        end
+      end
+
+      begin
+      end
+
+      class Outer
+        begin
+          include Mix
+          extend ClassMix
+          @raw : String
+
+          # Doc for foo
+          @[Deprecated]
+          private def foo : Int32
+            @assigned = 1
+          end
+
+          protected def bar; end
+          getter value : Int32
+
+          begin
+            def nested_in_class; end
+          end
+        end
+      end
+      CR
+
+    t.requires.map(&.path).should eq ["./dep"]
+    find(t, "X").detail.should eq "1"
+    find(t, "Num").kind.should eq ItemKind::Alias
+    find(t, "Top").kind.should eq ItemKind::Class
+    find(t, "top_method").kind.should eq ItemKind::Def
+    find(t, "NestedMod").kind.should eq ItemKind::Module
+    find(t, "deep").kind.should eq ItemKind::Def
+
+    outer = find(t, "Outer")
+    outer.includes.should eq ["Mix"]
+    outer.extends.should eq ["ClassMix"]
+
+    foo = find(t, "foo")
+    foo.visibility.should eq Visibility::Private
+    foo.annotations.should eq ["Deprecated"]
+    foo.doc.should eq "Doc for foo"
+    foo.signature.not_nil!.return_type.should eq "Int32"
+
+    bar = find(t, "bar")
+    bar.visibility.should eq Visibility::Protected
+    bar.annotations.should be_empty
+
+    val = find(t, "value")
+    val.origin.should eq Origin::Macro
+    val.signature.not_nil!.return_type.should eq "Int32"
+    outer.children.map(&.name).should contain("@raw")
+    outer.children.map(&.name).should contain("@assigned")
+    outer.children.map(&.name).should contain("@value")
+    outer.children.map(&.name).should contain("nested_in_class")
+  end
+
+  it "skips exception-handling `begin ... rescue/ensure ... end` blocks" do
+    t = items_of(<<-CR)
+      begin
+        class InRescue; end
+      rescue
+        class InHandler; end
+      end
+
+      begin
+        class InEnsure; end
+      ensure
+        class InCleanup; end
+      end
+      CR
+    t.items.should be_empty
+  end
+
   it "recovers declarations from half-typed code" do
     ["x.", "if x", "y = "].each do |broken|
       t = items_of("module M\n  class A < B\n    def foo\n      #{broken}\n    end\n    def bar; end\n  end\n  def baz; end\nend\n")

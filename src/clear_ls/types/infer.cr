@@ -2654,6 +2654,7 @@ module ClearLS::Types
         inner.summarising = true
         inner.param_args = args
         inner.macro_expander = @macro_expander
+        inner.file = @file
         inner.with_tree(dtree)
         inner.run
         Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, [] of TyId).as(Summaries::Summary?)
@@ -2689,7 +2690,7 @@ module ClearLS::Types
       name = call.name || return CallResolution.unresolved
       recv_t = call.receiver.try { |r| operand(r) } || implicit_receiver(call)
       receiver = recv_t || implicit_self(call)
-      groups = method_groups(receiver, name)
+      groups = method_groups(receiver, name, allow_private_macro: call.receiver.nil?)
       if groups.empty? && recv_t.nil?
         top = top_level_sites(name)
         groups = [{@table.unknown, top}] unless top.empty?
@@ -2792,8 +2793,8 @@ module ClearLS::Types
     # Methods named *name* per receiver member type: instance methods for
     # instance types, `self.` methods (and `extend`ed modules) for
     # metaclasses. Unknown receivers have no groups.
-    def method_groups(receiver_type : TyId, name : String) : Array({TyId, Array(MethodMatch)})
-      without_redefined(method_groups_all(receiver_type, name))
+    def method_groups(receiver_type : TyId, name : String, allow_private_macro : Bool = true) : Array({TyId, Array(MethodMatch)})
+      without_redefined(method_groups_all(receiver_type, name, allow_private_macro))
     end
 
     # Drops defs that a later def with the same restrictions redefines in
@@ -2851,7 +2852,7 @@ module ClearLS::Types
       a.file == b.file ? a.item.range.start > b.item.range.start : a.file.value > b.file.value
     end
 
-    private def method_groups_all(receiver_type : TyId, name : String) : Array({TyId, Array(MethodMatch)})
+    private def method_groups_all(receiver_type : TyId, name : String, allow_private_macro : Bool = true) : Array({TyId, Array(MethodMatch)})
       groups = [] of {TyId, Array(MethodMatch)}
       @table.members(receiver_type).each do |member|
         t = @table[member]
@@ -2862,6 +2863,7 @@ module ClearLS::Types
           bindings = generic_bindings(def_id, t.args)
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
+            next unless member_macro_visible?(site, allow_private_macro)
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
           # A call on an abstract class with no matching member dispatches
@@ -2873,7 +2875,7 @@ module ClearLS::Types
             map.descendants(def_id).each do |d|
               next if map.abstract?(d)
               sites = map.lookup_member(d, name).select do |s|
-                (s.item.kind.def? || s.item.kind.macro?) && !s.item.signature.try(&.is_abstract)
+                (s.item.kind.def? || s.item.kind.macro?) && member_macro_visible?(s, allow_private_macro) && !s.item.signature.try(&.is_abstract)
               end
               next if sites.empty?
               info = map[d]
@@ -2896,6 +2898,7 @@ module ClearLS::Types
           bindings["R"] = t.args.last if t.kind.proc? && !t.args.empty?
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
+            next unless member_macro_visible?(site, allow_private_macro)
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
         when .metaclass?
@@ -2915,6 +2918,7 @@ module ClearLS::Types
           map.extends(def_id).each { |ext| (sites ||= [] of Semantics::Site).concat(map.lookup_member(ext, name)) }
           sites.try &.each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
+            next unless member_macro_visible?(site, allow_private_macro)
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
           # Macros are metaclass members in the compiler (`Type#lookup_macro`
@@ -2924,7 +2928,7 @@ module ClearLS::Types
           # wins and a macro wins at its own level. `self.` defs count;
           # extended modules are not on that path.
           if name != "new"
-            macros = macro_sites(def_id, name).map { |site, owner| MethodMatch.new(site, owner, bindings) }
+            macros = macro_sites(def_id, name, allow_private_macro).map { |site, owner| MethodMatch.new(site, owner, bindings) }
             unless macros.empty?
               ancestors = map.ancestors(def_id)
               level = ->(owner : Semantics::TypeId) { ancestors.index(owner) || ancestors.size }
@@ -2941,6 +2945,7 @@ module ClearLS::Types
           if ms.empty? && (cls = map.lookup_path("::Class"))
             map.lookup_member(cls, name).each do |site|
               next unless site.item.kind.def? || site.item.kind.macro?
+              next unless member_macro_visible?(site, allow_private_macro)
               ms << MethodMatch.new(site, owner_of(cls, site), {} of String => TyId)
             end
             unless ms.empty?
@@ -2954,20 +2959,36 @@ module ClearLS::Types
       groups
     end
 
+    # A `private macro` on a type is callable without an explicit receiver
+    # (including from reopened definitions in other files), but not with an
+    # explicit receiver (`Foo.priv_macro`).
+    private def member_macro_visible?(site : Semantics::Site, allow_private_macro : Bool) : Bool
+      allow_private_macro || !(site.item.kind.macro? && site.item.visibility.private?)
+    end
+
+    # A top-level `private macro` (`PROGRAM`) is file-private in Crystal
+    # (`Program#file_module`).
+    private def top_level_macro_visible?(site : Semantics::Site, anc : Semantics::TypeId) : Bool
+      return true unless anc == Semantics::DefMap::PROGRAM
+      return true unless site.item.kind.macro? && site.item.visibility.private?
+      file = @file
+      file.nil? || site.file == file
+    end
+
     # The macros named *name* visible from a type body or a type receiver:
     # the instance ancestors' macros, then `Object`'s for a module (the
     # compiler's `Type#lookup_macro` and `Call#in_macro_target`). Only
     # macros: instance defs are not callable there.
-    private def macro_sites(def_id : Semantics::TypeId, name : String) : Array({Semantics::Site, Semantics::TypeId})
+    private def macro_sites(def_id : Semantics::TypeId, name : String, allow_private_macro : Bool = true) : Array({Semantics::Site, Semantics::TypeId})
       result = [] of {Semantics::Site, Semantics::TypeId}
       map.lookup_member(def_id, name).each do |site|
-        next unless site.item.kind.macro?
+        next unless site.item.kind.macro? && member_macro_visible?(site, allow_private_macro)
         owner = owner_of(def_id, site)
         result << {site, owner} unless result.any? { |(s, _)| s == site }
       end
       if map[def_id].kind.module? && (obj = map.lookup_path("::Object"))
         map.lookup_member(obj, name).each do |site|
-          next unless site.item.kind.macro?
+          next unless site.item.kind.macro? && member_macro_visible?(site, allow_private_macro)
           owner = owner_of(obj, site)
           result << {site, owner} unless result.any? { |(s, _)| s == site }
         end
@@ -2985,6 +3006,7 @@ module ClearLS::Types
         sites = map[anc].members[name]? || next
         sites.each do |s|
           next unless s.item.kind.def? || s.item.kind.macro?
+          next unless top_level_macro_visible?(s, anc)
           result << MethodMatch.new(s, anc, {} of String => TyId)
         end
         # Nearer declarations shadow included ones of the same name.

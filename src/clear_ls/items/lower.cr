@@ -139,7 +139,7 @@ module ClearLS::Items
     # Annotations left pending at the end are returned (none are lost when
     # *pending_annotations* is passed on to the next macro piece).
     private def lower_body(body : Syntax::Node, dest : Array(Item), owner : Item?,
-                           pending_annotations = [] of String) : Array(String)
+                           pending_annotations = [] of String, vis : Visibility = Visibility::Public) : Array(String)
       body.named_children.each do |node|
         if node.kind.annotation_node?
           pending_annotations << annotation_text(node)
@@ -147,7 +147,7 @@ module ClearLS::Items
         end
         next if node.kind.comment?
         start = dest.size
-        lower_stmt(node, dest, owner, Visibility::Public)
+        lower_stmt(node, dest, owner, vis)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
@@ -249,11 +249,18 @@ module ClearLS::Items
       when .macro_begin?
         # `{% begin %} … {% end %}`: an unconditional macro block.
         node.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
+      when .begin?
+        # Plain `begin ... end` (also emitted by `{{ yield }}` around macro
+        # block bodies). Exception-handling `begin ... rescue/ensure ... end`
+        # is runtime control flow where Crystal forbids declarations.
+        unless node.field(Syntax::Field::Rescue) || node.field(Syntax::Field::Else) || node.field(Syntax::Field::Ensure)
+          node.field(Syntax::Field::Body).try { |b| lower_body(b, dest, owner, vis: vis) }
+        end
       when .error?
         @recovered = true
         lower_error(node, dest, owner, vis)
       when .expressions?
-        node.named_children.each { |c| lower_stmt(c, dest, owner, vis) }
+        lower_body(node, dest, owner, vis: vis)
       end
     end
 

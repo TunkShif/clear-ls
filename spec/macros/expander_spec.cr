@@ -85,6 +85,24 @@ describe "Macros::Expander binding" do
     f.in_caller.should be_true
   end
 
+  it "fails closed when call arguments contain parse errors" do
+    f1 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(as: 3)", "parse error in call arguments"
+    f1.in_caller.should be_true
+
+    f2 = expect_failure "module Di\n  macro provide(*deps, as name = nil, &block)\n{{deps.size}}\n  end\nend",
+      "Di.provide(as: :primary) { |x| x }", "parse error in call arguments"
+    f2.in_caller.should be_true
+
+    f3 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m as: 3", "parse error in call arguments"
+    f3.in_caller.should be_true
+
+    f4 = expect_failure "module Di\n  macro [](*args)\n{{args.size}}\n  end\nend", "Di[as: 3]", "parse error in call arguments"
+    f4.in_caller.should be_true
+
+    # A parse error isolated inside the block body must not reject valid call arguments.
+    expect_expansion "macro m(a, &block)\n{{a}}\nend", "m(1) { if }", "1"
+  end
+
   it "treats identifier args as calls unless host.local? says otherwise" do
     expect_expansion "macro m(a)\n{{a.is_a?(Call)}}|{{a.is_a?(Var)}}\nend", "m(foo)", "true|false"
     MacroSpec.normalize(MacroSpec.expand!("macro m(a)\n{{a.is_a?(Call)}}|{{a.is_a?(Var)}}\nend", "m(foo)", host: LocalHost.new)).should eq "false|true"
@@ -201,6 +219,45 @@ describe "Macros::Expander methods" do
   it "supports hash/named-tuple methods" do
     expect_expansion "macro m(**kw)\n{{kw.keys}}|{{kw.values}}|{{kw.has_key?(:a)}}|{{kw.size}}\nend",
       "m(a: 1)", "[a]|[1]|true|1"
+  end
+
+  it "supports NamedTupleLiteral#double_splat and **opts forwarding" do
+    macro_src = "macro m(**opts)\nfoo({{opts.double_splat}})\nend"
+    expect_expansion macro_src, "m()", "foo()"
+    expect_expansion macro_src, "m(a: 1)", "foo(a: 1)"
+    expect_expansion macro_src, %(m(a: 1, b: "hi")), %(foo(a: 1, b: "hi"))
+
+    # Optional trailing string: omitted when empty, appended when non-empty.
+    trailing_src = %(macro m(**opts)\nfoo({{opts.double_splat(", ")}}x: 0)\nend)
+    expect_expansion trailing_src, "m()", "foo(x: 0)"
+    expect_expansion trailing_src, "m(a: 1)", "foo(a: 1, x: 0)"
+    expect_expansion trailing_src, %(m(a: 1, b: "hi")), %(foo(a: 1, b: "hi", x: 0))
+
+    # Return value is a MacroId.
+    expect_expansion "macro m(**opts)\n{{opts.double_splat.is_a?(MacroId)}}|{{opts.double_splat.stringify}}\nend",
+      "m(a: 1)", %(true|"a: 1")
+
+    # `**opts` forwarding syntax dispatches to `double_splat`.
+    fwd_src = "macro m(**opts)\nfoo({{**opts}})\nend"
+    expect_expansion fwd_src, "m()", "foo()"
+    expect_expansion fwd_src, "m(a: 1, b: 2)", "foo(a: 1, b: 2)"
+
+    # Quoted keys: non-identifier keys stay quoted, plain identifier keys unquote.
+    expect_expansion macro_src, %(m("a-b": 1, "c": 2)), %(foo("a-b": 1, c: 2))
+    expect_expansion m(%[{% t = {a: 1} %}{% t["a-b"] = 2 %}foo({{t.double_splat}})]),
+      "m", %(foo(a: 1, "a-b": 2))
+
+    # Argument validation: requires 0..1 StringLiteral arg (even when empty).
+    expect_failure "macro m(**opts)\n{{opts.double_splat(1)}}\nend", "m()", "must be a StringLiteral"
+    expect_failure "macro m(**opts)\n{{opts.double_splat(1)}}\nend", "m(a: 1)", "must be a StringLiteral"
+    expect_failure %(macro m(**opts)\n{{opts.double_splat(",", " ")}}\nend), "m(a: 1)", "wrong number of arguments"
+  end
+
+  it "omits trailing string on empty ArrayLiteral/TupleLiteral#splat" do
+    splat_src = %(macro m(*args, **opts)\nfoo({{args.splat(", ")}}{{opts.double_splat}})\nend)
+    expect_expansion splat_src, "m(a: 1)", "foo(a: 1)"
+    expect_expansion splat_src, "m(1, 2, a: 3)", "foo(1, 2, a: 3)"
+    expect_expansion splat_src, "m(1, 2)", "foo(1, 2, )"
   end
 
   it "supports symbol and char methods" do

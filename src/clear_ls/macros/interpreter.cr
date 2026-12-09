@@ -190,6 +190,19 @@ module ClearLS::Macros
         end
       end
 
+      # Fail closed if the call's arguments contain parse errors (e.g.
+      # keyword named-argument keys like `m(as: 3)` or `m as: 3` that
+      # recover as ERROR nodes). Ignore errors isolated inside the
+      # receiver, method name, or block body.
+      if @call.has_error?
+        recv_node = @call.field(Syntax::Field::Receiver)
+        meth_node = @call.field(Syntax::Field::Method)
+        blk_node = @call.field(Syntax::Field::Block)
+        if @call.error? || @call.children.any? { |c| c != recv_node && c != meth_node && c != blk_node && c.has_error? }
+          fail!("cannot expand macro (parse error in call arguments)", @call, in_caller: true)
+        end
+      end
+
       # Caller arguments.
       positional = [] of Syntax::Node
       named = [] of {String, Syntax::Node}

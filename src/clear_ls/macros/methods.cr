@@ -397,7 +397,7 @@ module ClearLS::Macros
         ArrV.new(elems.dup)
       when "splat"
         suffix = args.first?.try { |v| string_text(v) } || ""
-        MacroIdV.new(elems.map(&.to_s).join(", ") + suffix)
+        MacroIdV.new(elems.empty? ? "" : elems.map(&.to_s).join(", ") + suffix)
       when "splat_index"
         idx = elems.index { |e| e.is_a?(NodeV) && e.desc == "Splat" }
         idx ? NumV.new(idx.to_i64) : NilV.new
@@ -648,9 +648,33 @@ module ClearLS::Macros
       when "map"
         need_block!(name, block, node)
         ArrV.new(entries.map { |e| step!(node); eval_block(block, [MacroIdV.new(e.name), e.value]).as(Value) })
+      when "double_splat"
+        fail!("wrong number of arguments for 'double_splat' (given #{args.size}, expected 0..1)", node) if args.size > 1
+        trailing = ""
+        if arg = args.first?
+          fail!("argument to double_splat must be a StringLiteral, not #{arg.class_desc}", node) unless arg.is_a?(StrV)
+          trailing = arg.value unless entries.empty?
+        end
+        MacroIdV.new(String.build do |io|
+          entries.each_with_index do |e, i|
+            io << ", " if i > 0
+            io << format_named_key(e.name) << ": "
+            e.value.macro_to_s(io)
+          end
+          io << trailing
+        end)
       else
         fail!("unsupported method NamedTupleLiteral##{name}", node)
       end
+    end
+
+    private def format_named_key(name : String) : String
+      unquoted = if name.size >= 2 && name.starts_with?('"') && name.ends_with?('"')
+                   Converter.unescape(name[1..-2])
+                 else
+                   name
+                 end
+      Symbol.quote_for_named_argument(unquoted)
     end
 
     # ------------------------------------------------------------------

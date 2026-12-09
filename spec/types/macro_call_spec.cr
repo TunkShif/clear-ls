@@ -658,4 +658,160 @@ describe "Types::Infer macro expansion — TypeNode and paths (stage 3)" do
     r = infer_expanding(src, 0, Set(String).new, expanded)
     expanded.should be_empty
   end
+
+  it "expands a macro with &block both with and without a block" do
+    src = <<-CR
+      module Q
+        macro m6(*deps, &block)
+          {{deps.size}}
+        end
+      end
+      def foo
+        a = Q.m6(1, 2)
+        b = Q.m6(1, 2) { }
+      end
+      CR
+    r = infer_expanding(src)
+    local_type(r, "a").should eq "Int32"
+    local_type(r, "b").should eq "Int32"
+  end
+end
+
+private def infer_expanding_files(files : Hash(Int32, String), target_file : Int32, line_of_def = 0) : {Types::Infer, HIR::Body, String, Types::TypeTable}
+  parser = Syntax::Parser.new
+  map = Semantics::DefMap.new
+  prelude = parser.parse(PRELUDE)
+  map.add_file(FileId.new(0), Items::Lower.lower(prelude))
+  trees = {0 => prelude}
+  files.each do |id, src|
+    tree = parser.parse(src)
+    map.add_file(FileId.new(id.to_u32), Items::Lower.lower(tree))
+    trees[id] = tree
+  end
+  target_tree = trees[target_file]
+  target_src = files[target_file]
+  table = Types::TypeTable.new(map)
+  defs = [] of Syntax::Node
+  target_tree.root.walk { |n| defs << n if n.kind.method_def?; true }
+  node = defs[line_of_def]
+  ns = map.namespace_at(FileId.new(target_file.to_u32), node.start_byte)
+  self_t = ns == Semantics::DefMap::PROGRAM ? table.unknown : table.named(ns, map[ns].type_params.map { |p| table.type_param(p) })
+  body = HIR::LowerBody.lower(node)
+  ctx = Types::DefContext.new(ns, self_t, map[ns].type_params)
+  inf = Types::Infer.new(body, ctx, table)
+  inf.source_loader = ->(site : Semantics::Site) { spec_def_node_in(trees, site) }
+  inf.summaries = Types::Summaries.new(table)
+  inf.macro_expander = spec_expander(trees, table, map, Set(String).new)
+  inf.file = FileId.new(target_file.to_u32)
+  {inf.with_tree(target_tree).run, body, target_src, table}
+end
+
+describe "Types::Infer private macro visibility" do
+  it "resolves a top-level private macro in the same file but not in another file" do
+    files = {
+      1 => <<-CR,
+        private macro test
+          "from_file_1"
+        end
+        def in_file_1
+          v = test
+          v
+        end
+        CR
+      2 => <<-CR,
+        def in_file_2
+          v = test
+          v
+        end
+        CR
+    }
+    r1 = infer_expanding_files(files, 1)
+    local_type(r1, "v").should eq "String"
+
+    r2 = infer_expanding_files(files, 2)
+    local_type(r2, "v").should eq "?"
+    inf2, body2, src2, _ = r2
+    call = body2.exprs.find { |x| src2.byte_slice(x.range.start, x.range.size) == "test" }.not_nil!
+    inf2.resolve_call(call).kind.should eq Types::ResolutionKind::Unresolved
+  end
+
+  it "does not let another file's top-level private macro shadow an included macro" do
+    files = {
+      1 => <<-CR,
+        module Helpers
+          macro test
+            123
+          end
+        end
+        include Helpers
+        private macro test
+          "private_shadow"
+        end
+        def in_file_1
+          v = test
+          v
+        end
+        CR
+      2 => <<-CR,
+        def in_file_2
+          v = test
+          v
+        end
+        CR
+    }
+    local_type(infer_expanding_files(files, 1), "v").should eq "String"
+    local_type(infer_expanding_files(files, 2), "v").should eq "Int32"
+  end
+
+  it "allows type-member private macros across reopened files, but rejects explicit receivers" do
+    files = {
+      1 => <<-CR,
+        module Q
+          private macro secret
+            42
+          end
+          macro pub_val
+            "ok"
+          end
+        end
+        class C
+          private macro inst_secret
+            99
+          end
+          def same_inst
+            v = inst_secret
+            v
+          end
+        end
+        def same_mod
+          a = Q.secret
+          b = Q.pub_val
+        end
+        CR
+      2 => <<-CR,
+        class C
+          def other_inst
+            v = inst_secret
+            v
+          end
+        end
+        def other_mod
+          a = Q.secret
+          b = Q.pub_val
+        end
+        CR
+    }
+    local_type(infer_expanding_files(files, 1, 0), "v").should eq "Int32"
+    r1_mod = infer_expanding_files(files, 1, 1)
+    local_type(r1_mod, "a").should eq "?"
+    local_type(r1_mod, "b").should eq "String"
+
+    # Reopened class in another file still sees its own private macro.
+    r2_inst = infer_expanding_files(files, 2, 0)
+    local_type(r2_inst, "v").should eq "Int32"
+
+    r2_mod = infer_expanding_files(files, 2, 1)
+    local_type(r2_mod, "a").should eq "?"
+    local_type(r2_mod, "b").should eq "String"
+  end
 end
