@@ -197,6 +197,20 @@ describe "Macros::SpanMap" do
     r2.should eq same_call.range
   end
 
+  it "resizes only CallSite segments that span the whole trigger" do
+    file = FileId.new(5_u32)
+    original = TextRange.new(10_u32, 20_u32)
+    resized = TextRange.new(10_u32, 24_u32)
+    recorder = Macros::SpanRecorder.new
+    recorder.record(0_u32, 1_u32, file, original.start, original.end, Macros::SpanKind::CallSite)
+    recorder.record(1_u32, 2_u32, file, 11_u32, 12_u32, Macros::SpanKind::CallSite)
+    recorder.record(2_u32, 3_u32, file, original.start, original.end, Macros::SpanKind::MacroDef)
+    shifted = recorder.finish(file, original).shift_by_kind(file, 0_i64, 0_i64, {original, resized})
+    shifted.call_range.should eq resized
+    shifted.segments.map { |s| TextRange.new(s.src_start, s.src_end) }
+      .should eq [resized, TextRange.new(11_u32, 12_u32), original]
+  end
+
   it "composes 2-level nested macro expansions back to the real FileId" do
     outer_src = <<-CR
       macro outer(name, &block)
@@ -407,5 +421,43 @@ describe "Macros::SpanMap" do
     res.text.should be_nil
     res.span_map.should be_nil
     res.failure.not_nil!.message.should contain "boom"
+  end
+
+  it "shifts caller segments independently of unmoved macro-def segments" do
+    file = FileId.new(1_u32)
+    other = FileId.new(2_u32)
+    segs = [
+      Macros::SpanSegment.new(0_u32, 4_u32, file, 10_u32, 14_u32, Macros::SpanKind::MacroDef),
+      Macros::SpanSegment.new(4_u32, 8_u32, file, 40_u32, 44_u32, Macros::SpanKind::CallSite),
+      Macros::SpanSegment.new(8_u32, 12_u32, file, 50_u32, 54_u32, Macros::SpanKind::Exact),
+      Macros::SpanSegment.new(12_u32, 16_u32, other, 1_u32, 5_u32, Macros::SpanKind::MacroDef),
+    ]
+    map = Macros::SpanMap.new(file, TextRange.new(100_u32, 120_u32), segs)
+    shifted = map.shift_by_kind(file, 5_i64, 0_i64)
+    shifted.call_range.should eq TextRange.new(105_u32, 125_u32)
+    shifted.segments[0].src_start.should eq 10_u32
+    shifted.segments[0].src_end.should eq 14_u32
+    shifted.segments[0].kind.macro_def?.should be_true
+    shifted.segments[1].src_start.should eq 45_u32
+    shifted.segments[1].src_end.should eq 49_u32
+    shifted.segments[2].src_start.should eq 55_u32
+    shifted.segments[2].src_end.should eq 59_u32
+    shifted.segments[3].should eq segs[3]
+  end
+
+  it "retags synthesized macro-def segments onto the generated macro's real range" do
+    virtual = FileId.new(UInt32::MAX)
+    real = FileId.new(3_u32)
+    segs = [
+      Macros::SpanSegment.new(0_u32, 6_u32, virtual, 0_u32, 6_u32, Macros::SpanKind::MacroDef),
+      Macros::SpanSegment.new(6_u32, 9_u32, real, 20_u32, 23_u32, Macros::SpanKind::CallSite),
+    ]
+    map = Macros::SpanMap.new(real, TextRange.new(20_u32, 23_u32), segs)
+    tagged = map.retag_macro_defs(virtual, real, TextRange.new(80_u32, 100_u32))
+    tagged.segments[0].file.should eq real
+    tagged.segments[0].src_start.should eq 80_u32
+    tagged.segments[0].src_end.should eq 100_u32
+    tagged.segments[0].kind.macro_def?.should be_true
+    tagged.segments[1].should eq segs[1]
   end
 end

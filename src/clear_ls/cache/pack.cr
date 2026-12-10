@@ -9,7 +9,7 @@ module ClearLS::Cache
 
   # Bumped when the pack layout or any payload encoding changes (bump the
   # patch version too: an old pack must never be read by a new binary).
-  SCHEMA = 6_u32
+  SCHEMA = 7_u32
 
   MAGIC = "CLSC".to_slice
 
@@ -275,10 +275,15 @@ module ClearLS::Cache
       str(i.detail)
       bool(i.initializer?)
       u32(i.order)
-      strs(i.includes)
-      u32s(i.include_orders)
-      strs(i.extends)
-      u32s(i.extend_orders)
+      u64(i.body_hash)
+      u32(i.mixins.size.to_u32)
+      i.mixins.each do |m|
+        str(m.path)
+        bool(m.extend)
+        range(m.range)
+        conds(m.conditions)
+        u32(m.order)
+      end
       u32(i.macro_calls.size.to_u32)
       i.macro_calls.each { |mc| macro_call(mc) }
       u32(i.inline_macros.size.to_u32)
@@ -494,13 +499,14 @@ module ClearLS::Cache
       detail = str
       initializer = bool
       order = u32
+      body_hash = u64
       item = Items::Item.new(kind, name, range, name_range, visibility: visibility, origin: origin,
         doc: doc, annotations: annotations, conditions: conditions, header: header,
-        signature: signature, detail: detail, initializer: initializer, order: order)
-      item.includes.concat(strs)
-      item.include_orders.concat(u32s)
-      item.extends.concat(strs)
-      item.extend_orders.concat(u32s)
+        signature: signature, detail: detail, initializer: initializer, order: order,
+        body_hash: body_hash)
+      u32.times do
+        item.mixins << Items::Mixin.new(str!, bool, self.range, conds, u32)
+      end
       u32.times { item.macro_calls << macro_call }
       u32.times { item.inline_macros << inline_macro }
       u32.times { item.children << self.item }

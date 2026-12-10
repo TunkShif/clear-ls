@@ -27,8 +27,9 @@ module ClearLS::Workspace
   # after lowering. Open buffers come from the VFS and override disk.
   #
   # DefMaps are rebuilt from item trees when a file of their view changes
-  # its item fingerprint. Edits inside method bodies keep the fingerprint,
-  # so they do not rebuild them (`#rebuilds` counts rebuilds for tests).
+  # its item fingerprint, or when a macro has reflected a `def` body in
+  # that file and the body text changed. Other edits inside method bodies
+  # keep the fingerprint and do not rebuild (`#rebuilds` counts rebuilds).
   class Index
     record Entry,
       path : String,
@@ -104,14 +105,38 @@ module ClearLS::Workspace
       map_of(@project_view)
     end
 
+    # The project view's DefMap (built on demand, as `#def_map`) and every
+    # other view whose DefMap is already built. Spec and file views are
+    # not built just to list symbols.
+    def each_built_def_map(& : Semantics::DefMap ->) : Nil
+      yield def_map
+      each_view do |view|
+        next if view.same?(@project_view)
+        if map = view.def_map
+          yield map
+        end
+      end
+    end
+
     # DefMap of the view that *file* belongs to.
     def def_map_for(file : FileId) : Semantics::DefMap
-      map_of(view_for(file))
+      view = view_for(file)
+      map = map_of(view)
+      if view.same?(@project_view) && !files_of(view).includes?(file)
+        return map_of(view_for(file))
+      end
+      map
     end
 
     # The project view when *file* is in its closure (or not indexed),
     # else the file's own view.
     def view_for(file : FileId) : View
+      if @project_view.def_map.nil? && @entries.has_key?(file)
+        roots = view_roots(@project_view)
+        # Roots cannot drop out of the closure. For other indexed files,
+        # only the actual program walk can resolve macro-generated requires.
+        map_of(@project_view) unless roots.empty? || roots.includes?(file)
+      end
       return @project_view if files_of(@project_view).includes?(file)
       entry = @entries[file]? || return @project_view
       # A stdlib or shard file outside the project's closure (opened by
@@ -220,7 +245,7 @@ module ClearLS::Workspace
           first = e.requires.first? || next
           files << id if top_helper(first, spec_dir) == helper && Project.find_root(e.path) == root
         end
-        View.new(files.sort_by(&.value))
+        View.new(files.sort_by { |id| @entries[id]?.try(&.path) || "" })
       end
     end
 
@@ -285,7 +310,12 @@ module ClearLS::Workspace
 
     # Files visible in *file*'s view.
     def visible_files(file : FileId) : Set(FileId)
-      files_of(view_for(file))
+      view = view_for(file)
+      if view.same?(@project_view)
+        map_of(view)
+        view = view_for(file)
+      end
+      files_of(view)
     end
 
     private def map_of(view : View) : Semantics::DefMap
@@ -300,11 +330,20 @@ module ClearLS::Workspace
                 end
         builder = make_builder
         map = builder.build(roots, extra)
-        unless builder.visited.subset_of?(visible)
-          updated = visible.dup
-          builder.visited.each { |id| updated << id }
-          view.files = updated
-          visible = updated
+        if view == @library_view
+          unless builder.visited.subset_of?(visible)
+            updated = visible.dup
+            builder.visited.each { |id| updated << id }
+            view.files = updated
+            visible = updated
+          end
+        elsif builder.visited != visible
+          # `visited` is the files the walk actually reached. A require that
+          # exists only in a false reflection branch stays in the static
+          # closure and drops out here. A require emitted by a macro is in
+          # `visited` and was missing from that closure. Roots are visited.
+          view.files = builder.visited.dup
+          visible = view.files.not_nil!
         end
         unless @facts.empty? && @stdlib_facts.empty?
           elapsed = Time.measure do
@@ -617,6 +656,12 @@ module ClearLS::Workspace
       entry = make_entry(path, items)
       old = @entries[state.id]?
       changed = old.nil? || old.fingerprint != entry.fingerprint
+      # A reflected def body is not part of the item fingerprint. Compare
+      # the tracked source text (ranges moved with the new items) before
+      # the positions-only path. Untracked body edits stay on that path.
+      if !changed && old && reflected_def_bodies_changed?(state.id, state.text, old.items, items)
+        changed = true
+      end
       if changed
         if old && !unsaved_changed &&
            old.structural_fingerprint == entry.structural_fingerprint &&
@@ -632,7 +677,7 @@ module ClearLS::Workspace
         # sites share the old items, so move those (no rebuild).
         old = old.not_nil!
         each_map do |m|
-          next if m.expansions.for_file(state.id).empty?
+          remap_reflected_def_bodies(m, state.id, old.items, items)
           Semantics::DefMapBuilder.shift_expansions(m, state.id, old.items, items)
         end
         old.items.move_to(items)
@@ -777,6 +822,62 @@ module ClearLS::Workspace
     def live_map?(map : Semantics::DefMap) : Bool
       each_map { |m| return true if m.same?(map) }
       false
+    end
+
+    # True when a live DefMap reflected a `def` in *file* and that def's
+    # source text (at the range it moved to) no longer matches.
+    private def reflected_def_bodies_changed?(file : FileId, text : String, old_items : Items::ItemTree, new_items : Items::ItemTree) : Bool
+      tracked = {} of TextRange => UInt64
+      each_map do |map|
+        bodies = map.reflected_def_bodies[file]? || next
+        bodies.each { |range, hash| tracked[range] = hash }
+      end
+      return false if tracked.empty?
+
+      moved = {} of TextRange => TextRange
+      old_items.items.each_with_index do |item, i|
+        if neu = new_items.items[i]?
+          collect_moved_ranges(item, neu, moved)
+        end
+      end
+
+      tracked.each do |old_range, hash|
+        # A yielded def can have a real source range without a corresponding
+        # item in the file's tree. Its old offset alone cannot prove it moved
+        # to an identical slice.
+        new_range = moved[old_range]? || return true
+        return true if new_range.end > text.bytesize
+        slice = text.byte_slice(new_range.start, new_range.size)
+        return true if StableHash.hash(slice) != hash
+      end
+      false
+    end
+
+    # A positions-only edit moves a reflected def without changing its
+    # body. The next edit inside that body is matched by the new range.
+    private def remap_reflected_def_bodies(map : Semantics::DefMap, file : FileId, old_items : Items::ItemTree, new_items : Items::ItemTree) : Nil
+      bodies = map.reflected_def_bodies[file]? || return
+      return if bodies.empty?
+      moved = {} of TextRange => TextRange
+      old_items.items.each_with_index do |item, i|
+        if neu = new_items.items[i]?
+          collect_moved_ranges(item, neu, moved)
+        end
+      end
+      updated = {} of TextRange => UInt64
+      bodies.each do |range, hash|
+        updated[moved[range]? || range] = hash
+      end
+      map.reflected_def_bodies[file] = updated
+    end
+
+    private def collect_moved_ranges(old_item : Items::Item, new_item : Items::Item, moved : Hash(TextRange, TextRange)) : Nil
+      moved[old_item.range] = new_item.range
+      old_item.children.each_with_index do |child, i|
+        if neu = new_item.children[i]?
+          collect_moved_ranges(child, neu, moved)
+        end
+      end
     end
 
     private def each_view(& : View ->) : Nil

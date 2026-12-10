@@ -288,6 +288,7 @@ describe "IDE integration with ExpansionStore" do
         "def answer; 42; end\nclass Inner; end",
         Macros::SpanMap.new(file, dsl_call_range),
         root_items: [answer_item, inner_item],
+        owner_ns: foo_id,
       )
       answer_item.expansion = {exp2.id, TextRange.new(0_u32, 19_u32)}
       inner_item.expansion = {exp2.id, TextRange.new(20_u32, 36_u32)}
@@ -496,5 +497,176 @@ describe "IDE integration with ExpansionStore" do
     hints.any? { |h| h.offset == name_end && h.label == " : String" }.should be_true
     # Synthesized macro ivar does NOT attach a bogus hint to `DSL.define_ivar`.
     hints.any? { |h| h.offset == dsl_range.end }.should be_false
+  end
+end
+
+describe "document and workspace symbols after expansion" do
+  it "keeps raw and generated fallback symbols hidden across positions-only and DSL edits" do
+    src = <<-CR
+      macro dsl(&block)
+        {{yield}}
+      end
+
+      dsl do
+        def body
+          321
+        end
+      end
+
+      class Host
+        {% if @type.class? %}
+          def from_true
+            1
+          end
+        {% else %}
+          def from_false
+            2
+          end
+        {% end %}
+      end
+
+      macro getter(name)
+        def {{name.id}}_custom
+          1
+        end
+      end
+
+      class Box
+        getter title
+      end
+
+      macro wrap
+        {% verbatim do %}
+          class Nested
+            getter nested_title
+            {% if @type.module? %}
+              def nested_ghost; end
+            {% end %}
+          end
+        {% end %}
+      end
+      wrap
+      CR
+    with_temp_project({
+      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr" => src,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      index = Workspace::Index.new(proj, vfs)
+      index.load(workers: 1)
+      app = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app)
+      map = index.def_map
+      padded = "# Before the suppressed calls.\n\n" + src
+      [src, padded, padded.sub("321", "321 + 123")].each_with_index do |text, version|
+        state = vfs.open(uri, text, (version + 1).to_i64)
+        index.update(state).should be_false
+        index.def_map.should be map
+        syms = IDE::Analysis.new(state, index).document_symbols
+        syms.find! { |s| s.name == "Host" }.children.map(&.name).should eq ["from_true"]
+        syms.find! { |s| s.name == "Box" }.children.map(&.name).should eq ["title_custom"]
+        syms.find! { |s| s.name == "Nested" }.children.map(&.name).should eq ["nested_title_custom"]
+
+        names = IDE::Analysis.workspace_symbols([index], "").map(&.name)
+        %w(from_true title_custom nested_title_custom).each { |name| names.should contain(name) }
+        %w(from_false title nested_title nested_ghost).each { |name| names.should_not contain(name) }
+      end
+      index.rebuilds.should eq 1
+    end
+  end
+
+  it "finds macro-generated types from a built spec view" do
+    with_temp_project({
+      "shard.yml"           => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr"          => "class App\nend\n",
+      "spec/spec_helper.cr" => "class SpecHelper\nend\n",
+      "spec/gen_spec.cr"    => <<-CR,
+        require "./spec_helper"
+        macro make_spec_type
+          class SpecOnlyType
+          end
+        end
+        make_spec_type
+        CR
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      index = Workspace::Index.new(proj, vfs)
+      index.load(workers: 1)
+      spec_id = vfs.id_for(VFS.uri_for(File.join(root, "spec/gen_spec.cr")))
+      index.def_map.lookup_path("SpecOnlyType").should be_nil
+      index.def_map_for(spec_id).lookup_path("SpecOnlyType").should_not be_nil
+      found = IDE::Analysis.workspace_symbols([index], "SpecOnlyType")
+      found.map(&.name).should eq ["SpecOnlyType"]
+    end
+  end
+
+  it "attributes sibling classes from one macro call to their own owners" do
+    src = <<-CR
+        class BaseA
+          # Alpha doc.
+          def foo
+          end
+        end
+
+        class BaseB
+          # Beta doc.
+          def foo
+          end
+        end
+
+        class Host
+          macro emit
+            class A < BaseA
+              def foo
+                1
+              end
+            end
+            class B < BaseB
+              def foo
+                2
+              end
+            end
+          end
+          emit
+        end
+        CR
+    with_temp_project({
+      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr" => src,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      index = Workspace::Index.new(proj, vfs)
+      index.load(workers: 1)
+      map = index.def_map
+      host = map.lookup_path("Host").not_nil!
+      a = map.lookup_path("Host::A").not_nil!
+      b = map.lookup_path("Host::B").not_nil!
+      a_foo = map.lookup_member(a, "foo").first
+      b_foo = map.lookup_member(b, "foo").first
+      a_doc = IDE::Docs.for(map, a_foo).not_nil!
+      b_doc = IDE::Docs.for(map, b_foo).not_nil!
+      a_doc.should contain("Alpha doc.")
+      a_doc.should contain("BaseA")
+      b_doc.should contain("Beta doc.")
+      b_doc.should contain("BaseB")
+      a_doc.should_not eq b_doc
+
+      exp = map.expansions.expansions.find! { |e| e.macro_name == "emit" }
+      exp.owner_ns.should eq host
+
+      ws_a = IDE::Analysis.workspace_symbols([index], "A").find! { |s| s.name == "A" }
+      ws_a.container.should eq "Host"
+      ws_b = IDE::Analysis.workspace_symbols([index], "B").find! { |s| s.name == "B" }
+      ws_b.container.should eq "Host"
+      # Both defs share the call's name range, so the symbol index keeps one.
+      # Its container is still `Host::A` or `Host::B` from `exp.owner_ns`.
+      foos = IDE::Analysis.workspace_symbols([index], "foo").select { |s| s.container.try(&.starts_with?("Host::")) }
+      containers = foos.map { |s| s.container || "" }.uniq
+      containers.empty?.should be_false
+      containers.each { |c| ["Host::A", "Host::B"].includes?(c).should be_true }
+    end
   end
 end

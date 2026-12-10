@@ -13,10 +13,10 @@ module ClearLS::Macros
         return interpret_id(recv)
       when "stringify"
         no_args!(name, args, node)
-        return StrV.new(recv.to_s)
+        return StrV.new(format_value(recv))
       when "symbolize"
         no_args!(name, args, node)
-        return SymV.new(recv.to_s)
+        return SymV.new(format_value(recv))
       when "class_name"
         no_args!(name, args, node)
         return MacroIdV.new(recv.class_desc)
@@ -120,7 +120,7 @@ module ClearLS::Macros
     end
 
     private def interpret_id(recv : Value) : Value
-      text = recv.to_macro_id
+      text = recv.is_a?(CharV) ? check_string_size(recv.value.to_s) : string_text(recv)
       case recv
       when NodeV
         if from_caller?(recv.node) && recv.node.text == text
@@ -201,10 +201,10 @@ module ClearLS::Macros
 
     private def string_text(v : Value) : String
       case v
-      when StrV     then v.value
-      when SymV     then v.name
-      when MacroIdV then v.text
-      else               v.to_s
+      when StrV     then check_string_size(v.value)
+      when SymV     then check_string_size(v.name)
+      when MacroIdV then check_string_size(v.text)
+      else               format_value(v)
       end
     end
 
@@ -217,11 +217,24 @@ module ClearLS::Macros
       case name
       when "size", "bytesize" then NumV.new(s.size.to_i64)
       when "empty?"           then BoolV.new(s.empty?)
-      when "+"                then StrV.new(s + str0.call)
+      when "+"
+        rhs = str0.call
+        fail!("macro expansion exceeded #{@max_output} bytes", node) if s.bytesize.to_i64 + rhs.bytesize.to_i64 > @max_output
+        StrV.new(s + rhs)
       when "*"
         n = arg0.call
-        n.is_a?(NumV) ? StrV.new(s * n.num.to_i) : fail!("unsupported argument for '*'", node)
-      when "<<"  then StrV.new(s + str0.call)
+        fail!("unsupported argument for '*'", node) unless n.is_a?(NumV)
+        count = n.num.to_i64
+        fail!("negative count for '*'", node) if count < 0
+        bytes = s.bytesize.to_i64
+        if bytes > 0 && count > @max_output.to_i64 // bytes
+          fail!("macro expansion exceeded #{@max_output} bytes", node)
+        end
+        StrV.new(bytes == 0 || count == 0 ? "" : s * count.to_i)
+      when "<<"
+        rhs = str0.call
+        fail!("macro expansion exceeded #{@max_output} bytes", node) if s.bytesize.to_i64 + rhs.bytesize.to_i64 > @max_output
+        StrV.new(s + rhs)
       when "<=>" then NumV.new((s <=> str0.call).to_i64)
       when "<"   then BoolV.new(s < str0.call)
       when "<="  then BoolV.new(s <= str0.call)
@@ -272,7 +285,9 @@ module ClearLS::Macros
         end
       when "strip" then mk.call(s.strip)
       when "ljust", "rjust"
-        n = args[0]?.try(&.as?(NumV)).try(&.num.to_i) || 0
+        raw = args[0]?.try(&.as?(NumV)).try(&.num.to_i64) || 0_i64
+        fail!("macro expansion exceeded #{@max_output} bytes", node) if raw > @max_output
+        n = raw <= 0 ? 0 : raw.to_i
         pad = args[1]?.try { |v| string_text(v).each_char.first? || ' ' } || ' '
         name == "ljust" ? StrV.new(s.ljust(n, pad)) : StrV.new(s.rjust(n, pad))
       when "lstrip"  then mk.call(s.lstrip)
@@ -339,8 +354,17 @@ module ClearLS::Macros
       when "ord", "to_i" then NumV.new(c.ord.to_i64)
       when "upcase"      then CharV.new(c.upcase)
       when "downcase"    then CharV.new(c.downcase)
-      when "+"           then str = args.first?; str.is_a?(NumV) ? CharV.new((c.ord + str.num.to_i).chr) : StrV.new(c.to_s + str.to_s)
-      else                    fail!("unsupported method CharLiteral##{name}", node)
+      when "+"
+        str = args.first?
+        if str.is_a?(NumV)
+          CharV.new((c.ord + str.num.to_i).chr)
+        else
+          buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+          buf << c
+          str.try(&.macro_to_s(buf))
+          StrV.new(buf.to_s)
+        end
+      else fail!("unsupported method CharLiteral##{name}", node)
       end
     end
 
@@ -377,10 +401,12 @@ module ClearLS::Macros
         args[1]
       when "<<", "push"
         fail!("wrong number of arguments for '#{name}'", node) unless args.size == 1
+        fail_collection!(elems.size.to_i64 + 1, node)
         elems << args[0]
         recv
       when "unshift"
         fail!("wrong number of arguments for 'unshift'", node) unless args.size == 1
+        fail_collection!(elems.size.to_i64 + 1, node)
         elems.unshift(args[0])
         recv
       when "clear"
@@ -390,25 +416,38 @@ module ClearLS::Macros
       when "+"
         other = args.first? || fail!("wrong number of arguments for '+'", node)
         fail!("can't add #{other.class_desc}", node) unless other.is_a?(ArrV) || other.is_a?(TupV)
-        wrap.call(elems + elems_of(other))
+        other_elems = elems_of(other)
+        fail_collection!(elems.size.to_i64 + other_elems.size.to_i64, node)
+        wrap.call(elems + other_elems)
       when "-"
         other = args.first? || fail!("wrong number of arguments for '-'", node)
         other_elems = elems_of(other)
         wrap.call(elems.reject { |e| other_elems.any? { |o| Macros.value_equals?(e, o) } })
       when "*"
         n = args.first?
-        n.is_a?(NumV) ? wrap.call(elems * n.num.to_i) : fail!("unsupported argument for '*'", node)
+        fail!("unsupported argument for '*'", node) unless n.is_a?(NumV)
+        count = n.num.to_i64
+        fail!("negative count for '*'", node) if count < 0
+        width = elems.size.to_i64
+        if width > 0 && count > MAX_COLLECTION_SIZE.to_i64 // width
+          fail!("macro collection exceeded #{MAX_COLLECTION_SIZE} elements", node)
+        end
+        if width == 0 || count == 0
+          wrap.call([] of Value)
+        else
+          wrap.call(elems * count.to_i)
+        end
       when "includes?"
         a = args.first?
         BoolV.new(a ? elems.any? { |e| Macros.value_equals?(e, a) } : false)
       when "join"
         sep = args.first?.try { |v| string_text(v) } || ", "
-        StrV.new(elems.map(&.to_s).join(sep))
+        StrV.new(format_elements(elems, sep, "", node))
       when "to_a"
         ArrV.new(elems.dup)
       when "splat"
         suffix = args.first?.try { |v| string_text(v) } || ""
-        MacroIdV.new(elems.empty? ? "" : elems.map(&.to_s).join(", ") + suffix)
+        MacroIdV.new(elems.empty? ? "" : format_elements(elems, ", ", suffix, node))
       when "splat_index"
         idx = elems.index { |e| e.is_a?(NodeV) && e.desc == "Splat" }
         idx ? NumV.new(idx.to_i64) : NilV.new
@@ -508,13 +547,26 @@ module ClearLS::Macros
         wrap.call(elems.reverse)
       when "flatten"
         flat = [] of Value
-        flatten_into(elems, flat)
+        flatten_into(elems, flat, node, Set(UInt64).new)
         wrap.call(flat)
       when "first?"
         elems.first? || NilV.new
       else
         fail!("unsupported method #{recv.class_desc}##{name}", node)
       end
+    end
+
+    private def format_elements(elems : Array(Value), sep : String, suffix : String, node : Syntax::Node?) : String
+      # Use one buffer so element, separator, and suffix bytes all count
+      # against the same limit.
+      buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+      elems.each_with_index do |e, i|
+        step!(node)
+        buf << sep unless i.zero?
+        e.macro_to_s(buf)
+      end
+      buf << suffix
+      buf.to_s
     end
 
     private def sort_key(v : Value, node : Syntax::Node?) : {Float64, String}
@@ -528,11 +580,25 @@ module ClearLS::Macros
       elems.sort_by! { |e| sort_key(e, node) }
     end
 
-    private def flatten_into(elems : Array(Value), dest : Array(Value)) : Nil
+    private def fail_collection!(size : Int64, node : Syntax::Node?) : Nil
+      if size > MAX_COLLECTION_SIZE
+        fail!("macro collection exceeded #{MAX_COLLECTION_SIZE} elements", node)
+      end
+    end
+
+    private def flatten_into(elems : Array(Value), dest : Array(Value), node : Syntax::Node?, seen : Set(UInt64), depth : Int32 = 0) : Nil
+      fail!("macro value nesting exceeded #{Macros::MAX_WALK_DEPTH}", node) if depth > Macros::MAX_WALK_DEPTH
       elems.each do |e|
+        step!(node)
         if e.is_a?(ArrV) || e.is_a?(TupV)
-          flatten_into(elems_of(e), dest)
+          fail!("cyclic macro value", node) unless seen.add?(e.object_id)
+          begin
+            flatten_into(elems_of(e), dest, node, seen, depth + 1)
+          ensure
+            seen.delete(e.object_id)
+          end
         else
+          fail_collection!(dest.size.to_i64 + 1, node)
           dest << e
         end
       end
@@ -666,14 +732,15 @@ module ClearLS::Macros
           fail!("argument to double_splat must be a StringLiteral, not #{arg.class_desc}", node) unless arg.is_a?(StrV)
           trailing = arg.value unless entries.empty?
         end
-        MacroIdV.new(String.build do |io|
-          entries.each_with_index do |e, i|
-            io << ", " if i > 0
-            io << format_named_key(e.name) << ": "
-            e.value.macro_to_s(io)
-          end
-          io << trailing
-        end)
+        buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+        entries.each_with_index do |e, i|
+          step!(node)
+          buf << ", " if i > 0
+          buf << format_named_key(e.name) << ": "
+          e.value.macro_to_s(buf)
+        end
+        buf << trailing
+        MacroIdV.new(buf.to_s)
       else
         fail!("unsupported method NamedTupleLiteral##{name}", node)
       end

@@ -615,4 +615,228 @@ describe DeclHost do
     map.declare_namespace(f0, reopen_base)
     DeclHost.validate_reads?(h_ann.reads, map, flags, ver, ann_loader).should be_false
   end
+
+  it "reflects the last extended module first, including same-name methods" do
+    file = FileId.new(0_u32)
+    src = <<-CR
+      module A
+        def from_a; end
+        def shared; 1; end
+      end
+      module B
+        def from_b; end
+        def shared; 2; end
+      end
+      class C
+        extend A
+        extend B
+        def self.own; end
+      end
+      CR
+    trees, loader = parse_and_loader({file => src})
+    map = DefMap.new
+    map.add_file(file, Items::Lower.lower(trees[file]))
+    id = map.lookup_path("C").not_nil!
+    host = DeclHost.new(map, id, file, node_loader: loader)
+    res = expand_snippet("macro m\n{{@type.class.all_methods.map(&.name).join(\",\")}}\nend", "m", host, file)
+    res.ok?.should be_true, res.failure.try(&.message)
+    res.text.not_nil!.strip.should eq %("own,from_b,shared,from_a,shared")
+    named = DeclTypeRef.member_sites(map, id, true, "shared", method: true)
+    named.map { |site| loader.call(site).not_nil!.text }.should eq ["def shared; 2; end", "def shared; 1; end"]
+  end
+
+  it "matches Crystal 1.22.2 method and constant reflection" do
+    f0 = FileId.new(0_u32)
+    src = <<-CR
+      module M1
+        def from_m1; end
+      end
+
+      module M
+        include M1
+        def from_m; end
+        def self.only_class; end
+        macro mod_macro; end
+      end
+
+      class Base
+        extend M
+        def self.base_cls; end
+        BASE_CONST = 1
+        class Nested; end
+      end
+
+      class C < Base
+        extend M
+        def self.own; end
+        def inst; end
+        macro marker; end
+        LOCAL = 2
+        class LocalType; end
+      end
+
+      class D < Base
+      end
+
+      class E
+        include M
+      end
+      CR
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    c = map.lookup_path("C").not_nil!
+    base = map.lookup_path("Base").not_nil!
+    d = map.lookup_path("D").not_nil!
+    e = map.lookup_path("E").not_nil!
+
+    host = DeclHost.new(map, c, f0, node_loader: loader)
+    res = expand_snippet(<<-CR, "reflect_c", host, f0)
+      macro reflect_c
+        inst_methods={{@type.methods.map(&.name).join(",")}}
+        inst_all={{@type.all_methods.map(&.name).join(",")}}
+        has_inst={{@type.has_method?(:inst)}}
+        has_marker={{@type.has_method?(:marker)}}
+        cls_methods={{@type.class.methods.map(&.name).join(",")}}
+        cls_all={{@type.class.all_methods.map(&.name).join(",")}}
+        has_from_m={{@type.class.has_method?(:from_m)}}
+        has_from_m1={{@type.class.has_method?(:from_m1)}}
+        has_only_class={{@type.class.has_method?(:only_class)}}
+        has_base_cls={{@type.class.has_method?(:base_cls)}}
+        has_own={{@type.class.has_method?(:own)}}
+        cls_has_marker={{@type.class.has_method?(:marker)}}
+        has_base_const={{@type.has_constant?(:BASE_CONST)}}
+        has_local={{@type.has_constant?(:LOCAL)}}
+        has_local_type={{@type.has_constant?(:LocalType)}}
+        has_nested={{@type.has_constant?(:Nested)}}
+      end
+      CR
+    res.ok?.should be_true, res.failure.try(&.message)
+    out = res.text.not_nil!
+    out.should contain %(inst_methods="inst")
+    out.should contain %(inst_all="inst")
+    out.should contain "has_inst=true"
+    out.should contain "has_marker=false"
+    # `extend` contributes instance methods to the metaclass's all_methods
+    # and has_method?, not to methods (Crystal 1.22.2).
+    out.should contain %(cls_methods="own")
+    out.should contain %(cls_all="own,from_m,from_m1,base_cls")
+    out.should contain "has_from_m=true"
+    out.should contain "has_from_m1=true"
+    out.should contain "has_only_class=false"
+    out.should contain "has_base_cls=true"
+    out.should contain "has_own=true"
+    out.should contain "cls_has_marker=false"
+    out.should contain "has_base_const=false"
+    out.should contain "has_local=true"
+    out.should contain "has_local_type=true"
+    out.should contain "has_nested=false"
+
+    base_host = DeclHost.new(map, base, f0, node_loader: loader)
+    base_res = expand_snippet(<<-CR, "reflect_base", base_host, f0)
+      macro reflect_base
+        has_base_const={{@type.has_constant?(:BASE_CONST)}}
+        has_nested={{@type.has_constant?(:Nested)}}
+      end
+      CR
+    base_res.ok?.should be_true, base_res.failure.try(&.message)
+    base_res.text.not_nil!.should contain "has_base_const=true"
+    base_res.text.not_nil!.should contain "has_nested=true"
+
+    d_host = DeclHost.new(map, d, f0, node_loader: loader)
+    d_res = expand_snippet(<<-CR, "reflect_d", d_host, f0)
+      macro reflect_d
+        cls_methods={{@type.class.methods.map(&.name).join(",")}}
+        cls_all={{@type.class.all_methods.map(&.name).join(",")}}
+        has_from_m={{@type.class.has_method?(:from_m)}}
+        has_base_cls={{@type.class.has_method?(:base_cls)}}
+      end
+      CR
+    d_res.ok?.should be_true, d_res.failure.try(&.message)
+    d_out = d_res.text.not_nil!
+    d_out.should contain %(cls_methods="")
+    d_out.should contain %(cls_all="base_cls,from_m,from_m1")
+    d_out.should contain "has_from_m=true"
+    d_out.should contain "has_base_cls=true"
+
+    e_host = DeclHost.new(map, e, f0, node_loader: loader)
+    e_res = expand_snippet(<<-CR, "reflect_e", e_host, f0)
+      macro reflect_e
+        inst_methods={{@type.methods.map(&.name).join(",")}}
+        inst_all={{@type.all_methods.map(&.name).join(",")}}
+        has_from_m={{@type.has_method?(:from_m)}}
+        cls_has_from_m={{@type.class.has_method?(:from_m)}}
+        cls_all={{@type.class.all_methods.map(&.name).join(",")}}
+      end
+      CR
+    e_res.ok?.should be_true, e_res.failure.try(&.message)
+    e_out = e_res.text.not_nil!
+    e_out.should contain %(inst_methods="")
+    e_out.should contain %(inst_all="from_m,from_m1")
+    e_out.should contain "has_from_m=true"
+    e_out.should contain "cls_has_from_m=false"
+    e_out.should contain %(cls_all="")
+  end
+
+  it "invalidates path and type-ref digests when a generic parameter is renamed" do
+    f0 = FileId.new(0_u32)
+    src = <<-CR
+      class Box(T)
+      end
+      class Child < Box(T)
+      end
+      class Holder
+        class Box(T)
+        end
+      end
+      CR
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    box = map.lookup_path("Box").not_nil!
+    child = map.lookup_path("Child").not_nil!
+    holder = map.lookup_path("Holder").not_nil!
+    nested = map.lookup_path("Holder::Box").not_nil!
+    flags = Set(String).new
+
+    path_host = DeclHost.new(map, child, f0, node_loader: loader)
+    path_ref = path_host.resolve_path("Box").as(DeclTypeRef)
+    path_ref.to_s.should eq "Box(T)"
+    DeclHost.validate_reads?(path_host.reads, map, flags, nil, loader).should be_true
+
+    super_host = DeclHost.new(map, child, f0, node_loader: loader)
+    super_res = expand_snippet("macro m\n{{@type.superclass}}\nend", "m", super_host, f0)
+    super_res.ok?.should be_true, super_res.failure.try(&.message)
+    super_res.text.not_nil!.should contain "Box(T)"
+    DeclHost.validate_reads?(super_host.reads, map, flags, nil, loader).should be_true
+
+    anc_host = DeclHost.new(map, child, f0, node_loader: loader)
+    anc_res = expand_snippet("macro m\n{{@type.ancestors.first}}\nend", "m", anc_host, f0)
+    anc_res.ok?.should be_true, anc_res.failure.try(&.message)
+    anc_res.text.not_nil!.should contain "Box(T)"
+    DeclHost.validate_reads?(anc_host.reads, map, flags, nil, loader).should be_true
+
+    const_host = DeclHost.new(map, holder, f0, node_loader: loader)
+    const_res = expand_snippet("macro m\n{{@type.constant(:Box)}}\nend", "m", const_host, f0)
+    const_res.ok?.should be_true, const_res.failure.try(&.message)
+    const_res.text.not_nil!.should contain "Holder::Box(T)"
+    DeclHost.validate_reads?(const_host.reads, map, flags, nil, loader).should be_true
+
+    map[box].type_params[0] = "U"
+    map[nested].type_params[0] = "U"
+    DeclHost.validate_reads?(path_host.reads, map, flags, nil, loader).should be_false
+    DeclHost.validate_reads?(super_host.reads, map, flags, nil, loader).should be_false
+    DeclHost.validate_reads?(anc_host.reads, map, flags, nil, loader).should be_false
+    DeclHost.validate_reads?(const_host.reads, map, flags, nil, loader).should be_false
+
+    again = DeclHost.new(map, child, f0, node_loader: loader)
+    again.resolve_path("Box").as(DeclTypeRef).to_s.should eq "Box(U)"
+    DeclHost.validate_reads?(again.reads, map, flags, nil, loader).should be_true
+    fresh = expand_snippet("macro m\n{{@type.superclass}} {{@type.ancestors.first}}\nend", "m", DeclHost.new(map, child, f0, node_loader: loader), f0)
+    fresh.ok?.should be_true, fresh.failure.try(&.message)
+    fresh.text.not_nil!.should contain "Box(U)"
+    nested_text = expand_snippet("macro m\n{{@type.constant(:Box)}}\nend", "m", DeclHost.new(map, holder, f0, node_loader: loader), f0)
+    nested_text.ok?.should be_true, nested_text.failure.try(&.message)
+    nested_text.text.not_nil!.should contain "Holder::Box(U)"
+  end
 end

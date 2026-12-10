@@ -815,3 +815,65 @@ describe "Types::Infer private macro visibility" do
     local_type(r2_mod, "b").should eq "String"
   end
 end
+
+describe "Types::Summaries expansion file key" do
+  it "does not collide when two files expand one public wrapper to different private macros" do
+    files = {
+      1 => <<-CR,
+        private macro hidden
+          1
+        end
+        macro wrapper
+          hidden
+        end
+        def use1
+          v = wrapper
+          v
+        end
+        CR
+      2 => <<-CR,
+        private macro hidden
+          "s"
+        end
+        def use2
+          v = wrapper
+          v
+        end
+        CR
+    }
+    parser = Syntax::Parser.new
+    map = Semantics::DefMap.new
+    prelude = parser.parse(PRELUDE)
+    map.add_file(FileId.new(0), Items::Lower.lower(prelude))
+    trees = {0 => prelude}
+    files.each do |id, src|
+      tree = parser.parse(src)
+      map.add_file(FileId.new(id.to_u32), Items::Lower.lower(tree))
+      trees[id] = tree
+    end
+    table = Types::TypeTable.new(map)
+    summaries = Types::Summaries.new(table)
+    run = ->(target : Int32) do
+      target_tree = trees[target]
+      defs = [] of Syntax::Node
+      target_tree.root.walk { |n| defs << n if n.kind.method_def?; true }
+      node = defs[0]
+      ns = map.namespace_at(FileId.new(target.to_u32), node.start_byte)
+      self_t = ns == Semantics::DefMap::PROGRAM ? table.unknown : table.named(ns)
+      body = HIR::LowerBody.lower(node)
+      ctx = Types::DefContext.new(ns, self_t, map[ns].type_params)
+      inf = Types::Infer.new(body, ctx, table)
+      inf.source_loader = ->(site : Semantics::Site) { spec_def_node_in(trees, site) }
+      inf.summaries = summaries
+      inf.macro_expander = spec_expander(trees, table, map, Set(String).new)
+      inf.file = FileId.new(target.to_u32)
+      inf.with_tree(target_tree).run
+      b = body.bindings.select(&.name.== "v").last
+      table.to_s(inf.binding_type(b.id))
+    end
+
+    run.call(1).should eq "Int32"
+    run.call(2).should eq "String"
+    run.call(1).should eq "Int32"
+  end
+end

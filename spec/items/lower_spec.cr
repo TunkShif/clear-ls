@@ -19,6 +19,103 @@ private def find(tree : ItemTree, name : String) : Item
 end
 
 describe Lower do
+  it "keeps a standalone splice in a flag branch with an unrelated later parse error" do
+    src = <<-CR
+      {% if flag?(:demo) %}
+        {{ "def ok; end".id }}
+        def broken(
+      {% end %}
+      CR
+    tree = items_of(src)
+    tree.inline_macros.map(&.kind).should eq [InlineKind::Expression]
+    inline = tree.inline_macros.first
+    Cond.all(inline.conditions, Set{"demo"}).should be_true
+    Cond.all(inline.conditions, Set(String).new).should be_false
+    src.byte_slice(inline.range.start, inline.range.size).should eq %({{ "def ok; end".id }})
+  end
+
+  it "does not record a recovered def name as a standalone splice in a flag branch" do
+    ["", "(x)", "_custom"].each do |suffix|
+      src = <<-CR
+        {% if flag?(:demo) %}
+          def {{name.id}}#{suffix}
+          end
+          {{ "def ok; end".id }}
+        {% end %}
+        CR
+      tree = items_of(src)
+      tree.inline_macros.map(&.kind).should eq [InlineKind::Expression]
+      range = tree.inline_macros.first.range
+      src.byte_slice(range.start, range.size).should eq %({{ "def ok; end".id }})
+    end
+  end
+
+  it "stores type-body include and extend with path, range, guard, and order" do
+    t = items_of(<<-CR)
+      class C
+        {% if flag?(:linux) %}
+          include A
+        {% else %}
+          extend B
+        {% end %}
+      end
+      CR
+    c = find(t, "C")
+    c.includes.should eq ["A"]
+    c.extends.should eq ["B"]
+    c.include_orders.should eq [c.mixins[0].order]
+    c.extend_orders.should eq [c.mixins[1].order]
+    c.mixins.map(&.path).should eq ["A", "B"]
+    c.mixins.map(&.extend).should eq [false, true]
+    c.mixins[0].conditions.map(&.to_s).should eq ["flag?(:linux)"]
+    c.mixins[1].conditions.map(&.to_s).should eq ["!flag?(:linux)"]
+    c.range.covers?(c.mixins[0].range).should be_true
+    c.range.covers?(c.mixins[1].range).should be_true
+    (c.mixins[0].range == c.mixins[1].range).should be_false
+  end
+
+  it "lowers type-body fragments when owner_kind is set and drops them at the top level" do
+    src = <<-CR
+      @x : Int32 = 1
+      @@c : String
+      def f
+        @y = 2
+      end
+      def initialize(@z : Bool)
+      end
+      forward_missing_to @inner
+      getter name : String
+      include M
+      Red
+      CR
+    typed = Lower.lower(Syntax::Parser.new.parse(src), ItemKind::Class)
+    find(typed, "@x").detail.should eq "Int32"
+    find(typed, "@@c").kind.should eq ItemKind::ClassVar
+    find(typed, "@@c").detail.should eq "String"
+    find(typed, "@y").origin.should eq Origin::Assigned
+    find(typed, "@y").detail.should eq "2"
+    find(typed, "@z").origin.should eq Origin::Param
+    find(typed, "@z").detail.should eq ": Bool"
+    find(typed, "method_missing").detail.should eq "@inner"
+    find(typed, "@name").kind.should eq ItemKind::InstanceVar
+    typed.mixins.map(&.path).should eq ["M"]
+
+    top = Lower.lower(Syntax::Parser.new.parse(src))
+    names = [] of String
+    top.each_item { |i| names << i.name }
+    names.should_not contain "@x"
+    names.should_not contain "@@c"
+    names.should_not contain "@y"
+    names.should_not contain "@z"
+    names.should_not contain "method_missing"
+    names.should_not contain "@name"
+    top.mixins.map(&.path).should eq ["M"]
+
+    enum_frag = Lower.lower(Syntax::Parser.new.parse("Red\nGreen = 2\n"), ItemKind::Enum)
+    enum_frag.items.map(&.name).should eq ["Red", "Green"]
+    Lower.lower(Syntax::Parser.new.parse("Red\n")).items.should be_empty
+  end
+
   it "guards the rest of a file with the negated `skip_file` condition" do
     flags = Set{"linux", "unix", "x86_64"}
     t = items_of(<<-CR)
@@ -730,6 +827,29 @@ describe Lower do
     find(t, "L").conditions.map(&.has_unknown?).should eq [false]
   end
 
+  it "records a standalone {{ }} inside a pure-flag {% if %} and not a name splice" do
+    src = <<-CR
+      {% if flag?(:linux) %}
+        {{ "def from_flag; end".id }}
+      {% end %}
+      class F
+        {% begin %}
+          def {{name.id}}(x)
+          end
+        {% end %}
+        def ok; end
+      end
+      CR
+    t = items_of(src)
+    exprs = t.inline_macros.select(&.kind.expression?)
+    exprs.size.should eq 1
+    src.byte_slice(exprs[0].range.start, exprs[0].range.size).should contain("from_flag")
+    find(t, "F").inline_macros.map(&.kind).should eq [InlineKind::Begin]
+    names = [] of String
+    t.each_item { |i| names << i.name }
+    names.should eq ["F", "ok"]
+  end
+
   it "records {% for %} and {% %} nested in a pure-flag {% if %} in source order" do
     linux = Items.flags_for_triple("x86_64-unknown-linux-gnu")
     t = items_of(<<-CR)
@@ -903,6 +1023,25 @@ describe "ItemTree#fingerprint" do
     items_of("\n\n" + base).fingerprint.should eq a
   end
 
+  it "changes when only a macro body changes, and ignores def bodies" do
+    macro_a = items_of("macro m\n  def alpha; end\nend\n")
+    macro_b = items_of("macro m\n  def beta; end\nend\n")
+    macro_a.items[0].kind.macro?.should be_true
+    macro_a.items[0].body_hash.should_not eq 0_u64
+    macro_a.items[0].body_hash.should_not eq macro_b.items[0].body_hash
+    macro_a.fingerprint.should_not eq macro_b.fingerprint
+    macro_a.structural_fingerprint.should_not eq macro_b.structural_fingerprint
+
+    empty = items_of("macro m; end\n")
+    empty.items[0].body_hash.should_not eq 0_u64
+    empty.items[0].body_hash.should_not eq macro_a.items[0].body_hash
+
+    def_a = items_of("def m\n  1\nend\n")
+    def_b = items_of("def m\n  2\nend\n")
+    def_a.items[0].body_hash.should eq 0_u64
+    def_a.fingerprint.should eq def_b.fingerprint
+  end
+
   it "changes when declarations change" do
     a = items_of(base).fingerprint
     items_of(base.sub("foo(x)", "foo(x, y)")).fingerprint.should_not eq a
@@ -994,6 +1133,31 @@ describe Cond do
 end
 
 describe Items do
+  it "deep_clone does not share items that span mapping mutates" do
+    tree = items_of(<<-CR)
+      class Box
+        def foo(x : Int32)
+          1
+        end
+      end
+      CR
+    clone = tree.deep_clone
+    original = find(tree, "foo")
+    copied = find(clone, "foo")
+    copied.same?(original).should be_false
+    copied.annotations << "Mark"
+    original.annotations.includes?("Mark").should be_false
+    copied.apply_mapped_spans(TextRange.new(4_u32, 9_u32), TextRange.new(4_u32, 7_u32))
+    original.range.should_not eq copied.range
+    box = find(tree, "Box")
+    box_copy = find(clone, "Box")
+    box_copy.same?(box).should be_false
+    box_copy.children.clear
+    box.children.empty?.should be_false
+    box_copy.mixins << Mixin.new("Z", false, TextRange.new(0_u32, 1_u32), [] of Cond, 0_u32)
+    box.mixins.any? { |m| m.path == "Z" }.should be_false
+  end
+
   it "computes compiler-style target flags" do
     Items.flags_for_triple("x86_64-unknown-linux-gnu").should eq Set{"x86_64", "unknown", "linux", "gnu", "bits64", "unix"}
     Items.flags_for_triple("aarch64-apple-darwin").should contain("darwin")

@@ -80,6 +80,22 @@ describe "Macros::Expander binding" do
     expect_failure "macro m(a)\nend", "m(1, z: 2)", "no parameter named"
   end
 
+  it "rejects a named argument that repeats a positional parameter" do
+    expect_failure "macro m(x, **opts)\n{{x}}\nend", "m(1, x: 2)", "already specified"
+  end
+
+  it "binds a different named argument into the double splat" do
+    expect_expansion "macro m(x, **opts)\n{{x}} {{opts[:y]}}\nend", "m(1, y: 2)", "1 2"
+  end
+
+  it "rejects a named argument that targets the splat even with a double splat" do
+    src = "macro m(*items, **opts)\n{{items.size}} {{opts[:other]}}\nend"
+    expect_failure(src, "m(items: 2)", "targets a splat parameter").in_caller.should be_true
+    expect_failure(src, "m(1, items: 2)", "targets a splat parameter").in_caller.should be_true
+    expect_expansion(src, "m(1, other: 2)", "1 2")
+    expect_expansion("macro m(*, items, **opts)\n{{items}} {{opts[:other]}}\nend", "m(items: 1, other: 2)", "1 2")
+  end
+
   it "marks caller-side failures with in_caller" do
     f = expect_failure "macro m(a, b)\nend", "m(1)", "wrong number of arguments"
     f.in_caller.should be_true
@@ -503,5 +519,115 @@ end
 describe "Macros::Expander MacroId equality" do
   it "compares a MacroId with a string or symbol by text, nothing else" do
     MacroSpec.expand!("macro m\n{{ \"a\".id == \"a\" }} {{ :a.id == :a }} {{ \"a\" == \"a\".id }} {{ [\"a\"].includes?(\"a\".id) }}\nend", "m").strip.should eq "true true false false"
+  end
+end
+
+describe "Macros::Expander multibyte splices" do
+  it "keeps UTF-8 text around {{ }}, interpolation, and %var" do
+    x_splice = "{{" + "x}}"
+    hash_interp = "\#{" + " {{" + "x}} }"
+    src = <<-CR
+      macro m
+        {% x = "Z" %}
+        # 日本語
+        #{x_splice}
+        # 😀
+        %var
+        s = "日本語 #{hash_interp}"
+        t = "😀 #{hash_interp}"
+        u = "日本語 #{x_splice}"
+      end
+      CR
+    text = MacroSpec.expand!(src, "m")
+    text.should contain "# 日本語"
+    text.should contain "# 😀"
+    text.should contain %(s = "日本語 Z")
+    text.should contain %(t = "😀 Z")
+    # A bare `{{ }}` inside a string prints the value (quotes included).
+    text.should contain %(u = "日本語 "Z"")
+    text.should contain "__temp_"
+    text.should_not contain x_splice
+
+    cjk = "日" * 40
+    long_src = <<-CR
+      macro m
+        {% x = "Z" %}
+        s = "#{cjk}#{hash_interp}"
+      end
+      CR
+    long = MacroSpec.expand!(long_src, "m")
+    long.should contain %(s = "#{cjk}Z")
+  end
+
+  it "does not raise when a trailing backslash follows multibyte content" do
+    x_splice = "{{" + "x}}"
+    src = "macro m\n{% x = \"Z\" %}\n日本語 \\#{x_splice}\nend\n"
+    text = MacroSpec.expand!(src, "m")
+    text.should contain "日本語 #{x_splice}"
+    text.should_not contain "日本語 \\"
+    text.should_not contain "\"Z\""
+  end
+end
+
+describe "Macros::Expander allocation limits" do
+  it "rejects huge string and array growth before allocating" do
+    expect_failure(m(%({% s = "a" * 10_000_000 %})), "m", "exceeded")
+    expect_failure(m(%({% s = "a".ljust(10_000_000) %})), "m", "exceeded")
+    expect_failure(m(%({% s = "a".rjust(10_000_000) %})), "m", "exceeded")
+    expect_failure(m(%({% a = [0] * 10_000_000 %})), "m", "exceeded")
+    expect_failure(m(%({% s = "a" * -1 %})), "m", "negative")
+    expect_failure(m(%({% a = [0] * -1 %})), "m", "negative")
+    expect_failure(m(%({% s = "hello" + "world" %})), "m", "exceeded", max_output: 8)
+    expect_failure(m(%({% s = "hello" << "world" %})), "m", "exceeded", max_output: 8)
+  end
+
+  it "still repeats small strings and arrays" do
+    expect_expansion(m(%({{ "a" * 3 }})), "m", %("aaa"))
+    expect_expansion(m(%({{ [1] * 2 }})), "m", "[1, 1]")
+    expect_expansion(m(%({{ "a".ljust(3) }})), "m", %("a  "))
+  end
+
+  it "fails closed on cyclic and deeply nested collections" do
+    expect_failure(m("{% a = [1] %}\n{% a << a %}\n{{a}}"), "m", "cyclic")
+    expect_failure(m("{% a = [1] %}\n{% a << a %}\n{{ a == a }}"), "m", "cyclic")
+    expect_failure(m("{% a = [1] %}\n{% a << a %}\n{{ a.flatten }}"), "m", "cyclic")
+    expect_failure(m("{% h = {} of Nil => Nil %}\n{% h[:self] = h %}\n{{h}}"), "m", "cyclic")
+    expect_failure(m("{% a = [1] %}\n{% for i in 1..80 %}\n{% a = [a] %}\n{% end %}\n{{a}}"), "m", "nesting")
+  end
+
+  it "stops a collection one element past the cap" do
+    cap = Macros::Interpreter::MAX_COLLECTION_SIZE
+    expect_expansion(m("{% a = [0] * #{cap} %}{{ a.size }}"), "m", cap.to_s)
+    expect_failure(m("{% a = [0] * #{cap} %}\n{% a << 1 %}"), "m", "collection")
+    expect_expansion(m("{% s = \"ab\" * 4 %}{{ s.size }}"), "m", "8", max_output: 8)
+    expect_expansion(m("{{ ([0] * 2).size }}"), "m", "2")
+  end
+
+  it "bounds flattening shared arrays by steps, nesting and collection size" do
+    expect_expansion(m("{% a = [1, 2] %}{{ [a, a].flatten }}"), "m", "[1, 2, 1, 2]")
+    expect_failure(m("{% a = [1] %}{% for i in 1..25 %}{% a = [a, a] %}{% end %}{% a.flatten %}"),
+      "m", "steps", step_limit: 1_000)
+    expect_failure(m("{% a = [1] %}{% for i in 1..80 %}{% a = [a] %}{% end %}{% a.flatten %}"),
+      "m", "nesting")
+    cap = Macros::Interpreter::MAX_COLLECTION_SIZE
+    expect_failure(m("{% a = [0] * #{cap} %}{% [a, [1]].flatten %}"),
+      "m", "collection", step_limit: cap * 2)
+  end
+
+  it "bounds formatting even when the result never reaches expansion output" do
+    dag = "{% a = [1] %}{% for i in 1..25 %}{% a = [a, a] %}{% end %}"
+    %w(stringify symbolize id join splat).each do |method|
+      expect_failure(m(dag + "{% x = a.#{method} %}"), "m", "exceeded 64 bytes", max_output: 64)
+    end
+    expect_failure(m(dag + %({% x = "text" + a %})), "m", "exceeded 64 bytes", max_output: 64)
+    expect_failure(m(dag + %({% x = "value: \#{a}" %})), "m", "exceeded 64 bytes", max_output: 64)
+    expect_failure(m(dag + "{% x = {item: a}.double_splat %}"), "m", "exceeded 64 bytes", max_output: 64)
+  end
+
+  it "counts separator and suffix bytes cumulatively during join and splat" do
+    expect_expansion(m(%({% s = [1, 2, 3].join("é") %}{{ s.size }})), "m", "5", max_output: 7)
+    expect_failure(m(%({% s = [1, 2, 3].join("é") %})), "m", "exceeded 6 bytes", max_output: 6)
+    expect_expansion(m(%({{ [1, 2].splat("é") }})), "m", "1, 2é", max_output: 8)
+    expect_failure(m(%({% s = [1, 2].splat("é") %})), "m", "exceeded 5 bytes", max_output: 5)
   end
 end

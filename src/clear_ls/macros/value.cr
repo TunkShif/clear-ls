@@ -1,4 +1,42 @@
 module ClearLS::Macros
+  # Nesting limit for `macro_to_s` and `value_equals?`. A cycle or a
+  # deeper tree fails closed instead of overflowing the stack.
+  MAX_WALK_DEPTH = 64
+
+  # Internal failure; caught by `Expander#expand`.
+  class Failed < Exception
+    getter range : TextRange?
+    getter in_caller : Bool
+
+    def initialize(message : String, @range : TextRange? = nil, @in_caller : Bool = false)
+      super(message)
+    end
+  end
+
+  # Fiber-local enough: macro formatting does not yield, and Crystal
+  # switches fibers only at yield points. Reset on the way out.
+  @@walk_depth = 0
+  @@walk_seen = Set(UInt64).new
+
+  def self.guard_container(value : Value, &) : Nil
+    if @@walk_depth >= MAX_WALK_DEPTH
+      raise Failed.new("macro value nesting exceeded #{MAX_WALK_DEPTH}")
+    end
+    id = value.object_id
+    if @@walk_seen.includes?(id)
+      raise Failed.new("cyclic macro value")
+    end
+    @@walk_seen.add(id)
+    @@walk_depth += 1
+    begin
+      yield
+    ensure
+      @@walk_depth -= 1
+      @@walk_seen.delete(id)
+      @@walk_seen.clear if @@walk_depth <= 0
+    end
+  end
+
   # A macro-time value: either a plain literal or a wrapper around an
   # unevaluated syntax node (compiler parlance: an ASTNode). `class_desc`
   # gives the compiler class name used by `is_a?` and error messages.
@@ -202,15 +240,17 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
-      io << '['
-      @elems.each_with_index do |e, i|
-        io << ", " if i > 0
-        e.macro_to_s(io)
-      end
-      io << ']'
-      if of = @of
-        io << " of "
-        of.macro_to_s(io)
+      Macros.guard_container(self) do
+        io << '['
+        @elems.each_with_index do |e, i|
+          io << ", " if i > 0
+          e.macro_to_s(io)
+        end
+        io << ']'
+        if of = @of
+          io << " of "
+          of.macro_to_s(io)
+        end
       end
     end
 
@@ -226,12 +266,14 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
-      io << '{'
-      @elems.each_with_index do |e, i|
-        io << ", " if i > 0
-        e.macro_to_s(io)
+      Macros.guard_container(self) do
+        io << '{'
+        @elems.each_with_index do |e, i|
+          io << ", " if i > 0
+          e.macro_to_s(io)
+        end
+        io << '}'
       end
-      io << '}'
     end
 
     def class_desc : String
@@ -268,19 +310,21 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
-      io << '{'
-      @entries.each_with_index do |e, i|
-        io << ", " if i > 0
-        e.key.macro_to_s(io)
-        io << " => "
-        e.value.macro_to_s(io)
-      end
-      io << '}'
-      if of = @of
-        io << " of "
-        of.key.macro_to_s(io)
-        io << " => "
-        of.value.macro_to_s(io)
+      Macros.guard_container(self) do
+        io << '{'
+        @entries.each_with_index do |e, i|
+          io << ", " if i > 0
+          e.key.macro_to_s(io)
+          io << " => "
+          e.value.macro_to_s(io)
+        end
+        io << '}'
+        if of = @of
+          io << " of "
+          of.key.macro_to_s(io)
+          io << " => "
+          of.value.macro_to_s(io)
+        end
       end
     end
 
@@ -296,13 +340,15 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
-      io << '{'
-      @entries.each_with_index do |e, i|
-        io << ", " if i > 0
-        io << e.name << ": "
-        e.value.macro_to_s(io)
+      Macros.guard_container(self) do
+        io << '{'
+        @entries.each_with_index do |e, i|
+          io << ", " if i > 0
+          io << e.name << ": "
+          e.value.macro_to_s(io)
+        end
+        io << '}'
       end
-      io << '}'
     end
 
     def class_desc : String
@@ -319,9 +365,11 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
-      @from.macro_to_s(io)
-      io << (@exclusive ? "..." : "..")
-      @to.macro_to_s(io)
+      Macros.guard_container(self) do
+        @from.macro_to_s(io)
+        io << (@exclusive ? "..." : "..")
+        @to.macro_to_s(io)
+      end
     end
 
     def class_desc : String
@@ -496,7 +544,10 @@ module ClearLS::Macros
 
   # Structural equality for `==`/`!=`/`includes?`: literals by value, node
   # wrappers by source text.
-  def self.value_equals?(a : Value, b : Value) : Bool
+  def self.value_equals?(a : Value, b : Value, depth : Int32 = 0) : Bool
+    if depth > MAX_WALK_DEPTH
+      raise Failed.new("cyclic or deeply nested macro value")
+    end
     case {a, b}
     when {NopV, NopV}, {NilV, NilV}
       true
@@ -515,32 +566,32 @@ module ClearLS::Macros
     when {RegexV, RegexV}
       a.text == b.text
     when {ArrV, ArrV}
-      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y) } &&
-        of_equals?(a.of, b.of)
+      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) } &&
+        of_equals?(a.of, b.of, depth)
     when {TupV, TupV}
-      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y) }
+      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) }
     when {HashV, HashV}
       a.entries.size == b.entries.size &&
-        a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key) && value_equals?(e1.value, e2.value) } &&
-        of_equals?(a.of.try(&.key), b.of.try(&.key)) &&
-        of_equals?(a.of.try(&.value), b.of.try(&.value))
+        a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key, depth + 1) && value_equals?(e1.value, e2.value, depth + 1) } &&
+        of_equals?(a.of.try(&.key), b.of.try(&.key), depth) &&
+        of_equals?(a.of.try(&.value), b.of.try(&.value), depth)
     when {TypeNodeV, TypeNodeV}
       a.ref == b.ref
     when {NTupV, NTupV}
       a.entries.size == b.entries.size &&
-        a.entries.zip(b.entries).all? { |e1, e2| e1.name == e2.name && value_equals?(e1.value, e2.value) }
+        a.entries.zip(b.entries).all? { |e1, e2| e1.name == e2.name && value_equals?(e1.value, e2.value, depth + 1) }
     when {RangeV, RangeV}
-      value_equals?(a.from, b.from) && value_equals?(a.to, b.to) && a.exclusive == b.exclusive
+      value_equals?(a.from, b.from, depth + 1) && value_equals?(a.to, b.to, depth + 1) && a.exclusive == b.exclusive
     else
       a.class_desc == b.class_desc && a.to_s == b.to_s
     end
   end
 
-  private def self.of_equals?(a : Value?, b : Value?) : Bool
+  private def self.of_equals?(a : Value?, b : Value?, depth : Int32) : Bool
     if a.nil? || b.nil?
       a.nil? && b.nil?
     else
-      value_equals?(a, b)
+      value_equals?(a, b, depth + 1)
     end
   end
 end

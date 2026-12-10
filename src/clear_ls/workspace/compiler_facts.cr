@@ -227,20 +227,82 @@ module ClearLS::Workspace
     end
 
     # Already known from source: a member of the same name declared around
-    # the location (a source def, or a known macro's synthesised def), or
-    # the `initialize` a generated `new` comes from. Compiler sites don't
-    # count: overloads from one `{% for %}` share a location (exact
-    # duplicate facts are removed before `apply`).
+    # the location, or the `initialize` a generated `new` comes from.
+    # Compiler sites don't count: overloads from one `{% for %}` share a
+    # location (exact duplicate facts are removed before `apply`).
+    #
+    # A source def, and `new` matched to `initialize`, suppress the fact
+    # whatever the signature. A macro-expanded def suppresses only a fact
+    # with a matching parameter signature; other overloads at the same
+    # location are kept. Only an unambiguous match can supply a body.
     private def declared?(map : Semantics::DefMap, owner : Semantics::TypeId, file : FileId, item : Items::Item, offset : UInt32, path : String, index : LineIndex) : Bool
       class_level = !item.signature.try(&.receiver).nil?
-      names = [Semantics::DefMap.member_key(item.name, class_level)]
-      names << "initialize" if class_level && item.name == "new"
+      primary = Semantics::DefMap.member_key(item.name, class_level)
       cached = @block_ends[path]?
       ends = cached && cached[0].same?(index) ? cached[1] : (@block_ends[path] = {index, {} of UInt32 => UInt32?})[1]
       block_end = ends.fetch(offset) { ends[offset] = CompilerFacts.macro_block_end(index.text, offset) }
-      names.any? do |key|
-        map[owner].members[key]?.try &.any? { |s| !s.item.origin.compiler? && s.file == file && CompilerFacts.at?(s.item, offset, block_end) }
+      if class_level && item.name == "new" && sites_at(map, owner, "initialize", file, offset, block_end).any?
+        return true
       end
+
+      sites = sites_at(map, owner, primary, file, offset, block_end)
+      return false if sites.empty?
+      return true unless sites.all? { |s| s.item.origin.macro? && s.item.kind.def? }
+
+      signature = parameter_signature(item.signature)
+      matched = sites.select { |s| parameter_signature(s.item.signature) == signature }
+      return false if matched.empty?
+      if matched.size == 1 && (body = item.fact_body) && !body.strip.empty?
+        target = matched.first.item
+        if macro_body_needs_fact?(map, target, index.text)
+          map.attached_facts[target.object_id] = {body, item.fact_header}
+        end
+      end
+      true
+    end
+
+    private def sites_at(map : Semantics::DefMap, owner : Semantics::TypeId, key : String, file : FileId, offset : UInt32, block_end : UInt32?) : Array(Semantics::Site)
+      found = [] of Semantics::Site
+      map[owner].members[key]?.try &.each do |s|
+        next if s.item.origin.compiler?
+        next unless s.file == file && CompilerFacts.at?(s.item, offset, block_end)
+        found << s
+      end
+      found
+    end
+
+    # Order encodes the positional count and splat index. Only the names
+    # after the splat distinguish overloads; defaults do not.
+    private def parameter_signature(sig : Items::Signature?)
+      return unless sig
+      named_only = false
+      sig.params.map do |p|
+        name = named_only && p.kind.positional? ? p.call_name : nil
+        named_only = true if p.kind.splat?
+        restriction = p.restriction.try(&.gsub(/\s+/, "").lchop("::"))
+        {p.kind, name, restriction, p.kind.splat? && p.name.nil?}
+      end
+    end
+
+    # The expanded def cannot be typed from its own body: the expansion
+    # node is missing, the body is empty, or it still contains `{%` / `{{`.
+    private def macro_body_needs_fact?(map : Semantics::DefMap, item : Items::Item, text : String) : Bool
+      if item.exact_source?
+        # Typing will check the actual body of the real-file def.
+        source = text.byte_slice?(item.range.start, item.range.size)
+        return !!(source && unexpanded_macro?(source))
+      end
+      exp_ref = item.expansion || return true
+      node = map.expansions.node_at(exp_ref[0], exp_ref[1]) || return true
+      return true unless node.kind.method_def? || node.kind.abstract_method_def?
+      body = node.field(Syntax::Field::Body)
+      return true unless body
+      text = body.text
+      text.strip.empty? || unexpanded_macro?(text)
+    end
+
+    private def unexpanded_macro?(text : String) : Bool
+      text.includes?("{%") || text.includes?("{{")
     end
 
     private def word_range(text : String, offset : UInt32) : TextRange

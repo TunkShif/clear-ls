@@ -60,14 +60,17 @@ module ClearLS::IDE
 
     def document_symbols : Array(SymbolInfo)
       items = Items::Lower.lower(tree)
-      top = items.items.compact_map { |i| symbol(i) }
-      expansions = def_map.expansions.for_file(@state.id)
+      store = def_map.expansions
+      inline_ranges = store.suppressed_inline_ranges(@state.id)
+      level2_ranges = store.shadowed_level2_ranges(@state.id)
+      top = items.items.compact_map { |i| symbol(i, inline_ranges, level2_ranges) }
+      expansions = store.for_file(@state.id)
       return top if expansions.empty?
 
       top_modified = false
       modified_children = [] of Array(SymbolInfo)
       expansions.each do |exp|
-        generated = exp.root_items.compact_map { |i| symbol(i) }
+        generated = exp.root_items.compact_map { |i| symbol(i, inline_ranges, level2_ranges, generated: true) }
         next if generated.empty?
         if parent = enclosing_namespace(top, exp.call_range)
           target = parent.children
@@ -82,17 +85,29 @@ module ClearLS::IDE
       top
     end
 
-    private def symbol(item : Items::Item) : SymbolInfo?
+    private def symbol(item : Items::Item, inline_ranges : Array(TextRange), level2_ranges : Array(TextRange), *, generated : Bool = false) : SymbolInfo?
+      return nil if Analysis.suppressed_item?(item, inline_ranges, level2_ranges, generated)
       return nil if item.kind.instance_var? && item.origin.macro? && !item.exact_source?
       # `initialize(@x)`: shown as the def's param.
       return nil if item.origin.param?
-      children = item.children.compact_map { |c| symbol(c).as(SymbolInfo?) }
+      children = item.children.compact_map { |c| symbol(c, inline_ranges, level2_ranges, generated: generated).as(SymbolInfo?) }
       range = item.range
       sel = item.name_range
       unless range.covers?(sel)
         range = TextRange.new(Math.min(range.start, sel.start), Math.max(range.end, sel.end))
       end
       SymbolInfo.new(display_name(item), detail(item), item.kind, range, sel, children)
+    end
+
+    # Static fallback items inside an expanded `{% if %}` / `{% begin %}`,
+    # and Level 2 items replaced by a user macro at the same call.
+    protected def self.suppressed_item?(item : Items::Item, inline_ranges : Array(TextRange), level2_ranges : Array(TextRange), generated : Bool) : Bool
+      # For generated items, the builder has already checked the raw output
+      # ranges. Mapped ranges can coincide with a suppressed call or branch
+      # even for its valid replacements.
+      return item.suppressed? if generated
+      return true if inline_ranges.any? { |r| r.covers?(item.range) }
+      item.origin.macro? && level2_ranges.any? { |r| r.covers?(item.range) }
     end
 
     private def enclosing_namespace(symbols : Array(SymbolInfo), range : TextRange) : SymbolInfo?
@@ -164,27 +179,33 @@ module ClearLS::IDE
       seen = Set(FileId).new
       seen_syms = Set({FileId, Items::ItemKind, String, TextRange}).new
       indexes.each do |index|
+        maps = [] of Semantics::DefMap
+        index.each_built_def_map { |map| maps << map }
         index.each_entry do |file, entry|
           next unless seen.add?(file)
           bucket = prefixes.any? { |r| entry.path.starts_with?(r) } ? own : other
-          each_named(entry.items.items, nil) do |item, container|
+          inline_ranges = maps.flat_map { |map| map.expansions.suppressed_inline_ranges(file) }
+          level2_ranges = maps.flat_map { |map| map.expansions.shadowed_level2_ranges(file) }
+          each_named(entry.items.items, nil, inline_ranges, level2_ranges, false) do |item, container|
             next if item.kind.instance_var? || item.kind.class_var? || item.kind.c_field?
             next unless subsequence?(q, item.name.downcase)
             next unless seen_syms.add?({file, item.kind, item.name, item.name_range})
             bucket << WorkspaceSymbolInfo.new(item.name, container, item.kind, Location.new(file, item.name_range))
           end
         end
-        map = index.def_map
-        map.expansions.expansions.each do |exp|
-          file = exp.call_file
-          path = index.entry?(file).try(&.path)
-          bucket = (path && prefixes.any? { |r| path.starts_with?(r) }) ? own : other
-          base_container = enclosing_container(map, exp)
-          each_named(exp.root_items, base_container) do |item, container|
-            next if item.kind.instance_var? || item.kind.class_var? || item.kind.c_field?
-            next unless subsequence?(q, item.name.downcase)
-            next unless seen_syms.add?({file, item.kind, item.name, item.name_range})
-            bucket << WorkspaceSymbolInfo.new(item.name, container, item.kind, Location.new(file, item.name_range))
+        maps.each do |map|
+          map.expansions.expansions.each do |exp|
+            file = exp.call_file
+            path = index.entry?(file).try(&.path)
+            bucket = (path && prefixes.any? { |r| path.starts_with?(r) }) ? own : other
+            base_container = enclosing_container(map, exp)
+            each_named(exp.root_items, base_container, map.expansions.suppressed_inline_ranges(file),
+              map.expansions.shadowed_level2_ranges(file), true) do |item, container|
+              next if item.kind.instance_var? || item.kind.class_var? || item.kind.c_field?
+              next unless subsequence?(q, item.name.downcase)
+              next unless seen_syms.add?({file, item.kind, item.name, item.name_range})
+              bucket << WorkspaceSymbolInfo.new(item.name, container, item.kind, Location.new(file, item.name_range))
+            end
           end
         end
       end
@@ -193,42 +214,22 @@ module ClearLS::IDE
     end
 
     private def self.enclosing_container(map : Semantics::DefMap, exp : Semantics::Expansion) : String?
-      ns = map.namespace_at(exp.call_file, exp.call_range.start)
-      while ns != Semantics::DefMap::PROGRAM && !encloses_expansion?(map, ns, exp)
-        ns = map[ns].namespace || Semantics::DefMap::PROGRAM
-      end
+      ns = exp.owner_ns
       ns == Semantics::DefMap::PROGRAM ? nil : map[ns].full_name.presence
-    end
-
-    private def self.encloses_expansion?(map : Semantics::DefMap, ns : Semantics::TypeId, exp : Semantics::Expansion) : Bool
-      info = map[ns]
-      return true if info.sites.any? do |s|
-                       s.file == exp.call_file &&
-                       s.item.range.covers?(exp.call_range) &&
-                       !site_from_expansion?(s, exp)
-                     end
-      map.expansions.for_file(exp.call_file).any? do |other|
-        next false if other.id == exp.id
-        other.mapped_namespaces.any? { |(f, r, tid)| f == exp.call_file && tid == ns && r.covers?(exp.call_range) }
-      end
-    end
-
-    private def self.site_from_expansion?(site : Semantics::Site, exp : Semantics::Expansion) : Bool
-      return true if site.item.expansion.try(&.[0]) == exp.id
-      return false unless site.item.origin.macro? && site.item.range == exp.call_range
-      exp.root_items.any? { |it| it.same?(site.item) || (it.kind == site.item.kind && it.name == site.item.name && it.range == site.item.range) }
     end
 
     # Yields each item with its full container name. For `class A::B` the
     # path prefix `A` is part of the container.
-    private def self.each_named(items : Array(Items::Item), container : String?, &block : Items::Item, String? ->) : Nil
+    private def self.each_named(items : Array(Items::Item), container : String?, inline_ranges : Array(TextRange),
+                                level2_ranges : Array(TextRange), generated : Bool, &block : Items::Item, String? ->) : Nil
       items.each do |item|
+        next if suppressed_item?(item, inline_ranges, level2_ranges, generated)
         path = item.header.try(&.path) || [item.name]
         prefix = path[0...-1].join("::").presence
         own = [container, prefix].compact.join("::").presence
         block.call(item, own)
         if item.kind.namespace?
-          each_named(item.children, [own, item.name].compact.join("::"), &block)
+          each_named(item.children, [own, item.name].compact.join("::"), inline_ranges, level2_ranges, generated, &block)
         end
       end
     end

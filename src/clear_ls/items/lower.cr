@@ -47,8 +47,13 @@ module ClearLS::Items
       "struct" => ItemKind::Struct, "enum" => ItemKind::Enum, "lib" => ItemKind::Lib,
     }
 
-    def self.lower(tree : Syntax::Tree) : ItemTree
-      new(tree).run
+    # *owner_kind* is the namespace a fragment is being installed into.
+    # `nil` is a real file (or a top-level expansion): `@x`, assigned
+    # ivars, bare enum members, and `forward_missing_to` at the root are
+    # dropped. A class/struct/module/enum/lib fragment keeps them, while
+    # root `include` / `extend` still land in `ItemTree#mixins`.
+    def self.lower(tree : Syntax::Tree, owner_kind : ItemKind? = nil) : ItemTree
+      new(tree, owner_kind).run
     end
 
     @requires = [] of Require
@@ -59,8 +64,23 @@ module ClearLS::Items
     @inline_macros = [] of InlineMacro
     @order_stack = [0_u32]
     @parser : Syntax::Parser? = nil
+    @fragment_owner : ItemKind? = nil
 
-    def initialize(@tree : Syntax::Tree)
+    def initialize(@tree : Syntax::Tree, @fragment_owner : ItemKind? = nil)
+    end
+
+    # True when *owner* is a type item, or this tree is a fragment being
+    # installed into a type (`@fragment_owner`).
+    private def in_type_body?(owner : Item?) : Bool
+      !owner.nil? || !@fragment_owner.nil?
+    end
+
+    private def in_enum_body?(owner : Item?) : Bool
+      if o = owner
+        o.kind.enum?
+      else
+        @fragment_owner.try(&.enum?) || false
+      end
     end
 
     def run : ItemTree
@@ -179,6 +199,7 @@ module ClearLS::Items
           pending_annotations = [] of String
         end
       end
+      prune_covered_expressions(dest, inline_dest)
       pending_annotations
     end
 
@@ -200,7 +221,7 @@ module ClearLS::Items
       when .method_def?, .abstract_method_def?
         d = lower_def(node, ItemKind::Def, vis, is_abstract: kind.abstract_method_def?)
         dest << d
-        if owner && (sig = d.signature) && kind.method_def?
+        if in_type_body?(owner) && (sig = d.signature) && kind.method_def?
           name = sig.receiver ? "self.#{d.name}" : d.name
           dest.concat(assigned_ivars(node, sig, name, d.order))
         end
@@ -221,7 +242,7 @@ module ClearLS::Items
         end
       when .constant?
         # Bare constant in an enum body is a member.
-        if owner.try(&.kind.enum?)
+        if in_enum_body?(owner)
           dest << item(ItemKind::Constant, node.text, node, node, vis)
         end
       when .alias_node?
@@ -244,7 +265,7 @@ module ClearLS::Items
         end
       when .type_declaration?
         var = node.field(Syntax::Field::Var)
-        if var && owner && (var.kind.instance_var? || var.kind.class_var?)
+        if var && in_type_body?(owner) && (var.kind.instance_var? || var.kind.class_var?)
           k = var.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
           dest << item(k, var.text, node, var, vis, detail: node.field_text(Syntax::Field::Type))
         end
@@ -252,21 +273,18 @@ module ClearLS::Items
         # `@x = 1` / `@@x = 0` in a type body: an ivar/cvar with an initial
         # value (typed from the value text later).
         lhs = node.field(Syntax::Field::Lhs)
-        if lhs && owner && (lhs.kind.instance_var? || lhs.kind.class_var?)
+        if lhs && in_type_body?(owner) && (lhs.kind.instance_var? || lhs.kind.class_var?)
           k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
           dest << item(k, lhs.text, node, lhs, vis, detail: node.field_text(Syntax::Field::Rhs), initializer: true)
         end
       when .include?, .extend?
         if target = node.named_children.find { |c| !c.kind.error? && !c.kind.comment? }
           ord = next_order
+          # Root includes of a fragment stay on the tree (`walk_scope`
+          # installs them on the caller's namespace). Nested includes
+          # belong to the type item that contains them.
           if owner
-            if kind.include?
-              owner.includes << target.text
-              owner.include_orders << ord
-            else
-              owner.extends << target.text
-              owner.extend_orders << ord
-            end
+            owner.mixins << Mixin.new(target.text, kind.extend?, node.range, @conds.dup, order: ord)
           else
             @mixins << TopLevelMixin.new(target.text, kind.extend?, node.range, @conds.dup, order: ord)
           end
@@ -284,11 +302,13 @@ module ClearLS::Items
       when .macro_for?
         record_inline(InlineKind::For, node, owner, vis)
       when .macro_expression?
-        # A reparsed macro piece keeps `{{ name.id }}` in the Crystal text
-        # (`def {{name.id}}`), so the new tree still has a macro_expression.
-        # That splice belongs to the enclosing dynamic `{% begin %}` / piece,
-        # not a second declaration-level expression. File-tree statements do.
-        record_inline(InlineKind::Expression, node, owner, vis) if node.tree == @tree
+        # A standalone `{{ ... }}` is a declaration-level expression, including
+        # one inside a reparsed flag-known `{% if %}` branch (that branch is a
+        # different `Syntax::Tree`, but `parse_ranges` keeps the original byte
+        # offsets). A splice such as `def {{name.id}}` is the method name, or
+        # a fragment a broken reparse leaves under an ERROR node; it belongs
+        # to the enclosing declaration, not a second expression.
+        record_inline(InlineKind::Expression, node, owner, vis) if standalone_macro_expression?(node)
       when .macro_statement?
         # Top-level `{% skip_file %}` and pure-flag `{% skip_file if flag?(:x) %}`
         # are already applied by `lower_top`. An unknown guard (`compare_versions`)
@@ -458,8 +478,13 @@ module ClearLS::Items
       free_vars = node.field(Syntax::Field::Forall).try(&.named_children.map(&.text)) || [] of String
       sig = Signature.new(params, node.field_text(Syntax::Field::Type), free_vars, receiver,
         is_abstract, variadic, node.field_text(Syntax::Field::RealName))
+      body_hash = 0_u64
+      if kind.macro?
+        body_hash = StableHash.hash(node.field(Syntax::Field::Body).try(&.text) || "")
+      end
       Item.new(kind, name_node.try(&.text) || "?", node.range, (name_node || node).range,
-        visibility: vis, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig, order: next_order)
+        visibility: vis, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig,
+        order: next_order, body_hash: body_hash)
     end
 
     private def lower_param(p : Syntax::Node) : Param
@@ -599,7 +624,9 @@ module ClearLS::Items
                   end
 
       arg_nodes.each do |c|
-        next if c.kind.comment?
+        # The grammar represents `private macro_name` as a call with a
+        # zero-width missing argument, but Crystal calls it with no args.
+        next if c.kind.comment? || c.missing?
         if c.kind.named_expr?
           key = c.field(Syntax::Field::Name) || c.named_child(0)
           key_text = key ? (key.kind.string_node? ? string_value(key) : key.text) : ""
@@ -649,7 +676,7 @@ module ClearLS::Items
             dest << Item.new(ItemKind::Def, name + "=", node.range, name_range,
               visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig, order: order)
           end
-          if owner
+          if in_type_body?(owner)
             ivar = (class_level ? "@@" : "@") + name
             dest << Item.new(class_level ? ItemKind::ClassVar : ItemKind::InstanceVar, ivar, node.range, name_range,
               visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: type || default,
@@ -658,7 +685,7 @@ module ClearLS::Items
         end
       elsif method == "record" && (name_node = args.first?) && name_node.kind.constant?
         lower_record(node, name_node, args[1..], dest, vis, order)
-      elsif method == "forward_missing_to" && owner && args.size == 1
+      elsif method == "forward_missing_to" && in_type_body?(owner) && args.size == 1
         # What the macro defines: `macro method_missing(call)` that
         # repeats the call on the target. `detail` is the target text
         # (`@x`, `x`, `self.x`); a hand-written `method_missing` has none.
@@ -717,6 +744,38 @@ module ClearLS::Items
     end
 
     # -- macro conditionals ----------------------------------------------------
+
+    # `{{ ... }}` pasted into a name (`def {{name.id}}`) or recovered under an
+    # ERROR node is not a statement. A top-level or branch-body expression is.
+    private def standalone_macro_expression?(node : Syntax::Node) : Bool
+      return false if node.has_error?
+
+      cur = node.parent
+      while cur
+        return false if cur.error? || cur.kind.method_def? || cur.kind.abstract_method_def? || cur.kind.macro_def?
+        cur = cur.parent
+      end
+
+      # Recovery can leave the declaration keyword in an ERROR sibling
+      # immediately before the splice. A separate broken statement does
+      # not make this expression part of a name.
+      if (prev = node.prev_sibling) && prev.error?
+        gap = node.tree.text.byte_slice(prev.end_byte, node.start_byte - prev.end_byte)
+        if !gap.includes?('\n') && prev.text.matches?(/(?:\A|\s)(?:def|macro|class|struct|module|enum|lib|fun|alias|annotation)(?:\s+self\.)?\s*\z/)
+          return false
+        end
+      end
+      true
+    end
+
+    # Drop a `{{ }}` whose range sits inside a declaration lowered from the
+    # same body (`def {{name.id}}` recovered as a sibling of the splice).
+    private def prune_covered_expressions(dest : Array(Item), inline_dest : Array(InlineMacro)) : Nil
+      inline_dest.reject! do |im|
+        next false unless im.kind.expression?
+        dest.any? { |it| it.range.covers?(im.range) && it.range != im.range }
+      end
+    end
 
     private def record_inline(kind : InlineKind, node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
       dest = owner ? owner.inline_macros : @inline_macros

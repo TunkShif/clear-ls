@@ -192,6 +192,9 @@ module ClearLS::Items
   # Items form a tree mirroring lexical nesting. Identity is the item's index
   # within its file's `ItemTree`; cross-file identity is built in `DefMap`.
   class Item
+    # A fallback in an expansion's raw tree that was not installed.
+    property? suppressed = false
+
     getter kind : ItemKind
     # Simple name: `Inner` for `module Outer::Inner`, `foo` for `def self.foo`.
     getter name : String
@@ -225,13 +228,12 @@ module ClearLS::Items
     getter fact_index : UInt32
     # Statement order within the enclosing scope.
     getter order : UInt32
+    # Digest of a `macro` body's source. `0` for every other kind, so an
+    # edit that touches only the macro (or hook) body changes the fingerprint.
+    getter body_hash : UInt64
     getter children = [] of Item
-    # `include`/`extend` directives directly in this namespace, as written.
-    getter includes = [] of String
-    getter extends = [] of String
-    # Statement order parallel to `includes` and `extends`.
-    getter include_orders = [] of UInt32
-    getter extend_orders = [] of UInt32
+    # `include` / `extend` directives directly in this namespace.
+    getter mixins = [] of Mixin
     # Declaration-level macro calls directly inside this namespace body.
     getter macro_calls = [] of MacroCall
     # `{% for %}` / `{{ }}` / `{% %}` / unknown `{% if %}` / dynamic `{% begin %}`
@@ -248,7 +250,25 @@ module ClearLS::Items
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
                    @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil,
                    @initializer = false, @fact_body = nil, @fact_header = nil, @fact_index = 0_u32,
-                   @order = 0_u32)
+                   @order = 0_u32, @body_hash = 0_u64)
+    end
+
+    # Paths of `include` directives, in source order. Readers that do not
+    # care about guards (`dump`, specs) keep using these.
+    def includes : Array(String)
+      @mixins.compact_map { |m| m.path unless m.extend }
+    end
+
+    def extends : Array(String)
+      @mixins.compact_map { |m| m.path if m.extend }
+    end
+
+    def include_orders : Array(UInt32)
+      @mixins.compact_map { |m| m.order unless m.extend }
+    end
+
+    def extend_orders : Array(UInt32)
+      @mixins.compact_map { |m| m.order if m.extend }
     end
 
     # Updates spans and runtime expansion metadata after mapping a macro
@@ -265,6 +285,20 @@ module ClearLS::Items
       end
     end
 
+    # Narrows a public item and adds any still-pending call-site metadata.
+    # Annotations are prepended; a call doc fills a missing doc.
+    def apply_call_metadata(call_visibility : Visibility, call_doc : String?, call_annotations : Array(String)) : Nil
+      if !call_visibility.public? && @visibility.public?
+        @visibility = call_visibility
+      end
+      if (d = call_doc) && @doc.nil?
+        @doc = d
+      end
+      return if call_annotations.empty?
+      fresh = call_annotations.reject { |a| @annotations.includes?(a) }
+      @annotations = fresh + @annotations unless fresh.empty?
+    end
+
     # Discriminator for caches keyed by a site. Facts are numbered,
     # macro-expanded items use their expansion id and raw range, and
     # other items (source, Level 2 macro) use 0.
@@ -276,6 +310,37 @@ module ClearLS::Items
       else
         0_u32
       end
+    end
+
+    # A fresh item tree. `map_item_spans` and `apply_call_metadata` mutate
+    # ranges, origin, annotations, and children, so a cached raw tree must
+    # not share `Item` instances with the tree that gets installed.
+    def deep_clone : Item
+      copy = Item.new(
+        @kind, @name, @range, @name_range,
+        visibility: @visibility,
+        origin: @origin,
+        doc: @doc,
+        annotations: @annotations.dup,
+        conditions: @conditions.dup,
+        header: @header,
+        signature: @signature,
+        detail: @detail,
+        initializer: @initializer,
+        fact_body: @fact_body,
+        fact_header: @fact_header,
+        fact_index: @fact_index,
+        order: @order,
+        body_hash: @body_hash,
+      )
+      copy.expansion = @expansion
+      copy.exact_source = @exact_source
+      copy.suppressed = @suppressed
+      @children.each { |child| copy.children << child.deep_clone }
+      copy.mixins.concat(@mixins)
+      copy.macro_calls.concat(@macro_calls)
+      copy.inline_macros.concat(@inline_macros)
+      copy
     end
 
     # Pre-order traversal of all nested items (iterative: yielding blocks
@@ -300,6 +365,7 @@ module ClearLS::Items
       end
       @macro_calls.replace(other.macro_calls)
       @inline_macros.replace(other.inline_macros)
+      @mixins.replace(other.mixins)
       @children.each_with_index { |c, i| other.children[i]?.try { |oc| c.move_to(oc) } }
     end
 
@@ -307,6 +373,7 @@ module ClearLS::Items
     # whether an edit changed declarations.
     def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
       io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0' << order << '\0'
+      io << body_hash << '\0'
       io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
       if h = header
         io << h.path.join("::") << h.global << h.type_params.join(',') << h.splat_index
@@ -317,8 +384,10 @@ module ClearLS::Items
         io << s.receiver << s.is_abstract << s.real_name
       end
       io << '\0' << detail << '\0' << initializer? << '\0'
-      io << includes.join(',') << '\0' << include_orders.join(',') << '\0'
-      io << extends.join(',') << '\0' << extend_orders.join(',') << '\0'
+      @mixins.each do |m|
+        io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0'
+        io << m.conditions.join(',') << '\0'
+      end
       io << '{'
       macro_calls.each(&.fingerprint(io, include_text_hash: include_text_hash))
       io << '}'
@@ -338,6 +407,11 @@ module ClearLS::Items
   # (its types, constants and instance methods are visible everywhere).
   record TopLevelMixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
 
+  # `include` / `extend` directly inside a namespace body. `conditions`
+  # are the `{% if %}` guards in force at the directive; `range` is the
+  # directive itself (hooks and inline suppression key off it).
+  record Mixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
+
   # All declarations of one file. Bodies of defs are not represented.
   class ItemTree
     getter items : Array(Item)
@@ -349,6 +423,17 @@ module ClearLS::Items
     getter inline_macros : Array(InlineMacro)
 
     def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin, @macro_calls = [] of MacroCall, @inline_macros = [] of InlineMacro)
+    end
+
+    def deep_clone : ItemTree
+      ItemTree.new(
+        @items.map(&.deep_clone),
+        @requires.dup,
+        @recovered,
+        @mixins.dup,
+        @macro_calls.dup,
+        @inline_macros.dup,
+      )
     end
 
     def each_item(& : Item ->) : Nil

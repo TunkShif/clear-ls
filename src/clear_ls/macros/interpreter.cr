@@ -177,16 +177,6 @@ module ClearLS::Macros
   class SkipFile < Exception
   end
 
-  # Internal failure; caught by `Expander#expand`.
-  class Failed < Exception
-    getter range : TextRange?
-    getter in_caller : Bool
-
-    def initialize(message : String, @range : TextRange? = nil, @in_caller : Bool = false)
-      super(message)
-    end
-  end
-
   # A `do ... end` / `{ |x| ... }` block attached to a macro call or a
   # method call inside macro code. `&.meth` shorthand stores the method
   # name in `implicit` instead of a body.
@@ -203,7 +193,35 @@ module ClearLS::Macros
 
   class Interpreter
     # `Crystal::VERSION` paths resolved through `Host#crystal_version`.
-    VERSION_PATHS = {"::Crystal::VERSION", "Crystal::VERSION"}
+    VERSION_PATHS       = {"::Crystal::VERSION", "Crystal::VERSION"}
+    MAX_COLLECTION_SIZE = 100_000
+
+    # Formats a macro value without building a string larger than the
+    # remaining output budget. Raises `Failed` before the buffer grows
+    # past *limit*.
+    class BoundedOutput < IO
+      def initialize(limit : Int64, @max_output : Int32)
+        @limit = limit < 0 ? 0_i64 : limit
+        @mem = IO::Memory.new
+        @written = 0_i64
+      end
+
+      def read(slice : Bytes) : Int32
+        @mem.read(slice)
+      end
+
+      def write(slice : Bytes) : Nil
+        if @written + slice.size > @limit
+          raise Failed.new("macro expansion exceeded #{@max_output} bytes")
+        end
+        @mem.write(slice)
+        @written += slice.size
+      end
+
+      def to_s : String
+        @mem.to_s
+      end
+    end
 
     @fresh = {} of String => String
     @temp_counter = 0
@@ -294,11 +312,24 @@ module ClearLS::Macros
       fail!("macro expansion exceeded #{@steps} steps (possible infinite loop)", node) if @steps > @step_limit
     end
 
+    private def format_value(v : Value, limit : Int64 = @max_output.to_i64) : String
+      buf = BoundedOutput.new(limit, @max_output)
+      v.macro_to_s(buf)
+      buf.to_s
+    end
+
+    private def check_string_size(text : String) : String
+      fail!("macro expansion exceeded #{@max_output} bytes") if text.bytesize > @max_output
+      text
+    end
+
     def write(text : String, kind : SpanKind = SpanKind::CallSite, file : FileId? = nil, src_range : TextRange? = nil, from_yield : Bool = false) : Nil
+      if @io.size.to_i64 + text.bytesize.to_i64 > @max_output
+        fail!("macro expansion exceeded #{@max_output} bytes")
+      end
       if rec = @recorder
         out_start = @io.size.to_u32
         @io << text
-        fail!("macro expansion exceeded #{@max_output} bytes") if @io.size > @max_output
         out_end = @io.size.to_u32
         if out_end > out_start
           f = file || (kind.macro_def? ? @macro_file : @call_file)
@@ -307,7 +338,6 @@ module ClearLS::Macros
         end
       else
         @io << text
-        fail!("macro expansion exceeded #{@max_output} bytes") if @io.size > @max_output
       end
     end
 
@@ -349,6 +379,8 @@ module ClearLS::Macros
       pre_splat = [] of Param
       post_splat = [] of Param
       splat_name : String? = nil
+      splat_extern_name : String? = nil
+      saw_splat = false
       double_name : String? = nil
       block_name : String? = nil
 
@@ -359,9 +391,11 @@ module ClearLS::Macros
           ext = p.field_text(Syntax::Field::ExternName) || name
           default = p.field(Syntax::Field::Default)
           param = Param.new(name, ext, default)
-          splat_name ? post_splat << param : pre_splat << param
+          saw_splat ? post_splat << param : pre_splat << param
         when .splat_param?
-          splat_name = p.named_children.find(&.kind.identifier?).try(&.text)
+          saw_splat = true
+          splat_name = p.field_text(Syntax::Field::Name)
+          splat_extern_name = p.field_text(Syntax::Field::ExternName)
         when .double_splat_param?
           double_name = p.named_children.find(&.kind.identifier?).try(&.text)
         when .block_param?
@@ -408,6 +442,10 @@ module ClearLS::Macros
         block_node = @call.field(Syntax::Field::Block)
       end
 
+      if entry = named.find { |(key, _)| key == splat_name || key == splat_extern_name }
+        fail!("named argument '#{entry[0]}' targets a splat parameter", @call, in_caller: true)
+      end
+
       if block_node
         @call_block = make_block(block_node)
         @call_block_range = block_node.range
@@ -417,6 +455,11 @@ module ClearLS::Macros
       ai = 0
       pre_splat.each do |param|
         if ai < positional.size
+          # `m(1, x: 2)` with `macro m(x, **opts)` is an error in Crystal,
+          # even though `**opts` could otherwise absorb the named arg.
+          if named.any? { |(k, _)| k == param.extern_name }
+            fail!("argument for parameter '#{param.extern_name}' already specified", @call, in_caller: true)
+          end
           @vars[param.name] = convert(positional[ai])
           ai += 1
         elsif (entry = named.find { |(k, _)| k == param.extern_name })
@@ -680,6 +723,9 @@ module ClearLS::Macros
     # constructs anywhere inside it (`{{x}}`, `{% ... %}`, `%var`) by their
     # evaluation. `#{...}` interpolations stay verbatim except that macro
     # nodes inside them still expand (compiler behaviour, verified).
+    # Byte offsets: `text[]` is character indexing, so a multibyte comment
+    # or string before a splice (`# 日本語`, emoji) would corrupt the slice
+    # or raise `IndexError`. `strip_backslash` may drop one trailing byte.
     private def emit_spliced(node : Syntax::Node, text : String? = nil) : Nil
       text ||= node.text
       splices = [] of Syntax::Node
@@ -693,14 +739,25 @@ module ClearLS::Macros
         end
       end
       base = node.start_byte
+      limit = text.bytesize
       pos = 0
       splices.each do |c|
-        rel = (c.start_byte - base).to_i
-        emit_text_with_inline_macros(text[pos...rel], node) if rel > pos
+        rel = clamp_byte((c.start_byte - base).to_i, limit)
+        if rel > pos
+          emit_text_with_inline_macros(text.byte_slice(pos, rel - pos), node)
+        end
         emit_splice(c)
-        pos = (c.end_byte - base).to_i
+        pos = clamp_byte((c.end_byte - base).to_i, limit)
       end
-      emit_text_with_inline_macros(text[pos..], node) if pos < text.size
+      if pos < limit
+        emit_text_with_inline_macros(text.byte_slice(pos, limit - pos), node)
+      end
+    end
+
+    private def clamp_byte(offset : Int32, limit : Int32) : Int32
+      return 0 if offset < 0
+      return limit if offset > limit
+      offset
     end
 
     private def emit_splice(c : Syntax::Node) : Nil
@@ -714,7 +771,7 @@ module ClearLS::Macros
           if v.is_a?(StrV)
             write(v.value, SpanKind::CallSite, @call_file, @call.range)
           else
-            write(v.to_s, SpanKind::CallSite, @call_file, @call.range)
+            write(format_value(v, @max_output.to_i64 - @io.size), SpanKind::CallSite, @call_file, @call.range)
           end
         else
           write("\#{", SpanKind::MacroDef, @macro_file, c.range)
@@ -827,7 +884,7 @@ module ClearLS::Macros
     # otherwise give `[] of T.m`, where `.m` continues the type.
     private def emit_value(v : Value) : Nil
       if v.is_a?(NodeV) && from_caller?(v.node)
-        text = v.to_s
+        text = format_value(v, @max_output.to_i64 - @io.size)
         if text.bytesize == v.node.range.size
           is_block = @call_block_range.try(&.covers?(v.node.range)) || false
           write(text, SpanKind::Exact, @call_file, v.node.range, from_yield: is_block)
@@ -838,7 +895,13 @@ module ClearLS::Macros
         write(v.text, SpanKind::Exact, @call_file, sr, from_yield: false)
       else
         typed = (v.is_a?(ArrV) && v.of) || (v.is_a?(HashV) && v.of)
-        write(typed ? "(#{v})" : v.to_s, SpanKind::CallSite, @call_file, @call.range)
+        remaining = @max_output.to_i64 - @io.size
+        remaining = 0_i64 if remaining < 0
+        buf = BoundedOutput.new(remaining, @max_output)
+        buf << '(' if typed
+        v.macro_to_s(buf)
+        buf << ')' if typed
+        write(buf.to_s, SpanKind::CallSite, @call_file, @call.range)
       end
     end
 
@@ -929,13 +992,13 @@ module ClearLS::Macros
     private def fresh_name(node : Syntax::Node) : String
       children = node.named_children
       name = children.first?.try(&.text) || node.text
-      key = String.build do |io|
-        io << name
-        (children[1..]? || [] of Syntax::Node).each do |k|
-          v = eval(k)
-          io << ':' << v.to_s
-        end
+      buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+      buf << name
+      (children[1..]? || [] of Syntax::Node).each do |k|
+        buf << ':'
+        eval(k).macro_to_s(buf)
       end
+      key = buf.to_s
       @fresh[key] ||= begin
         n = "__temp_#{@temp_counter}"
         @temp_counter += 1
@@ -1094,21 +1157,21 @@ module ClearLS::Macros
     end
 
     private def eval_string_pieces(children : Array(Syntax::Node)) : Value
-      StrV.new(String.build do |io|
-        children.each do |c|
-          case c.kind
-          when .literal_content?, .escape_sequence?
-            io << Converter.unescape(c.text)
-          when .interpolation?
-            inner = c.named_children.first?
-            io << (inner ? eval(inner) : NilV.new).to_s
-          when .heredoc_end?
-            # skip delimiter
-          else
-            io << c.text
-          end
+      buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+      children.each do |c|
+        case c.kind
+        when .literal_content?, .escape_sequence?
+          buf << Converter.unescape(c.text)
+        when .interpolation?
+          inner = c.named_children.first?
+          (inner ? eval(inner) : NilV.new).macro_to_s(buf)
+        when .heredoc_end?
+          # skip delimiter
+        else
+          buf << c.text
         end
-      end)
+      end
+      StrV.new(buf.to_s)
     end
 
     # A heredoc's `heredoc_body` node is a sibling of the statement holding
@@ -1348,10 +1411,10 @@ module ClearLS::Macros
     private def eval_top_level(name : String, args : Array(Value), node : Syntax::Node, named_args = nil, block = nil) : Value
       case name
       when "raise"
-        msg = args.first?.try(&.to_s) || "macro raise"
+        msg = args.first?.try { |v| format_value(v) } || "macro raise"
         fail!(msg, node)
       when "flag?"
-        flag_name = args.first?.try { |a| a.is_a?(SymV) ? a.name : a.to_s } || ""
+        flag_name = args.first?.try { |a| a.is_a?(SymV) ? check_string_size(a.name) : format_value(a) } || ""
         if (v = @host.flag?(flag_name)).nil?
           fail!("flag? is not supported here", node)
         else

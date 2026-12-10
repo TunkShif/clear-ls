@@ -6,8 +6,10 @@
 For each program, compile an entry file with `crystal build --no-codegen`
 and a `macro finished` exporter (methods and types under the program
 roots), and run `bin/probes/decl_diff` on the same entry with no
-compiler facts. Compare methods by (owner, class level, name), and
-types by full name (superclass and includes).
+compiler facts. Compare methods by (owner, class level, name) and by overload shape
+(positional count, splat, double-splat, block). Types match on full
+name (superclass and includes). Extras are declarations clear-ls has
+that the compiler did not report for a compared type or owner.
 
 Programs: `stdlib` (every top-level stdlib file except llvm, prelude,
 empty, and docs_*), or a directory under tools/macro_survey/corpus.
@@ -135,13 +137,41 @@ macro finished
           fn = m.filename
           if fn && __cl_roots.any? { |r| fn.starts_with?(r) } && !__cl_skip.any? { |s| fn.starts_with?(s) }
             hit = true
-            puts "clear-ls:M\\t#{owner.id}\\t#{cls}\\t#{m.name.id}\\t#{fn.id}:#{m.line_number}:#{m.column_number}"
+            pos = m.args.size
+            has_splat = !m.splat_index.is_a?(NilLiteral)
+            if has_splat
+              pos = pos - 1
+            end
+            has_double = !m.double_splat.is_a?(Nop)
+            has_block = !m.block_arg.is_a?(Nop)
+            puts "clear-ls:M\\t#{owner.id}\\t#{cls}\\t#{m.name.id}\\t#{fn.id}:#{m.line_number}:#{m.column_number}\\t#{pos}\\t#{has_splat}\\t#{has_double}\\t#{has_block}"
           end
         end
       end
       if hit && t != @top_level
         __cl_hits << t
         __cl_hit_names << owner.stringify
+      end
+    end
+
+    # Crystal 1.22.2 TypeNode has no filename. A value constant does.
+    # That places a methodless type whose constant is under the roots.
+    __cl_types.each do |t|
+      if t != @top_level && !__cl_hits.includes?(t)
+        located = false
+        t.constants.each do |c|
+          node = t.constant(c)
+          if !located && !node.is_a?(TypeNode) && !node.is_a?(NilLiteral)
+            fn = node.filename
+            if fn && __cl_roots.any? { |r| fn.starts_with?(r) } && !__cl_skip.any? { |s| fn.starts_with?(s) }
+              located = true
+            end
+          end
+        end
+        if located
+          __cl_hits << t
+          __cl_hit_names << t.name(generic_args: false).stringify
+        end
       end
     end
 
@@ -153,6 +183,35 @@ macro finished
           __cl_hits << t
         end
       end
+    end
+
+    # Methodless types defined on a matched owner. `allocate` has a nil
+    # filename and does not count. A method with a filename is a real def,
+    # so the type is not a methodless leaf (stdlib nested types stay out).
+    __cl_leaves = [] of TypeNode
+    __cl_hits.each do |owner|
+      if owner != @top_level
+        owner.constants.each do |c|
+          node = owner.constant(c)
+          if node.is_a?(TypeNode) && !__cl_hits.includes?(node) && !__cl_leaves.includes?(node)
+            located = false
+            node.methods.each do |m|
+              located = true if m.filename
+            end
+            meta = node.class
+            if meta.is_a?(TypeNode) && meta.name(generic_args: false) != node.name(generic_args: false)
+              meta.methods.each do |m|
+                located = true if m.filename
+              end
+            end
+            __cl_leaves << node unless located
+          end
+        end
+      end
+    end
+    __cl_leaves.each do |t|
+      __cl_hits << t
+      __cl_hit_names << t.name(generic_args: false).stringify
     end
 
     __cl_hits.each do |t|
@@ -388,6 +447,10 @@ def parse_compiler(stdout):
                 "file": filename,
                 "line": line_no,
                 "col": col,
+                "pos": int(parts[5]) if len(parts) > 5 and parts[5].lstrip("-").isdigit() else 0,
+                "splat": parts[6] == "true" if len(parts) > 6 else False,
+                "double_splat": parts[7] == "true" if len(parts) > 7 else False,
+                "block": parts[8] == "true" if len(parts) > 8 else False,
             })
     return types, methods, ended
 
@@ -639,6 +702,37 @@ def classify_missing(method, types):
     return bucket_text(window, nearby=True) or "other macro / unresolved"
 
 
+def as_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.lower() == "true"
+    return bool(value)
+
+
+def shape_of(row):
+    return (
+        int(row.get("pos") or 0),
+        as_bool(row.get("splat")),
+        as_bool(row.get("double_splat")),
+        as_bool(row.get("block")),
+    )
+
+
+def compared_ancestor(name, compiler_types):
+    parts = name.split("::")
+    if len(parts) < 2:
+        return False
+    acc = parts[0]
+    if acc in compiler_types:
+        return True
+    for part in parts[1:-1]:
+        acc = acc + "::" + part
+        if acc in compiler_types:
+            return True
+    return False
+
+
 def qual(method):
     owner = method["owner"] or "(top)"
     sep = "." if method["class_level"] else "#"
@@ -689,15 +783,17 @@ def compare(prog, compiler_types, compiler_methods, data):
     types, methods = index_clear_ls(data)
     ancestors = ancestors_of(types)
     by_key = collections.OrderedDict()
+    compiler_shapes = collections.defaultdict(set)
     for method in compiler_methods:
         key = (method["owner"], method["class_level"], method["name"])
         by_key.setdefault(key, []).append(method)
+        compiler_shapes[key].add(shape_of(method))
 
     matched = missing = 0
     matched_source = matched_macro = matched_both = matched_other = 0
     exact_file = 0
     rows = 0
-    rows_matched = 0
+    overloads_matched = 0
     missing_rows = []
     for key, group in by_key.items():
         rows += len(group)
@@ -710,7 +806,10 @@ def compare(prog, compiler_types, compiler_methods, data):
             missing_rows.append(sample)
             continue
         matched += 1
-        rows_matched += len(group)
+        site_shapes = collections.Counter(shape_of(site) for site in sites)
+        group_shapes = collections.Counter(shape_of(method) for method in group)
+        shape_hits = [method for method in group if shape_of(method) in site_shapes]
+        overloads_matched += sum((group_shapes & site_shapes).values())
         origins = {site.get("origin") for site in sites}
         has_source = "source" in origins
         has_macro = "macro" in origins
@@ -722,10 +821,32 @@ def compare(prog, compiler_types, compiler_methods, data):
             matched_macro += 1
         else:
             matched_other += 1
-        if real_files(group) & real_files(sites):
+        if shape_hits and real_files(shape_hits) & real_files(sites):
             exact_file += 1
 
-    type_matched = super_ok = includes_ok = kind_ok = 0
+    compared_owners = set(compiler_types)
+    for method in compiler_methods:
+        compared_owners.add(method["owner"])
+    extra_methods = 0
+    seen_extra = set()
+    roots = tuple(prog["filter_roots"])
+    skips = tuple(lib_skips(roots))
+    for key, sites in methods.items():
+        if key[0] not in compared_owners:
+            continue
+        known = compiler_shapes.get(key) or set()
+        for site in sites:
+            path = site.get("file") or ""
+            if not path.startswith(roots) or path.startswith(skips):
+                continue
+            shape = shape_of(site)
+            ident = (key, shape)
+            if ident in seen_extra or shape in known:
+                continue
+            seen_extra.add(ident)
+            extra_methods += 1
+
+    type_matched = super_ok = includes_ok = kind_ok = extra_includes = 0
     for name, info in compiler_types.items():
         clear = types.get(name)
         if not clear:
@@ -735,10 +856,17 @@ def compare(prog, compiler_types, compiler_methods, data):
             super_ok += 1
         have = set(clear["includes"])
         have.update(ancestors.get(name) or [])
+        compiler_includes = set(info["includes"])
         if all(item in have for item in info["includes"]):
             includes_ok += 1
+        extra_includes += sum(1 for item in clear["includes"] if item not in compiler_includes)
         if kinds_ok(info["kind"], clear["kind"]):
             kind_ok += 1
+
+    extra_types = sum(
+        1 for name in types
+        if name not in compiler_types and compared_ancestor(name, compiler_types)
+    )
 
     buckets = collections.Counter(row["bucket"] for row in missing_rows)
     examples = {}
@@ -763,7 +891,9 @@ def compare(prog, compiler_types, compiler_methods, data):
             "matched_both": matched_both,
             "matched_other_origin": matched_other,
             "exact_file": exact_file,
-            "rows_matched": rows_matched,
+            "rows_matched": overloads_matched,
+            "overloads_matched": overloads_matched,
+            "extra_methods": extra_methods,
         },
         "types": {
             "compiler": len(compiler_types),
@@ -772,6 +902,8 @@ def compare(prog, compiler_types, compiler_methods, data):
             "includes_matched": includes_ok,
             "kind_matched": kind_ok,
             "clear_ls": len(types),
+            "extra_types": extra_types,
+            "extra_includes": extra_includes,
         },
         "buckets": dict(buckets),
         "examples": examples,
@@ -809,13 +941,16 @@ def table(header, rows):
 def timing_cells(part):
     timing = part.get("timing") or {}
     if part.get("error"):
-        return ("-", "-", "-", "-", "-", "-")
+        return ("-", "-", "-", "-", "-", "-", "-", "-", "-")
     return (
         timing.get("load_ms", "-"),
         timing.get("def_map_ms", "-"),
         timing.get("rebuild_ms", "-"),
         timing.get("body_edit_ms", "-"),
         timing.get("body_edit_rebuilds", "-"),
+        timing.get("dsl_body_edit_ms", "-"),
+        timing.get("dsl_body_edit_rebuilds", "-"),
+        timing.get("dsl_body_edit_decls_changed", "-"),
         timing.get("expansions", "-"),
     )
 
@@ -825,8 +960,9 @@ def render(programs, version):
     add = lines.append
     add("# Declaration diff: clear-ls DefMap without CompilerFacts vs compiler (Crystal %s)" % version)
     add("")
-    add("Methods match on `(owner, class level, name)` after dropping generic arguments.")
-    add("Overloads share one key so they do not change the percentage. Row counts keep each compiler location.")
+    add("Name matches use `(owner, class level, name)` after dropping generic arguments.")
+    add("Overload rows match only when the positional count, splat, double-splat, and block agree.")
+    add("One clear-ls method does not cover a different compiler overload.")
     add("A type matches on `full_name`. Superclass ignores a mismatch when both sides are only an implicit base (`Object`, `Reference`, `Value`, `Struct`, `Enum`).")
     add("Each compiler-included module must appear in that type's DefMap `includes` or ancestors.")
     add("Shard `lib/` is not part of the compiler roots. The probe does not load CompilerFacts.")
@@ -862,13 +998,13 @@ def render(programs, version):
     add("")
     rows = []
     for part in programs:
-        load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, expansions = timing_cells(part)
+        load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, dsl_ms, dsl_rebuilds, dsl_changed, expansions = timing_cells(part)
         changed = "-"
         if not part.get("error"):
             changed = (part.get("timing") or {}).get("body_edit_decls_changed", "-")
-        rows.append((part["name"], load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, changed, expansions))
+        rows.append((part["name"], load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, changed, dsl_ms, dsl_rebuilds, dsl_changed, expansions))
     add(table(
-        ["program", "load", "def_map", "rebuild", "body edit", "body rebuilds", "decls changed", "expansions"],
+        ["program", "load", "def_map", "rebuild", "body edit", "body rebuilds", "decls changed", "dsl edit", "dsl rebuilds", "dsl decls changed", "expansions"],
         rows,
     ))
     ok = [part for part in programs if not part.get("error")]
@@ -886,10 +1022,13 @@ def render(programs, version):
         add("Of the matches, %s are source only, %s macro only, %s both, %s another origin." % (
             methods["matched_source"], methods["matched_macro"], methods["matched_both"], methods["matched_other_origin"],
         ))
-        add("Exact file among matches: %s. Overload rows: %s of %s compiler locations." % (
+        add("Exact file among shape matches: %s. Overload rows: %s of %s compiler locations." % (
             pct(methods["exact_file"], methods["matched"]),
-            pct(methods["rows_matched"], methods["compiler_rows"]),
+            pct(methods["overloads_matched"], methods["compiler_rows"]),
             methods["compiler_rows"],
+        ))
+        add("Extra clear-ls methods on compared owners: %s. Extra nested types: %s. Extra includes: %s." % (
+            methods["extra_methods"], types["extra_types"], types["extra_includes"],
         ))
         add("Types: %s. Superclass: %s of matched. Includes: %s of matched. Kind (heuristic on the compiler side): %s of matched." % (
             pct(types["matched"], types["compiler"]),
@@ -937,7 +1076,8 @@ def render(programs, version):
         add("")
     add("Compiler kind for `enum` and `lib` is inferred (`TypeNode#module?` is false for both in Crystal 1.22).")
     add("`alias` on the compiler side also covers annotations. `cstruct` / `cunion` in DefMap compare equal to compiler `struct`.")
-    add("A type is exported when one of its methods (or a nested type's method) lies under the program root, outside `lib/`.")
+    add("A type is exported when a method or value constant lies under the program root, outside `lib/`, or when it is a methodless type nested in such an owner.")
+    add("Crystal 1.22.2 TypeNode has no filename. Enum members do not either, so a methodless enum with no other constant is not placed.")
     return "\n".join(lines) + "\n"
 
 

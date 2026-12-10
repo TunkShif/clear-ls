@@ -2660,7 +2660,8 @@ module ClearLS::Types
         Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, [] of TyId).as(Summaries::Summary?)
       }
       result = if cache = @summaries
-                 cache.expansion(text.hash, ns.value, self_t, args) { compute.call }.returns
+                 file_id = @file.try(&.value.to_i32) || -1
+                 cache.expansion(text.hash, ns.value, self_t, args, file_id) { compute.call }.returns
                else
                  compute.call.try(&.returns) || @table.unknown
                end

@@ -13,8 +13,8 @@ private def same!(a, b, path = "") : Nil
     fail "#{path}: size #{a.size} != #{b.size}" unless a.size == b.size
     a.each_with_index { |x, i| same!(x, b[i], "#{path}[#{i}]") }
   when Items::Item, Items::ItemTree, Items::Cond, Items::Param, Items::Signature,
-       Items::TypeHeader, Items::Require, Items::TopLevelMixin, Items::MacroCall,
-       Items::InlineMacro
+       Items::TypeHeader, Items::Require, Items::TopLevelMixin, Items::Mixin,
+       Items::MacroCall, Items::InlineMacro
     fail "#{path}: #{a.class} != #{b.class}" unless a.class == b.class
     same_ivars!(a, b, path)
   else
@@ -197,7 +197,7 @@ describe Cache do
     linux_new.conditions[0].has_unknown?.should be_true
     box.inline_macros[1].order.should be < linux_new.order
 
-    Cache::SCHEMA.should eq 6_u32
+    Cache::SCHEMA.should eq 7_u32
     pack = round_trip({"/x/inline.cr" => tree})
     back = pack.payload("/x/inline.cr").not_nil!.tree
     same!(tree, back)
@@ -222,6 +222,49 @@ describe Cache do
       back.fingerprint.should eq t.fingerprint
       same!(t, back, path)
     end
+  end
+
+  it "round-trips macro body_hash and conditional type-body mixins" do
+    src = <<-CR
+      macro emit(x)
+        def out
+          {{x}}
+        end
+      end
+
+      class Box
+        {% if flag?(:linux) %}
+          include M
+        {% else %}
+          extend N
+        {% end %}
+      end
+      CR
+    tree = lower(src)
+    emit = tree.items.find { |i| i.name == "emit" }.not_nil!
+    emit.kind.macro?.should be_true
+    emit.body_hash.should_not eq 0_u64
+    box = tree.items.find { |i| i.name == "Box" }.not_nil!
+    box.mixins.size.should eq 2
+    box.mixins[0].path.should eq "M"
+    box.mixins[0].extend.should be_false
+    box.mixins[0].conditions.map(&.to_s).should eq ["flag?(:linux)"]
+    box.mixins[1].path.should eq "N"
+    box.mixins[1].extend.should be_true
+    box.mixins[1].conditions.map(&.to_s).should eq ["!flag?(:linux)"]
+    box.includes.should eq ["M"]
+    box.extends.should eq ["N"]
+
+    pack = round_trip({"/x/body.cr" => tree})
+    back = pack.payload("/x/body.cr").not_nil!.tree
+    same!(tree, back)
+    back_emit = back.items.find { |i| i.name == "emit" }.not_nil!
+    back_emit.body_hash.should eq emit.body_hash
+    back_box = back.items.find { |i| i.name == "Box" }.not_nil!
+    back_box.mixins.map { |m| {m.path, m.extend, m.order, m.range, m.conditions.map(&.to_s)} }.should eq(
+      box.mixins.map { |m| {m.path, m.extend, m.order, m.range, m.conditions.map(&.to_s)} }
+    )
+    back.fingerprint.should eq tree.fingerprint
   end
 
   it "rejects corrupt, truncated and foreign packs" do

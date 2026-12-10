@@ -359,15 +359,29 @@ module ClearLS::IDE
     end
 
     def def_node(site : Semantics::Site) : Syntax::Node?
+      item = site.item
       # A compiler fact's range is the code that generated the def, not a
       # def; its body comes from the facts.
-      return fact_node(site.item) if site.item.origin.compiler?
-      # Synthesized declaration-macro items have their CST in the DefMap's
-      # ExpansionStore; exact-source (`{{ yield }}`) items point at real
-      # source in `site.file` and fall through below.
-      if site.item.origin.macro? && !site.item.exact_source? && (exp = site.item.expansion)
-        return @def_map.expansions.node_at(exp[0], exp[1])
+      if item.origin.compiler?
+        return fact_node(item, item.fact_body, item.fact_header)
       end
+      # Synthesized declaration-macro items have their CST in the DefMap's
+      # ExpansionStore; exact-source (`{{ yield }}`) items use the real file.
+      node = if item.origin.macro? && !item.exact_source? && (exp = item.expansion)
+               @def_map.expansions.node_at(exp[0], exp[1])
+             else
+               source_def_node(site)
+             end
+      # Either kind of macro def can still contain a def-body macro.
+      if (fact = @def_map.attached_facts[item.object_id]?) && (node.nil? || unexpanded_macro_body?(node))
+        if materialised = fact_node(item, fact[0], fact[1])
+          return materialised
+        end
+      end
+      node
+    end
+
+    private def source_def_node(site : Semantics::Site) : Syntax::Node?
       r = site.item.range
       if state = @vfs.file?(@vfs.uri(site.file))
         if node = node_at(state.tree, r)
@@ -387,22 +401,32 @@ module ClearLS::IDE
     # text, never to the client's file, so nothing here can be published.
     @fact_nodes = {} of Items::Item => Syntax::Node?
 
-    private def fact_node(item : Items::Item) : Syntax::Node?
+    private def fact_node(item : Items::Item, body : String?, header : String?) : Syntax::Node?
+      return unless body
       @fact_nodes.fetch(item) do
         @fact_nodes.shift if @fact_nodes.size >= MAX_TREES
-        @fact_nodes[item] = parse_fact_node(item)
+        @fact_nodes[item] = parse_fact_node(item, body, header)
       end
+    end
+
+    # True when *node* is not a def with a Crystal body, or that body still
+    # contains macro syntax (`{%` / `{{`).
+    private def unexpanded_macro_body?(node : Syntax::Node) : Bool
+      return true unless node.kind.method_def? || node.kind.abstract_method_def?
+      body = node.field(Syntax::Field::Body)
+      text = body.try(&.text) || ""
+      return true if text.strip.empty?
+      text.includes?("{%") || text.includes?("{{")
     end
 
     # Nil when the fact has no usable body or the body does not parse as
     # code; the annotation (or unknown) then types the call, as before.
-    private def parse_fact_node(item : Items::Item) : Syntax::Node?
-      body = item.fact_body || return nil
+    private def parse_fact_node(item : Items::Item, body : String, header : String?) : Syntax::Node?
       sig = item.signature || return nil
       src = String.build do |io|
         # The exporter's own header text when there is one: it parsed once
         # already, so it cannot differ from what `signature.to_s` rebuilds.
-        head = item.fact_header || (item.name + sig.to_s)
+        head = header || (item.name + sig.to_s)
         io << "def " << (sig.receiver ? "self." : "") << head << '\n'
         io << body << "\nend\n"
       end

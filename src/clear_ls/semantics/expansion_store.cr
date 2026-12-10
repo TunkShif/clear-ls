@@ -16,6 +16,15 @@ module ClearLS::Semantics
     getter root_items : Array(Items::Item)
     property raw_fingerprint : UInt64
     getter mapped_namespaces = [] of {FileId, TextRange, TypeId}
+    # Reflection-free (`DeclHost#reads` was empty) and did not `{% skip_file %}`.
+    # Only those expansions may take the in-place early cutoff.
+    getter? pure : Bool = false
+    getter? skipped_file : Bool = false
+    # Type `@type` and unqualified constants were resolved in. Qualified
+    # calls use the receiver; receiverless calls use the install scope.
+    getter eval_scope : TypeId? = nil
+    # Namespace the expansion was installed into (`ns` in `DefMapBuilder`).
+    getter owner_ns : TypeId = DefMap::PROGRAM
 
     def initialize(
       @id : UInt32,
@@ -28,6 +37,10 @@ module ClearLS::Semantics
       @root_items : Array(Items::Item) = [] of Items::Item,
       @raw_fingerprint : UInt64 = 0_u64,
       @mapped_namespaces : Array({FileId, TextRange, TypeId}) = [] of {FileId, TextRange, TypeId},
+      @pure : Bool = false,
+      @skipped_file : Bool = false,
+      @eval_scope : TypeId? = nil,
+      @owner_ns : TypeId = DefMap::PROGRAM,
     )
     end
   end
@@ -42,6 +55,11 @@ module ClearLS::Semantics
     @trees = {} of UInt32 => Syntax::Tree
     @parser : Syntax::Parser? = nil
     @max_trees : Int32
+    # Source ranges of `{% if %}` / `{% begin %}` that expanded. Raw lowered
+    # items inside them are the static fallback of both branches.
+    @suppressed_inline = {} of FileId => Array(TextRange)
+    # Source ranges of Level 2 calls replaced by a user macro expansion.
+    @shadowed_level2 = {} of FileId => Array(TextRange)
 
     def initialize(@max_trees : Int32 = MAX_TREES)
     end
@@ -64,6 +82,11 @@ module ClearLS::Semantics
       root_items : Array(Items::Item) = [] of Items::Item,
       raw_fingerprint : UInt64 = 0_u64,
       mapped_namespaces : Array({FileId, TextRange, TypeId}) = [] of {FileId, TextRange, TypeId},
+      *,
+      pure : Bool = false,
+      skipped_file : Bool = false,
+      eval_scope : TypeId? = nil,
+      owner_ns : TypeId = DefMap::PROGRAM,
     ) : Expansion
       id = @expansions.size.to_u32
       exp = Expansion.new(
@@ -77,6 +100,10 @@ module ClearLS::Semantics
         root_items,
         raw_fingerprint,
         mapped_namespaces,
+        pure,
+        skipped_file,
+        eval_scope,
+        owner_ns,
       )
       @expansions << exp
       @by_file[call_file] << exp
@@ -93,6 +120,32 @@ module ClearLS::Semantics
 
     def for_file(file : FileId) : Array(Expansion)
       @by_file[file]? || [] of Expansion
+    end
+
+    def record_suppressed_inline(file : FileId, range : TextRange) : Nil
+      (@suppressed_inline[file] ||= [] of TextRange) << range
+    end
+
+    def record_shadowed_level2(file : FileId, range : TextRange) : Nil
+      (@shadowed_level2[file] ||= [] of TextRange) << range
+    end
+
+    def suppressed_inline_ranges(file : FileId) : Array(TextRange)
+      @suppressed_inline[file]? || [] of TextRange
+    end
+
+    def shadowed_level2_ranges(file : FileId) : Array(TextRange)
+      @shadowed_level2[file]? || [] of TextRange
+    end
+
+    def remap_suppression_ranges(file : FileId, pairs : Array({TextRange, TextRange})) : Nil
+      inline = @suppressed_inline[file]?
+      level2 = @shadowed_level2[file]?
+      return unless inline || level2
+
+      moved = pairs.to_h
+      inline.try &.map! { |r| moved[r]? || r }
+      level2.try &.map! { |r| moved[r]? || r }
     end
 
     def tree_cached?(id : UInt32) : Bool

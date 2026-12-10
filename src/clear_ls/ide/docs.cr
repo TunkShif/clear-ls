@@ -33,8 +33,44 @@ module ClearLS::IDE
     end
 
     # The type whose body declares *site* (the program for a top-level def).
+    #
+    # Several classes emitted by one macro call share `call_range`.
+    # `namespace_at` then picks whichever class was registered first.
+    # A macro item is owned by the type that lists that item.
     private def self.owner_of(map : Semantics::DefMap, site : Semantics::Site) : Semantics::TypeId
+      if site.item.origin.macro? || site.item.expansion
+        if ref = site.item.expansion
+          if exp = map.expansions[ref[0]]?
+            if found = unique_member_owner(map, exp.owner_ns, site)
+              return found
+            end
+          end
+        end
+        if found = unique_member_owner(map, Semantics::DefMap::PROGRAM, site)
+          return found
+        end
+      end
       map.namespace_at(site.file, site.item.range.start)
+    end
+
+    private def self.unique_member_owner(map : Semantics::DefMap, ns : Semantics::TypeId, site : Semantics::Site) : Semantics::TypeId?
+      found = [] of Semantics::TypeId
+      collect_member_owners(map, ns, site, found)
+      found.size == 1 ? found[0] : nil
+    end
+
+    private def self.collect_member_owners(map : Semantics::DefMap, ns : Semantics::TypeId, site : Semantics::Site, found : Array(Semantics::TypeId)) : Nil
+      info = map[ns]
+      found << info.id if owns_member?(info, site)
+      return if found.size > 1
+      info.types.each_value { |child| collect_member_owners(map, child, site, found) }
+    end
+
+    private def self.owns_member?(info : Semantics::TypeInfo, site : Semantics::Site) : Bool
+      info.members.each_value do |sites|
+        return true if sites.any? { |s| s.file == site.file && s.item.same?(site.item) }
+      end
+      false
     end
 
     private def self.key(item : Items::Item) : String

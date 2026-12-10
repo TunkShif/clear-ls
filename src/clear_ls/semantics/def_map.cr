@@ -1,4 +1,5 @@
 require "../items"
+require "../syntax"
 require "./expansion_store"
 
 module ClearLS::Semantics
@@ -84,6 +85,14 @@ module ClearLS::Semantics
     getter types = [] of TypeInfo
     getter flags : Set(String)
     getter expansions = ExpansionStore.new
+    # Materialized compiler body and header for a macro def in this view.
+    # Items may be shared across views, so do not mutate them to attach facts.
+    getter attached_facts = {} of UInt64 => {String, String?}
+    # Source `def` bodies a macro actually read (`@type.methods`,
+    # `method_added`, …). Empty unless something reflected a body, so a
+    # normal def-body edit still skips a rebuild. Keyed by the def item's
+    # range; the value is `StableHash` of that def's source text.
+    getter reflected_def_bodies = Hash(FileId, Hash(TextRange, UInt64)).new
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
 
@@ -123,6 +132,18 @@ module ClearLS::Semantics
     # them. Declarations are unchanged, so lookups stay valid.
     def positions_changed : Nil
       @namespace_sites = nil
+    end
+
+    # Remember a real-file `def` whose source text a macro reflected.
+    # Expansion output and compiler facts are not file text, so a later
+    # body edit there is not tracked here.
+    def record_reflected_def(site : Site, node : Syntax::Node) : Nil
+      return if site.item.expansion
+      return if site.item.origin.compiler?
+      return unless site.item.kind.def?
+      return unless node.kind.method_def? || node.kind.abstract_method_def?
+      bucket = (@reflected_def_bodies[site.file] ||= {} of TextRange => UInt64)
+      bucket[site.item.range] = StableHash.hash(node.text)
     end
 
     # Clears all derived lookup and hierarchy caches.
@@ -197,8 +218,14 @@ module ClearLS::Semantics
         target = register_namespace(file, item, ns)
         info = self[target]
         site = info.sites.last
-        item.includes.each { |i| info.include_refs << {i, site} }
-        item.extends.each { |e| info.extend_refs << {e, site} }
+        item.mixins.each do |m|
+          next if Items::Cond.all(m.conditions, @flags) == false
+          if m.extend
+            info.extend_refs << {m.path, site}
+          else
+            info.include_refs << {m.path, site}
+          end
+        end
         item.children.each { |child| add_item(file, child, target) }
       else
         self[ns].members[member_key(item)] << Site.new(file, item)

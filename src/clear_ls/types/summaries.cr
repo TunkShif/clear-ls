@@ -29,10 +29,12 @@ module ClearLS::Types
     alias Key = {Int32, UInt32, UInt64, UInt32, Int32, Array(Int32)}
 
     # Macro-expansion summaries: (expansion text hash, namespace, self
-    # type, caller-local types). The text is what recursion keys on — a
-    # macro expanding to a call of itself (`r(x)` → `r(x)`) cuts to
-    # Pending, a growing one (`g([x])` → `g([[x]])`) hits MAX_DEPTH.
-    alias EKey = {UInt64, Int32, Int32, Array(Int32)}
+    # type, caller-local types, caller file). The text is what recursion
+    # keys on — a macro expanding to a call of itself (`r(x)` → `r(x)`)
+    # cuts to Pending, a growing one (`g([x])` → `g([[x]])`) hits
+    # MAX_DEPTH. The file is part of the key because a public wrapper can
+    # expand to a top-level `private macro` that differs per file.
+    alias EKey = {UInt64, Int32, Int32, Array(Int32), Int32}
 
     # Nesting depth of summaries being computed at once. Results are
     # cached, so depth bounds stack use rather than total work.
@@ -94,8 +96,8 @@ module ClearLS::Types
     # Summary of a macro expansion typed as a synthetic def (see
     # `Infer#type_expansion`). Same cache, recursion-cut and budget logic
     # as `get`, keyed by the expansion itself.
-    def expansion(text_hash : UInt64, ns : Int32, self_t : TyId, args : Array(TyId), & : -> Summary?) : Summary
-      compute({text_hash, ns, self_t.value, args.map(&.value)}) { yield }
+    def expansion(text_hash : UInt64, ns : Int32, self_t : TyId, args : Array(TyId), file_id : Int32 = -1, & : -> Summary?) : Summary
+      compute({text_hash, ns, self_t.value, args.map(&.value), file_id}) { yield }
     end
 
     # Cached, cycle-cut, budgeted summary computation shared by `get`

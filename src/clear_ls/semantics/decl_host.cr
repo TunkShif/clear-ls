@@ -50,11 +50,13 @@ module ClearLS::Semantics
   end
 
   struct PathRead < HostRead
-    getter scope : TypeId
+    # `""` is `DefMap::PROGRAM`. A name, not a numeric `TypeId`, so an
+    # earlier type declaration does not invalidate the read.
+    getter scope_name : String
     getter text : String
     getter digest : UInt64
 
-    def initialize(@scope : TypeId, @text : String, @digest : UInt64)
+    def initialize(@scope_name : String, @text : String, @digest : UInt64)
     end
 
     def matches?(
@@ -63,19 +65,21 @@ module ClearLS::Semantics
       crystal_version : String?,
       node_loader : Site -> Syntax::Node?,
     ) : Bool
-      return false if @scope.value < 0 || @scope.value >= def_map.types.size
-      DeclHost.resolve_path_digest(def_map, @scope, @text, node_loader) == @digest
+      scope = DeclHost.type_id_by_full_name(def_map, @scope_name)
+      return false unless scope
+      DeclHost.resolve_path_digest(def_map, scope, @text, node_loader) == @digest
     end
   end
 
   struct TypeMetaRead < HostRead
-    getter type_id : TypeId
+    # `""` is `DefMap::PROGRAM`.
+    getter type_name : String
     getter? metaclass : Bool
     getter query : String
     getter arg : String?
     getter digest : UInt64
 
-    def initialize(@type_id : TypeId, @metaclass : Bool, @query : String, @arg : String?, @digest : UInt64)
+    def initialize(@type_name : String, @metaclass : Bool, @query : String, @arg : String?, @digest : UInt64)
     end
 
     def matches?(
@@ -84,8 +88,9 @@ module ClearLS::Semantics
       crystal_version : String?,
       node_loader : Site -> Syntax::Node?,
     ) : Bool
-      return false if @type_id.value < 0 || @type_id.value >= def_map.types.size
-      DeclTypeRef.query_digest(def_map, @type_id, @metaclass, @query, @arg, node_loader) == @digest
+      type_id = DeclHost.type_id_by_full_name(def_map, @type_name)
+      return false unless type_id
+      DeclTypeRef.query_digest(def_map, type_id, @metaclass, @query, @arg, node_loader) == @digest
     end
   end
 
@@ -160,7 +165,7 @@ module ClearLS::Semantics
       when "<", "<=", ">", ">="
         other = type_arg(args.first?) || return nil
         ord = DeclTypeRef.subtype_order(@def_map, @id, other.id)
-        record("subtype_order", other.id.value.to_s, DeclTypeRef.digest_subtype_order(@def_map, @id, other.id, ord))
+        record("subtype_order", @def_map[other.id].full_name, DeclTypeRef.digest_subtype_order(@def_map, @id, other.id, ord))
         Macros::BoolV.new(ord != 2 && (method == "<" ? ord == -1 : method == "<=" ? ord <= 0 : method == ">" ? ord == 1 : ord >= 0))
       when "type_vars"
         params = @def_map[@id].type_params
@@ -240,7 +245,7 @@ module ClearLS::Semantics
         t = type_arg(args.first?) || return nil
         parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, t.id, parser)
-        record("annotation", t.id.value.to_s, DeclTypeRef.digest_annotation_opt(@def_map, @id, t.id, nodes.first?))
+        record("annotation", @def_map[t.id].full_name, DeclTypeRef.digest_annotation_opt(@def_map, @id, t.id, nodes.first?))
         (a = nodes.first?) ? Macros::NodeV.new(a, "Annotation") : Macros::NilV.new
       when "annotations"
         match_id = if a = args.first?
@@ -248,7 +253,7 @@ module ClearLS::Semantics
                    end
         parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, match_id, parser)
-        record("annotations", match_id.try(&.value.to_s), DeclTypeRef.digest_annotations(@def_map, @id, match_id, nodes))
+        record("annotations", match_id.try { |id| @def_map[id].full_name }, DeclTypeRef.digest_annotations(@def_map, @id, match_id, nodes))
         Macros::ArrV.new(nodes.map { |a| Macros::NodeV.new(a, "Annotation").as(V) })
       when "instance_vars", "class_vars"
         # Unsupported at declaration time: fail closed.
@@ -259,7 +264,7 @@ module ClearLS::Semantics
     end
 
     private def record(query : String, arg : String?, digest : UInt64) : Nil
-      @host.reads << TypeMetaRead.new(@id, @metaclass, query, arg, digest)
+      @host.reads << TypeMetaRead.new(@def_map[@id].full_name, @metaclass, query, arg, digest)
     end
 
     private def tref(id : TypeId, *, metaclass : Bool = false) : V
@@ -327,19 +332,39 @@ module ClearLS::Semantics
     end
 
     def self.member_sites(def_map : DefMap, id : TypeId, metaclass : Bool, name : String, *, method : Bool) : Array(Site)
-      key = method && metaclass ? "self.#{name}" : name
-      def_map.lookup_member(id, key).select do |s|
-        method ? (s.item.kind.def? || s.item.kind.macro?) : s.item.kind.constant?
+      if method
+        if metaclass
+          class_method_named(def_map, id, name)
+        else
+          select_defs(def_map.lookup_member(id, name))
+        end
+      else
+        def_map.lookup_member(id, name).select(&.item.kind.constant?)
       end
     end
 
+    # Crystal 1.22.2: `Type#methods` / `#all_methods` / `#has_method?` see
+    # defs only (macros live in a separate table). On a metaclass, `extend M`
+    # contributes `M`'s instance methods to `all_methods` and `has_method?`.
+    # `methods` stays the metaclass's own `def self.` defs. `include` does
+    # not add class methods.
     def self.method_sites(def_map : DefMap, id : TypeId, metaclass : Bool, *, all : Bool) : Array(Site)
-      infos = all ? def_map.ancestors(id).map { |a| def_map[a] } : [def_map[id]]
       sites = [] of Site
-      infos.each do |i|
-        i.members.each do |k, ss|
-          next unless metaclass ? k.starts_with?("self.") : !k.starts_with?("self.")
-          ss.each { |s| sites << s if s.item.kind.def? || s.item.kind.macro? }
+      ids = if !all
+              [id]
+            elsif metaclass
+              superclass_chain(def_map, id)
+            else
+              def_map.ancestors(id)
+            end
+      ids.each do |tid|
+        collect_direct_methods(def_map, tid, metaclass, sites)
+        if metaclass && all
+          def_map.extends(tid).reverse_each do |ext|
+            def_map.ancestors(ext).each do |aid|
+              collect_direct_methods(def_map, aid, false, sites)
+            end
+          end
         end
       end
       sites.uniq { |s| {s.file.value, s.item.range.start, s.item.name, s.item.expansion, s.item.fact_key} }
@@ -352,7 +377,11 @@ module ClearLS::Semantics
       all : Bool,
       node_loader : Site -> Syntax::Node?,
     ) : Array({Site, Syntax::Node?})
-      method_sites(def_map, id, metaclass, all: all).map { |s| {s, node_loader.call(s)} }
+      method_sites(def_map, id, metaclass, all: all).map do |s|
+        node = node_loader.call(s)
+        def_map.record_reflected_def(s, node) if node
+        {s, node}
+      end
     end
 
     def self.constant_sites(def_map : DefMap, id : TypeId) : Array(Site)
@@ -374,8 +403,47 @@ module ClearLS::Semantics
       names
     end
 
+    # Crystal 1.22.2: `Type#has_constant?` is `type.types.has_key?` — the
+    # type's own constants and nested types, not inherited ones.
     def self.has_constant?(def_map : DefMap, id : TypeId, metaclass : Bool, name : String) : Bool
-      !member_sites(def_map, id, metaclass, name, method: false).empty? || def_map[id].types.has_key?(name)
+      def_map[id].members[name]?.try(&.any?(&.item.kind.constant?)) || def_map[id].types.has_key?(name)
+    end
+
+    # `def self.` along the superclass chain, plus instance methods of each
+    # `extend` (including methods that module includes). Nearest first.
+    private def self.class_method_named(def_map : DefMap, id : TypeId, name : String) : Array(Site)
+      sites = [] of Site
+      superclass_chain(def_map, id).each do |tid|
+        if ss = def_map[tid].members["self.#{name}"]?
+          ss.each { |s| sites << s if s.item.kind.def? }
+        end
+        def_map.extends(tid).reverse_each do |ext|
+          select_defs(def_map.lookup_member(ext, name)).each { |s| sites << s }
+        end
+      end
+      sites
+    end
+
+    private def self.superclass_chain(def_map : DefMap, id : TypeId) : Array(TypeId)
+      ids = [] of TypeId
+      seen = Set(TypeId).new
+      cur = id.as(TypeId?)
+      while cur && seen.add?(cur)
+        ids << cur
+        cur = def_map.superclass(cur)
+      end
+      ids
+    end
+
+    private def self.collect_direct_methods(def_map : DefMap, id : TypeId, metaclass : Bool, sites : Array(Site)) : Nil
+      def_map[id].members.each do |k, ss|
+        next unless metaclass ? k.starts_with?("self.") : !k.starts_with?("self.")
+        ss.each { |s| sites << s if s.item.kind.def? }
+      end
+    end
+
+    private def self.select_defs(sites : Array(Site)) : Array(Site)
+      sites.select(&.item.kind.def?)
     end
 
     def self.constant_value_node(node : Syntax::Node) : Syntax::Node?
@@ -463,7 +531,7 @@ module ClearLS::Semantics
 
     def self.digest_type_id_opt(def_map : DefMap, id : TypeId, query : String, target : TypeId?) : UInt64
       if target
-        StableHash.hash("#{query}\0#{def_map[id].full_name}\0#{target.value}\0#{def_map[target].full_name}")
+        StableHash.hash("#{query}\0#{def_map[id].full_name}\0#{def_map[target].full_name}\0#{def_map[target].type_params.join(",")}")
       else
         StableHash.hash("#{query}\0#{def_map[id].full_name}\0nil")
       end
@@ -472,7 +540,7 @@ module ClearLS::Semantics
     def self.digest_type_ids(def_map : DefMap, id : TypeId, query : String, targets : Array(TypeId)) : UInt64
       StableHash.hash(String.build do |io|
         io << query << '\0' << def_map[id].full_name << '\0' << targets.size
-        targets.each { |t| io << '\0' << t.value << ':' << def_map[t].full_name }
+        targets.each { |t| io << '\0' << def_map[t].full_name << ':' << def_map[t].type_params.join(",") }
       end)
     end
 
@@ -513,7 +581,7 @@ module ClearLS::Semantics
       if constant_sites(def_map, id).any? { |s| s.item.name == name }
         digest_node_opt(def_map, id, "constant", constant_value(def_map, id, name, node_loader))
       elsif child = def_map[id].types[name]?
-        StableHash.hash("constant\0#{def_map[id].full_name}\0type\0#{name}\0#{child.value}\0#{def_map[child].full_name}")
+        StableHash.hash("constant\0#{def_map[id].full_name}\0type\0#{name}\0#{def_map[child].full_name}\0#{def_map[child].type_params.join(",")}")
       else
         digest_node_opt(def_map, id, "constant", nil)
       end
@@ -549,10 +617,12 @@ module ClearLS::Semantics
       when "name"
         generic_args = arg != "false"
         digest_string(def_map, type_id, "name", type_name(def_map, type_id, metaclass, generic_args))
+      when "to_s"
+        digest_string(def_map, type_id, "to_s", type_name(def_map, type_id, metaclass, true))
       when "subtype_order"
-        other_val = arg.try(&.to_i32?) || return nil
-        return nil if other_val < 0 || other_val >= def_map.types.size
-        other_id = TypeId.new(other_val)
+        other_name = arg || return nil
+        other_id = DeclHost.type_id_by_full_name(def_map, other_name)
+        return nil unless other_id
         digest_subtype_order(def_map, type_id, other_id, subtype_order(def_map, type_id, other_id))
       when "type_vars"
         digest_strings(def_map, type_id, "type_vars", def_map[type_id].type_params)
@@ -589,16 +659,14 @@ module ClearLS::Semantics
       when "includers", "all_includers"
         digest_type_ids(def_map, type_id, query, includer_ids(def_map, type_id, all: query == "all_includers"))
       when "annotation"
-        other_val = arg.try(&.to_i32?) || return nil
-        return nil if other_val < 0 || other_val >= def_map.types.size
-        match_id = TypeId.new(other_val)
+        ann_name = arg || return nil
+        match_id = DeclHost.type_id_by_full_name(def_map, ann_name)
+        return nil unless match_id
         nodes = annotation_nodes(def_map, type_id, match_id, Syntax::Parser.new)
         digest_annotation_opt(def_map, type_id, match_id, nodes.first?)
       when "annotations"
         match_id = if a = arg
-                     v = a.to_i32? || return nil
-                     return nil if v < 0 || v >= def_map.types.size
-                     TypeId.new(v)
+                     DeclHost.type_id_by_full_name(def_map, a) || return nil
                    end
         nodes = annotation_nodes(def_map, type_id, match_id, Syntax::Parser.new)
         digest_annotations(def_map, type_id, match_id, nodes)
@@ -630,11 +698,20 @@ module ClearLS::Semantics
     end
 
     def at_type : Macros::Value?
+      record_type_string(@scope, false)
       Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, @scope, false, self))
     end
 
     def at_top_level : Macros::Value?
+      record_type_string(DefMap::PROGRAM, false)
       Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, DefMap::PROGRAM, false, self))
+    end
+
+    # `{{@type}}` / `{{@top_level}}` never call a method, so they would
+    # otherwise leave `#reads` empty and look reflection-free.
+    private def record_type_string(id : TypeId, metaclass : Bool) : Nil
+      shown = DeclTypeRef.type_name(@def_map, id, metaclass, true)
+      @reads << TypeMetaRead.new(@def_map[id].full_name, metaclass, "to_s", nil, DeclTypeRef.digest_string(@def_map, id, "to_s", shown))
     end
 
     def flag?(name : String) : Bool?
@@ -650,8 +727,22 @@ module ClearLS::Semantics
 
     def resolve_path(text : String) : Macros::TypeRef | Syntax::Node | Nil
       result, digest = DeclHost.resolve_path_internal(@def_map, @scope, text, @node_loader, self)
-      @reads << PathRead.new(@scope, text, digest)
+      @reads << PathRead.new(@def_map[@scope].full_name, text, digest)
       result
+    end
+
+    # `""` is the program. Walks `types` directly so an alias stays the alias
+    # (`lookup_path` would follow it).
+    def self.type_id_by_full_name(def_map : DefMap, full_name : String) : TypeId?
+      return DefMap::PROGRAM if full_name.empty?
+      cur : TypeId = DefMap::PROGRAM
+      full_name.split("::") do |seg|
+        return nil if seg.empty?
+        nxt = def_map[cur].types[seg]?
+        return nil unless nxt
+        cur = nxt
+      end
+      cur
     end
 
     # Resolves a type path from *scope* in *def_map*, rejecting nilable/pointer
@@ -718,7 +809,7 @@ module ClearLS::Semantics
                     end
 
       if id = def_map.lookup_path(lookup_text, scope)
-        digest = StableHash.hash("T\0#{id.value}\0#{def_map[id].full_name}\0#{metaclass}")
+        digest = StableHash.hash("T\0#{def_map[id].full_name}\0#{def_map[id].type_params.join(",")}\0#{metaclass}")
         ref = host ? DeclTypeRef.new(def_map, id, metaclass, host).as(Macros::TypeRef) : nil
         return {ref, digest}
       end

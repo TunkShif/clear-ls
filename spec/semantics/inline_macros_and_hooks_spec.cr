@@ -91,19 +91,45 @@ describe "DefMapBuilder inline macros" do
     mem(map, "Host", "INNER_C").first.item.detail.should eq "2"
   end
 
-  it "shares {% x = %} vars with a later {{ }} and {% for %} in the same scope" do
+  it "keeps macro vars inside one {% begin %} and does not leak them across standalone nodes" do
     src = <<-CR
-      {% x = "alpha" %}
-      {{ x.id }}
-      {% for i in [1, 2] %}
-        def {{x.id}}_{{i}}; end
+      {% begin %}
+        {% x = "alpha" %}
+        {{ x.id }}
+        {% for i in [1, 2] %}
+          def {{x.id}}_{{i}}; end
+        {% end %}
       {% end %}
+      {% y = "nope" %}
+      {{ y.id }}
+      class AfterLeak
+      end
       CR
     map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
-    expr = map.expansions.expansions.find { |e| e.macro_name == "{{ ... }}" }.not_nil!
-    expr.text.strip.should eq "alpha"
+    begin_exp = map.expansions.expansions.find { |e| e.macro_name == "{% begin %}" }.not_nil!
+    begin_exp.text.should contain("alpha")
+    map.expansions.expansions.none? { |e| e.text.strip == "nope" }.should be_true
     prog(map, "alpha_1").size.should eq 1
     prog(map, "alpha_2").size.should eq 1
+    prog(map, "nope").should be_empty
+    map.lookup_path("AfterLeak").should_not be_nil
+  end
+
+  it "expands a standalone {{ }} inside a flag-known {% if %}" do
+    src = <<-CR
+      {% if flag?(:linux) %}
+        {{ "def from_flag; end".id }}
+      {% end %}
+      class AfterFlag
+      end
+      CR
+    map, _, _, _ = build_in_memory(
+      {"/proj/main.cr" => src},
+      ["/proj/main.cr"],
+      flags: Set{"linux"},
+    )
+    prog(map, "from_flag").size.should eq 1
+    map.lookup_path("AfterFlag").should_not be_nil
   end
 
   it "takes the reflected branch of {% if %} and drops the static fallback" do
@@ -224,7 +250,7 @@ describe "DefMapBuilder inline macros" do
     map.lookup_path("NotHere").should be_nil
   end
 
-  it "skips the remainder of a class and the rest of that file from a type-body skip_file" do
+  it "skips the remainder of a class from a type-body skip_file and keeps the next class" do
     src = <<-CR
       class Box
         def inside; end
@@ -237,11 +263,76 @@ describe "DefMapBuilder inline macros" do
     map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
     mem(map, "Box", "inside").size.should eq 1
     mem(map, "Box", "skipped_inside").should be_empty
-    map.lookup_path("AfterBox").should be_nil
+    map.lookup_path("AfterBox").should_not be_nil
+  end
+
+  it "propagates skip_file from a macro call to the enclosing class and stops there" do
+    src = <<-CR
+      class Box
+        macro m
+          def from_macro; end
+          {% skip_file %}
+          def skipped_macro; end
+        end
+        def before; end
+        m
+        def after_call; end
+      end
+      class AfterBox
+      end
+      CR
+    map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+    mem(map, "Box", "before").size.should eq 1
+    mem(map, "Box", "from_macro").size.should eq 1
+    mem(map, "Box", "skipped_macro").should be_empty
+    mem(map, "Box", "after_call").should be_empty
+    map.lookup_path("AfterBox").should_not be_nil
+  end
+end
+
+describe "standalone macro expressions in broken flag branches" do
+  it "expands the valid statement only when its flag is set" do
+    src = <<-CR
+      {% if flag?(:demo) %}
+        {{ "def ok; end".id }}
+        def broken(
+      {% end %}
+      CR
+    path = "/proj/main.cr"
+    enabled, _, _, _ = build_in_memory({path => src}, [path], flags: Set{"demo"})
+    disabled, _, _, _ = build_in_memory({path => src}, [path])
+    prog(enabled, "ok").size.should eq 1
+    prog(disabled, "ok").should be_empty
   end
 end
 
 describe "DefMapBuilder macro hooks" do
+  it "runs inherited on struct creation before its body and does not rerun on reopen" do
+    src = <<-CR
+      abstract struct Base
+        macro inherited
+          def from_base; end
+        end
+      end
+
+      struct Child < Base
+        {% if @type.has_method?(:from_base) %}
+          def saw_hook; end
+        {% end %}
+      end
+
+      struct Child
+        def reopened; end
+      end
+      CR
+    path = "/proj/main.cr"
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "Child", "from_base").size.should eq 1
+    mem(map, "Child", "saw_hook").size.should eq 1
+    mem(map, "Child", "reopened").size.should eq 1
+    mem(map, "Base", "from_base").should be_empty
+  end
+
   it "runs inherited before the subclass body, superclass then ancestor, and not on reopen" do
     src = <<-CR
       class Grand
@@ -466,6 +557,47 @@ describe "DefMapBuilder macro hooks" do
     builder.expansion_count.should eq 2
   end
 
+  it "does not let one method_added hook see defs emitted by another" do
+    src = <<-CR
+      class Host
+        macro method_added(method)
+          def from_one_{{method.name.id}}; end
+        end
+        macro method_added(method)
+          def from_two_{{method.name.id}}; end
+        end
+        def alpha; end
+      end
+      CR
+    map, builder, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+    mem(map, "Host", "from_one_alpha").size.should eq 1
+    mem(map, "Host", "from_two_alpha").size.should eq 1
+    mem(map, "Host", "from_two_from_one_alpha").should be_empty
+    mem(map, "Host", "from_one_from_two_alpha").should be_empty
+    builder.expansion_count.should eq 2
+  end
+
+  it "does not fire a macro inherited that appears after the subclass, even when the subclass is reopened" do
+    src = <<-CR
+      class Parent
+      end
+      class Child < Parent
+      end
+      class Parent
+        macro inherited
+          def from_late; end
+        end
+      end
+      class Child < Parent
+        def inside; end
+      end
+      CR
+    map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+    mem(map, "Child", "from_late").should be_empty
+    mem(map, "Child", "inside").size.should eq 1
+    mem(map, "Parent", "from_late").should be_empty
+  end
+
   it "runs finished after every required file, in FIFO order, including hooks emitted by included" do
     files = {
       "/proj/base.cr" => <<-CR,
@@ -679,5 +811,404 @@ describe "DefMapBuilder expansion cache and incrementality" do
     gen_exp.call_range.start.should eq gen_start
     for_exp.call_range.start.should eq for_start + delta.to_u32
     prog(map, "moved_1").first.item.range.start.should eq moved_start + delta.to_u32
+  end
+end
+
+describe "early cutoff purity" do
+  it "rejects reflection-dependent and skip_file edits, and still accepts a plain DSL block" do
+    path = "/proj/main.cr"
+    parser = Syntax::Parser.new
+
+    reflect_old = <<-CR
+      macro snap(&block)
+        def generated
+          {% if @type.has_method?(:late) %}
+            LATE_BODY
+          {% else %}
+            EARLY_BODY
+          {% end %}
+        end
+      end
+
+      class C
+        snap do
+          BLOCK_ONE
+        end
+        def late; end
+      end
+      CR
+    map, builder, ids, trees = build_in_memory({path => reflect_old}, [path])
+    fid = ids[path]
+    exp = map.expansions.for_file(fid).find { |e| e.macro_name == "snap" }.not_nil!
+    exp.pure?.should be_false
+    exp.text.should contain("EARLY_BODY")
+    exp.text.should_not contain("LATE_BODY")
+    reflect_new = reflect_old.sub("BLOCK_ONE", "BLOCK_TWO")
+    new_tree = Items::Lower.lower(parser.parse(reflect_new))
+    trees[fid].structural_fingerprint.should eq new_tree.structural_fingerprint
+    trees[fid].fingerprint.should_not eq new_tree.fingerprint
+    builder.try_update_in_place(map, fid, trees[fid], new_tree, reflect_new).should be_false
+    exp.text.should contain("EARLY_BODY")
+    exp.text.should_not contain("LATE_BODY")
+
+    gate_old = <<-CR
+      macro gate(x)
+        {% skip_file if x %}
+      end
+      gate(false)
+      def after; end
+      CR
+    map_g, builder_g, ids_g, trees_g = build_in_memory({path => gate_old}, [path])
+    fid_g = ids_g[path]
+    gate = map_g.expansions.for_file(fid_g).find { |e| e.macro_name == "gate" }.not_nil!
+    gate.pure?.should be_true
+    gate.skipped_file?.should be_false
+    prog(map_g, "after").size.should eq 1
+    gate_new = gate_old.sub("gate(false)", "gate(true)")
+    gate_tree = Items::Lower.lower(parser.parse(gate_new))
+    trees_g[fid_g].structural_fingerprint.should eq gate_tree.structural_fingerprint
+    builder_g.try_update_in_place(map_g, fid_g, trees_g[fid_g], gate_tree, gate_new).should be_false
+    prog(map_g, "after").size.should eq 1
+
+    dsl_old = <<-CR
+      macro node(name, &block)
+        class {{name}}
+          {{yield}}
+        end
+      end
+      node MyNode do
+        def foo
+          MARKER
+        end
+      end
+      CR
+    map_d, builder_d, ids_d, trees_d = build_in_memory({path => dsl_old}, [path])
+    fid_d = ids_d[path]
+    node = map_d.expansions.for_file(fid_d).find { |e| e.macro_name == "node" }.not_nil!
+    node.pure?.should be_true
+    node.skipped_file?.should be_false
+    dsl_new = dsl_old.sub("MARKER", "MARKER2")
+    dsl_tree = Items::Lower.lower(parser.parse(dsl_new))
+    trees_d[fid_d].structural_fingerprint.should eq dsl_tree.structural_fingerprint
+    builder_d.try_update_in_place(map_d, fid_d, trees_d[fid_d], dsl_tree, dsl_new).should be_true
+    node.text.should contain("MARKER2")
+    my_node = map_d.lookup_path("MyNode").not_nil!
+    map_d.lookup_member(my_node, "foo").size.should eq 1
+  end
+end
+
+describe "conditional type-body include and extend" do
+  it "skips a false flag guard and applies only the taken branch of a reflection if" do
+    src = <<-CR
+      module A
+        macro included
+          FROM_A = 1
+        end
+      end
+      module B
+        macro included
+          FROM_B = 1
+        end
+      end
+      class Flagged
+        {% if flag?(:absent) %}
+          include A
+        {% end %}
+      end
+      class Reflected
+        {% if @type.class? %}
+          include A
+        {% else %}
+          include B
+        {% end %}
+      end
+      module NotClass
+        {% if @type.class? %}
+          include A
+        {% else %}
+          include B
+        {% end %}
+      end
+      class WithFlag
+        {% if flag?(:linux) %}
+          include A
+        {% end %}
+      end
+      CR
+    map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], flags: Set{"linux"})
+
+    flagged = map.lookup_path("Flagged").not_nil!
+    map[flagged].include_refs.should be_empty
+    mem(map, "Flagged", "FROM_A").should be_empty
+
+    reflected = map.lookup_path("Reflected").not_nil!
+    map[reflected].include_refs.map(&.[0]).should eq ["A"]
+    mem(map, "Reflected", "FROM_A").size.should eq 1
+    mem(map, "Reflected", "FROM_B").should be_empty
+
+    not_class = map.lookup_path("NotClass").not_nil!
+    map[not_class].include_refs.map(&.[0]).should eq ["B"]
+    mem(map, "NotClass", "FROM_B").size.should eq 1
+    mem(map, "NotClass", "FROM_A").should be_empty
+
+    with_flag = map.lookup_path("WithFlag").not_nil!
+    map[with_flag].include_refs.map(&.[0]).should eq ["A"]
+    mem(map, "WithFlag", "FROM_A").size.should eq 1
+  end
+end
+
+describe "inline and hook type-body lowering" do
+  it "lowers ivars, assigned origins, forward_missing_to, and enum members" do
+    src = <<-CR
+      class InlineHost
+        {% for i in [1] %}
+          @x : Int32 = 1
+          @@c : String
+          def f
+            @y = 2
+          end
+          def initialize(@z : Bool)
+          end
+          forward_missing_to @inner
+        {% end %}
+      end
+
+      enum InlineColor
+        {% for n in [1] %}
+          Red
+        {% end %}
+      end
+
+      module Plug
+        macro included
+          @x : Int32 = 1
+          @@c : String
+          def f
+            @y = 2
+          end
+          def initialize(@z : Bool)
+          end
+          forward_missing_to @inner
+        end
+      end
+      class HookHost
+        include Plug
+      end
+
+      enum HookColor
+        macro finished
+          Blue
+        end
+      end
+      CR
+    map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+
+    {"InlineHost", "HookHost"}.each do |type_name|
+      id = map.lookup_path(type_name).not_nil!
+      map.lookup_member(id, "@x").first.item.detail.should eq "Int32"
+      map.lookup_member(id, "@@c").first.item.detail.should eq "String"
+      y = map.lookup_member(id, "@y").first.item
+      y.origin.assigned?.should be_true
+      y.detail.should eq "2"
+      z = map.lookup_member(id, "@z").first.item
+      z.origin.param?.should be_true
+      z.detail.should eq ": Bool"
+      missing = map.lookup_member(id, "method_missing").first.item
+      missing.detail.should eq "@inner"
+    end
+
+    inline_color = map.lookup_path("InlineColor").not_nil!
+    map.lookup_member(inline_color, "Red").size.should eq 1
+    hook_color = map.lookup_path("HookColor").not_nil!
+    map.lookup_member(hook_color, "Blue").size.should eq 1
+  end
+end
+
+describe "hook expansion range shifts" do
+  it "resizes an inherited hook anchor when the class start does not move" do
+    path = "/proj/main.cr"
+    source = <<-CR
+      class Base
+        macro inherited
+          def from_base; end
+        end
+      end
+      class Child < Base
+      end
+      CR
+    map, _, ids, trees = build_in_memory({path => source}, [path])
+    file = ids[path]
+    edited = source.sub("class Child < Base\n", "class Child < Base\n  # Body comment.\n")
+    new_tree = Items::Lower.lower(Syntax::Parser.new.parse(edited))
+    exp = map.expansions.for_file(file).find! { |e| e.macro_name == "inherited" }
+    original = exp.call_range
+    expected = new_tree.items.find! { |item| item.name == "Child" }.range
+    expected.start.should eq original.start
+    expected.end.should be > original.end
+    DefMapBuilder.shift_expansions(map, file, trees[file], new_tree)
+    exp.call_range.should eq expected
+    exp.span_map.call_range.should eq expected
+    exp.root_items.first.range.should eq expected
+    exp.root_items.first.name_range.should eq expected
+  end
+
+  it "shifts inherited, included, and method_added expansions with the trigger" do
+    path = "/proj/main.cr"
+    parser = Syntax::Parser.new
+
+    inherited = <<-CR
+      class Base
+        macro inherited
+          def from_base
+            1
+          end
+        end
+      end
+      class Sub < Base
+      end
+      CR
+    map, _, ids, trees = build_in_memory({path => inherited}, [path])
+    fid = ids[path]
+    padded = "# pad\n" + inherited
+    new_tree = Items::Lower.lower(parser.parse(padded))
+    old_sub = trees[fid].items.find! { |it| it.name == "Sub" }
+    new_sub = new_tree.items.find! { |it| it.name == "Sub" }
+    delta = new_sub.range.start.to_i64 - old_sub.range.start.to_i64
+    delta.should be > 0
+    exp = map.expansions.for_file(fid).find! { |e| e.macro_name == "inherited" }
+    sub_id = map.lookup_path("Sub").not_nil!
+    old_call = exp.call_range.start
+    old_item = map.lookup_member(sub_id, "from_base").first.item.range.start
+    DefMapBuilder.shift_expansions(map, fid, trees[fid], new_tree)
+    exp.call_range.start.should eq old_call + delta.to_u32
+    map.lookup_member(sub_id, "from_base").first.item.range.start.should eq old_item + delta.to_u32
+
+    included = <<-CR
+      module M
+        macro included
+          def from_mod
+            1
+          end
+        end
+      end
+      class C
+        include M
+      end
+      CR
+    map_i, _, ids_i, trees_i = build_in_memory({path => included}, [path])
+    fid_i = ids_i[path]
+    moved_include = included.sub("  include M", "\n  include M")
+    new_inc = Items::Lower.lower(parser.parse(moved_include))
+    old_c = trees_i[fid_i].items.find! { |it| it.name == "C" }
+    new_c = new_inc.items.find! { |it| it.name == "C" }
+    new_c.range.start.should eq old_c.range.start
+    inc_delta = new_c.mixins.first.range.start.to_i64 - old_c.mixins.first.range.start.to_i64
+    inc_delta.should be > 0
+    inc_exp = map_i.expansions.for_file(fid_i).find! { |e| e.macro_name == "included" }
+    inc_exp.call_range.should eq old_c.mixins.first.range
+    inc_start = inc_exp.call_range.start
+    c_id = map_i.lookup_path("C").not_nil!
+    inc_item = map_i.lookup_member(c_id, "from_mod").first.item.range.start
+    DefMapBuilder.shift_expansions(map_i, fid_i, trees_i[fid_i], new_inc)
+    inc_exp.call_range.start.should eq inc_start + inc_delta.to_u32
+    map_i.lookup_member(c_id, "from_mod").first.item.range.start.should eq inc_item + inc_delta.to_u32
+
+    added = <<-CR
+      class Host
+        macro method_added(method)
+          def saw_{{method.name.id}}
+            1
+          end
+        end
+        def alpha
+          1
+        end
+      end
+      CR
+    map_a, _, ids_a, trees_a = build_in_memory({path => added}, [path])
+    fid_a = ids_a[path]
+    moved_def = added.sub("\n  def alpha", "\n\n  def alpha")
+    new_added = Items::Lower.lower(parser.parse(moved_def))
+    old_host = trees_a[fid_a].items.find! { |it| it.name == "Host" }
+    new_host = new_added.items.find! { |it| it.name == "Host" }
+    new_host.range.start.should eq old_host.range.start
+    old_alpha = old_host.children.find! { |it| it.name == "alpha" }
+    new_alpha = new_host.children.find! { |it| it.name == "alpha" }
+    add_delta = new_alpha.range.start.to_i64 - old_alpha.range.start.to_i64
+    add_delta.should eq 1
+    add_exp = map_a.expansions.for_file(fid_a).find! { |e| e.macro_name == "method_added" }
+    add_exp.call_range.should eq old_alpha.range
+    add_start = add_exp.call_range.start
+    DefMapBuilder.shift_expansions(map_a, fid_a, trees_a[fid_a], new_added)
+    add_exp.call_range.start.should eq add_start + add_delta.to_u32
+  end
+
+  it "shifts caller segments and leaves an unmoved same-file macro def in place" do
+    path = "/proj/main.cr"
+    old_src = <<-CR
+      macro gen
+        def from_macro
+          {{ 1 }}
+        end
+      end
+      def between
+        1
+      end
+      gen
+      CR
+    new_src = old_src.sub("def between\n  1\nend", "def between\n  1\n  2\nend")
+    map, _, ids, trees = build_in_memory({path => old_src}, [path])
+    fid = ids[path]
+    parser = Syntax::Parser.new
+    new_tree = Items::Lower.lower(parser.parse(new_src))
+    old_macro = trees[fid].items.find! { |it| it.kind.macro? && it.name == "gen" }
+    new_macro = new_tree.items.find! { |it| it.kind.macro? && it.name == "gen" }
+    new_macro.range.start.should eq old_macro.range.start
+    old_call = trees[fid].macro_calls.find! { |c| c.name == "gen" }
+    new_call = new_tree.macro_calls.find! { |c| c.name == "gen" }
+    delta = new_call.range.start.to_i64 - old_call.range.start.to_i64
+    delta.should be > 0
+
+    exp = map.expansions.for_file(fid).find! { |e| e.macro_name == "gen" }
+    macro_before = exp.span_map.segments.select(&.kind.macro_def?).map { |s| {s.file, s.src_start, s.src_end} }
+    caller_before = exp.span_map.segments.reject(&.kind.macro_def?).map { |s| {s.src_start, s.src_end} }
+    caller_before.should_not be_empty
+    call_before = exp.call_range.start
+    DefMapBuilder.shift_expansions(map, fid, trees[fid], new_tree)
+    exp.span_map.segments.select(&.kind.macro_def?).map { |s| {s.file, s.src_start, s.src_end} }.should eq macro_before
+    exp.call_range.start.should eq call_before + delta.to_u32
+    exp.span_map.segments.reject(&.kind.macro_def?).each_with_index do |seg, i|
+      seg.src_start.should eq caller_before[i][0] + delta.to_u32
+      seg.src_end.should eq caller_before[i][1] + delta.to_u32
+    end
+  end
+
+  it "gives a synthesized macro valid span coordinates in the defining file" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      macro make
+        macro gen_b
+          def from_b
+            1
+          end
+        end
+      end
+      make
+      gen_b
+      CR
+    map, _, ids, _ = build_in_memory({path => src}, [path])
+    fid = ids[path]
+    exp = map.expansions.for_file(fid).find! { |e| e.macro_name == "gen_b" }
+    exp.macro_site.item.expansion.should_not be_nil
+    macro_def_segs = exp.span_map.segments.select(&.kind.macro_def?)
+    macro_def_segs.should_not be_empty
+    exp.span_map.segments.each do |seg|
+      seg.src_end.should be <= src.bytesize
+      seg.file.should eq fid
+    end
+    macro_def_segs.each do |seg|
+      TextRange.new(seg.src_start, seg.src_end).should eq exp.macro_site.item.range
+    end
+    prog(map, "from_b").size.should eq 1
   end
 end

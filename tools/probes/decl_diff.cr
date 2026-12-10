@@ -6,9 +6,11 @@
 #   bin/probes/decl_diff ROOT [--entry FILE] [--flag FLAG]...
 #
 # Timings cover cold `Index#load`, the first `def_map_for`, a warm rebuild
-# after a trivial top-level constant edit (ExpansionCache stays warm), and
-# a comment inserted inside a real method body (fingerprint unchanged).
-# The JSON snapshot is taken before either edit.
+# after a trivial top-level constant edit (ExpansionCache stays warm), a
+# comment inserted inside a real method body (fingerprint unchanged), and
+# a comment inserted inside a `def` that sits in a DSL macro block.
+# The JSON snapshot is taken before any edit. Body and DSL edits are
+# limited to `visible_files` of the measured view.
 require "json"
 require "../../src/clear_ls"
 
@@ -32,6 +34,10 @@ alias MethodRow = NamedTuple(
   file: String,
   line: Int32,
   origin: String,
+  pos: Int32,
+  splat: Bool,
+  double_splat: Bool,
+  block: Bool,
 )
 
 def usage : NoReturn
@@ -121,12 +127,50 @@ end
 
 record BodyEdit, id : FileId, path : String, text : String
 
-# First source `def` with a body, outside a macro-call block. Library
-# files are only used when the project itself has no such def (a
-# stdlib-only program).
-def find_body_edit(idx : Workspace::Index) : BodyEdit?
+def method_shape(item : Items::Item) : {Int32, Bool, Bool, Bool}
+  sig = item.signature
+  return {0, false, false, false} unless sig
+  pos = 0
+  splat = false
+  double_splat = false
+  block = false
+  sig.params.each do |param|
+    case param.kind
+    when .positional?
+      pos += 1
+    when .splat?
+      splat = true
+    when .double_splat?
+      double_splat = true
+    when .block?
+      block = true
+    end
+  end
+  {pos, splat, double_splat, block}
+end
+
+def method_row(owner : String, class_level : Bool, item : Items::Item, path : String, line : Int32) : MethodRow
+  pos, splat, double_splat, block = method_shape(item)
+  {
+    owner:        owner,
+    class_level:  class_level,
+    name:         item.name,
+    file:         path,
+    line:         line,
+    origin:       item.origin.to_s.downcase,
+    pos:          pos,
+    splat:        splat,
+    double_splat: double_splat,
+    block:        block,
+  }
+end
+
+# First source `def` with a body, outside a macro-call block, in *visible*.
+# Library files are only used when the view itself has no such def.
+def find_body_edit(idx : Workspace::Index, visible : Set(FileId)) : BodyEdit?
   fallback : BodyEdit? = nil
   idx.each_entry do |id, entry|
+    next unless visible.includes?(id)
     library = idx.library_file?(id)
     next if library && fallback
     next unless File.file?(entry.path)
@@ -148,6 +192,51 @@ def find_body_edit(idx : Workspace::Index) : BodyEdit?
         break
       end
     end
+  end
+  fallback
+end
+
+# A multi-line source `def` inside a macro-call block: a real DSL body edit.
+def find_dsl_body_edit(idx : Workspace::Index, visible : Set(FileId), map : Semantics::DefMap) : BodyEdit?
+  fallback : BodyEdit? = nil
+  idx.each_entry do |id, entry|
+    next unless visible.includes?(id)
+    library = idx.library_file?(id)
+    next if library && fallback
+    next unless File.file?(entry.path)
+    blocks = macro_blocks(entry.items)
+    next if blocks.empty?
+    text = begin
+      File.read(entry.path)
+    rescue IO::Error
+      next
+    end
+    edited = nil
+    map.expansions.for_file(id).each do |exp|
+      pending = exp.root_items.reverse
+      while !edited && (item = pending.pop?)
+        next if item.suppressed?
+        item.children.reverse_each { |child| pending << child }
+        next unless item.kind.def? && item.exact_source?
+        next unless blocks.any? { |b| b.covers?(item.range) }
+        edited = insert_body_comment(text, item.range)
+      end
+      break if edited
+    end
+    # Lowering skips macro call blocks, and not every macro yields its body.
+    unless edited
+      Syntax::Parser.new.parse(text).root.walk do |node|
+        next false if edited
+        if node.kind.method_def? && blocks.any? { |b| b.covers?(node.range) }
+          edited = insert_body_comment(text, node.range)
+        end
+        nil
+      end
+    end
+    next unless edited
+    choice = BodyEdit.new(id, entry.path, edited)
+    return choice unless library
+    fallback = choice
   end
   fallback
 end
@@ -227,14 +316,7 @@ map.types.each do |info|
     sites.each do |site|
       next unless site.item.kind.def?
       path = idx.entry?(site.file).try(&.path) || VFS.path_for(vfs.uri(site.file)) || ""
-      method_rows << {
-        owner:       info.full_name,
-        class_level: class_level,
-        name:        site.item.name,
-        file:        path,
-        line:        line_number(vfs, lines, site.file, site.item.range.start),
-        origin:      site.item.origin.to_s.downcase,
-      }
+      method_rows << method_row(info.full_name, class_level, site.item, path, line_number(vfs, lines, site.file, site.item.range.start))
     end
   end
 end
@@ -244,14 +326,7 @@ map.program.members.each do |key, sites|
   sites.each do |site|
     next unless site.item.kind.def?
     path = idx.entry?(site.file).try(&.path) || VFS.path_for(vfs.uri(site.file)) || ""
-    method_rows << {
-      owner:       "",
-      class_level: class_level,
-      name:        site.item.name,
-      file:        path,
-      line:        line_number(vfs, lines, site.file, site.item.range.start),
-      origin:      site.item.origin.to_s.downcase,
-    }
+    method_rows << method_row("", class_level, site.item, path, line_number(vfs, lines, site.file, site.item.range.start))
   end
 end
 
@@ -259,13 +334,20 @@ body_edit_ms = -1.0
 body_edit_rebuilds = 0
 decls_changed = false
 rebuild_ms = -1.0
+dsl_body_edit_ms = -1.0
+dsl_body_edit_rebuilds = 0
+dsl_body_edit_decls_changed = false
 
 begin
-  edit = find_body_edit(idx)
+  visible = idx.visible_files(target_id)
+  edit = find_body_edit(idx, visible)
+  dsl_edit = find_dsl_body_edit(idx, visible, map)
+  open_version = {} of String => Int64
   if edit
     uri = VFS.uri_for(edit.path)
     before = idx.rebuilds
     opened = vfs.open(uri, edit.text, 1_i64)
+    open_version[uri] = 1_i64
     body_edit_ms = ms(Time.measure do
       decls_changed = idx.update(opened)
       idx.def_map_for(target_id)
@@ -280,6 +362,7 @@ begin
     extra = state.text.ends_with?('\n') ? "\n" : "\n"
     before = idx.rebuilds
     opened = vfs.open(state.uri, state.text + extra, 1_i64)
+    open_version[state.uri] = 1_i64
     body_edit_ms = ms(Time.measure do
       decls_changed = idx.update(opened)
       idx.def_map_for(target_id)
@@ -295,25 +378,49 @@ begin
     warmed += "\n"
   end
   warmed += "CLEAR_LS_DECL_DIFF = 1\n"
-  reopen = vfs.open(VFS.uri_for(edit.try(&.path) || idx.entry?(target_id).try(&.path) || ""), warmed, 2_i64)
+  rebuild_uri = VFS.uri_for(edit.try(&.path) || idx.entry?(target_id).try(&.path) || "")
+  rebuild_version = (open_version[rebuild_uri]? || 0_i64) + 1
+  open_version[rebuild_uri] = rebuild_version
+  reopen = vfs.open(rebuild_uri, warmed, rebuild_version)
   rebuild_ms = ms(Time.measure do
     idx.update(reopen)
     idx.def_map_for(target_id)
   end)
   STDERR.puts "decl_diff: rebuild #{rebuild_ms}ms"
+
+  # Reset the DSL file to its disk text, then insert the comment. The
+  # measurement is that edit alone, not the constant added above.
+  if dsl = dsl_edit
+    uri = VFS.uri_for(dsl.path)
+    original = File.read(dsl.path)
+    reset_version = (open_version[uri]? || 0_i64) + 1
+    idx.update(vfs.open(uri, original, reset_version))
+    idx.def_map_for(target_id)
+    before = idx.rebuilds
+    opened = vfs.open(uri, dsl.text, reset_version + 1)
+    dsl_body_edit_ms = ms(Time.measure do
+      dsl_body_edit_decls_changed = idx.update(opened)
+      idx.def_map_for(target_id)
+    end)
+    dsl_body_edit_rebuilds = idx.rebuilds - before
+    STDERR.puts "decl_diff: dsl body edit #{dsl_body_edit_ms}ms rebuilds=#{dsl_body_edit_rebuilds} decls_changed=#{dsl_body_edit_decls_changed} file=#{dsl.path}"
+  end
 rescue ex
   STDERR.puts "decl_diff: edit timing failed: #{ex.class}: #{ex.message}"
 end
 
 puts({
   timing: {
-    load_ms:                 load_ms,
-    def_map_ms:              def_map_ms,
-    rebuild_ms:              rebuild_ms,
-    body_edit_ms:            body_edit_ms,
-    body_edit_rebuilds:      body_edit_rebuilds,
-    body_edit_decls_changed: decls_changed,
-    expansions:              expansions,
+    load_ms:                     load_ms,
+    def_map_ms:                  def_map_ms,
+    rebuild_ms:                  rebuild_ms,
+    body_edit_ms:                body_edit_ms,
+    body_edit_rebuilds:          body_edit_rebuilds,
+    body_edit_decls_changed:     decls_changed,
+    dsl_body_edit_ms:            dsl_body_edit_ms,
+    dsl_body_edit_rebuilds:      dsl_body_edit_rebuilds,
+    dsl_body_edit_decls_changed: dsl_body_edit_decls_changed,
+    expansions:                  expansions,
   },
   types:   type_rows,
   methods: method_rows,
