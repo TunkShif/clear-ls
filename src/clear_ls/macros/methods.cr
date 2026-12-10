@@ -906,8 +906,9 @@ module ClearLS::Macros
         when "name"
           return MacroIdV.new(n.field_text(Syntax::Field::Name) || "")
         when "args"
-          params = n.field(Syntax::Field::Params)
-          return ArrV.new((params.try(&.named_children) || [] of Syntax::Node).map { |p| convert(p) })
+          # Crystal's `Def#args` is positional params plus the splat.
+          # `**double_splat` and `&block` are separate.
+          return ArrV.new(def_arg_nodes(n).map { |p| NodeV.new(p, "Arg").as(Value) })
         when "body"
           b = n.field(Syntax::Field::Body)
           return b ? convert(b) : NopV.new
@@ -915,8 +916,42 @@ module ClearLS::Macros
           t = n.field(Syntax::Field::Type)
           return t ? convert(t) : NopV.new
         when "receiver"
-          r = n.field(Syntax::Field::Receiver)
+          # `def self.foo` stores the receiver in `class`, not `receiver`.
+          r = n.fields(Syntax::Field::ClassNode).find(&.named?) || n.field(Syntax::Field::Receiver)
           return r ? convert(r) : NopV.new
+        when "visibility"
+          return SymV.new(def_visibility(n))
+        when "abstract?"
+          return BoolV.new(n.kind.abstract_method_def?)
+        when "splat_index"
+          idx = def_arg_nodes(n).index(&.kind.splat_param?)
+          return idx ? NumV.new(idx.to_i64) : NilV.new
+        when "double_splat"
+          ds = def_param_nodes(n).find(&.kind.double_splat_param?)
+          return ds ? convert(ds) : NopV.new
+        when "block_arg"
+          b = def_param_nodes(n).find(&.kind.block_param?)
+          return b ? convert(b) : NopV.new
+        when "accepts_block?"
+          has_block = def_param_nodes(n).any?(&.kind.block_param?)
+          body = n.field(Syntax::Field::Body)
+          return BoolV.new(has_block || (body ? node_has_yield?(body) : false))
+        when "free_vars"
+          kids = n.field(Syntax::Field::Forall).try(&.named_children) || [] of Syntax::Node
+          return ArrV.new(kids.map { |c| MacroIdV.new(c.text).as(Value) })
+        when "annotation"
+          fail!("wrong number of arguments for 'annotation' (given #{args.size}, expected 1)", node) unless args.size == 1
+          type_val = args[0].as?(TypeNodeV) || fail!("argument to annotation must be a TypeNode, not #{args[0].class_desc}", node)
+          hit = preceding_annotations(n).find { |ann| annotation_matches?(ann, type_val) }
+          return hit ? NodeV.new(hit, "Annotation") : NilV.new
+        when "annotations"
+          fail!("wrong number of arguments for 'annotations' (given #{args.size}, expected 0..1)", node) if args.size > 1
+          anns = preceding_annotations(n)
+          if args.size == 1
+            type_val = args[0].as?(TypeNodeV) || fail!("argument to annotations must be a TypeNode, not #{args[0].class_desc}", node)
+            anns = anns.select { |ann| annotation_matches?(ann, type_val) }
+          end
+          return ArrV.new(anns.map { |ann| NodeV.new(ann, "Annotation").as(Value) })
         end
       when "ProcLiteral"
         case name
@@ -981,6 +1016,75 @@ module ClearLS::Macros
       end
 
       fail!("unsupported method #{recv.desc}##{name}", node)
+    end
+
+    private def def_param_nodes(n : Syntax::Node) : Array(Syntax::Node)
+      n.field(Syntax::Field::Params).try(&.named_children) || [] of Syntax::Node
+    end
+
+    # Positional parameters and the splat. Comments, `**`, and `&` are left out.
+    private def def_arg_nodes(n : Syntax::Node) : Array(Syntax::Node)
+      def_param_nodes(n).reject { |p| p.kind.double_splat_param? || p.kind.block_param? || p.kind.comment? }
+    end
+
+    private def def_visibility(n : Syntax::Node) : String
+      parent = n.parent
+      return "public" unless parent && parent.kind.visibility_modifier?
+      case parent.field_text(Syntax::Field::Visibility)
+      when "private"   then "private"
+      when "protected" then "protected"
+      else                  "public"
+      end
+    end
+
+    private def node_has_yield?(node : Syntax::Node) : Bool
+      found = false
+      node.walk do |c|
+        if c.kind.yield?
+          found = true
+          false
+        else
+          # A yield inside a nested def belongs to that def.
+          c == node || !(c.kind.method_def? || c.kind.abstract_method_def? || c.kind.macro_def?)
+        end
+      end
+      found
+    end
+
+    # Annotations are preceding siblings of the def, or of its
+    # `visibility_modifier` parent. Comments in between are skipped.
+    private def preceding_annotations(n : Syntax::Node) : Array(Syntax::Node)
+      anchor = n
+      if (parent = n.parent) && parent.kind.visibility_modifier?
+        anchor = parent
+      end
+      found = [] of Syntax::Node
+      prev = anchor.prev_sibling
+      while prev
+        if prev.kind.annotation_node?
+          found.unshift(prev)
+        elsif prev.kind.comment?
+          # skip
+        else
+          break
+        end
+        prev = prev.prev_sibling
+      end
+      found
+    end
+
+    private def annotation_matches?(ann : Syntax::Node, type_val : TypeNodeV) : Bool
+      c = ann.named_children.find(&.kind.constant?) || ann.named_child(0)
+      return false unless c
+      text = c.text
+      resolved = @host.resolve_path(text)
+      if resolved.is_a?(TypeRef)
+        return type_val.ref == resolved
+      end
+      type_name = type_val.ref.to_s
+      const_name = text.split("::").reject(&.empty?).last? || text
+      bare = type_name.split("::").reject(&.empty?).last? || type_name
+      text == type_name || const_name == type_name || const_name == bare
     end
   end
 end

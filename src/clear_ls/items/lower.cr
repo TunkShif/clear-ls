@@ -56,6 +56,7 @@ module ClearLS::Items
     @conds = [] of Cond
     @mixins = [] of TopLevelMixin
     @macro_calls = [] of MacroCall
+    @inline_macros = [] of InlineMacro
     @order_stack = [0_u32]
     @parser : Syntax::Parser? = nil
 
@@ -65,7 +66,7 @@ module ClearLS::Items
     def run : ItemTree
       items = [] of Item
       lower_top(@tree.root, items)
-      ItemTree.new(items, @requires, @recovered, @mixins, @macro_calls)
+      ItemTree.new(items, @requires, @recovered, @mixins, @macro_calls, @inline_macros)
     end
 
     private def next_order : UInt32
@@ -97,10 +98,12 @@ module ClearLS::Items
         next if node.kind.comment?
         start = dest.size
         mc_start = @macro_calls.size
+        im_start = @inline_macros.size
         lower_stmt(node, dest, nil, Visibility::Public)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
           @macro_calls[mc_start..].each(&.annotations.concat(pending_annotations))
+          @inline_macros[im_start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
         end
         if skip = skip_file_cond(node)
@@ -158,6 +161,7 @@ module ClearLS::Items
     private def lower_body(body : Syntax::Node, dest : Array(Item), owner : Item?,
                            pending_annotations = [] of String, vis : Visibility = Visibility::Public) : Array(String)
       macro_dest = owner ? owner.macro_calls : @macro_calls
+      inline_dest = owner ? owner.inline_macros : @inline_macros
       body.named_children.each do |node|
         if node.kind.annotation_node?
           pending_annotations << annotation_text(node)
@@ -166,10 +170,12 @@ module ClearLS::Items
         next if node.kind.comment?
         start = dest.size
         mc_start = macro_dest.size
+        im_start = inline_dest.size
         lower_stmt(node, dest, owner, vis)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
           macro_dest[mc_start..].each(&.annotations.concat(pending_annotations))
+          inline_dest[im_start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
         end
       end
@@ -275,10 +281,29 @@ module ClearLS::Items
         lower_index_call_stmt(node, owner, vis)
       when .identifier?
         lower_bare_macro_call(node, owner, vis)
+      when .macro_for?
+        record_inline(InlineKind::For, node, owner, vis)
+      when .macro_expression?
+        # A reparsed macro piece keeps `{{ name.id }}` in the Crystal text
+        # (`def {{name.id}}`), so the new tree still has a macro_expression.
+        # That splice belongs to the enclosing dynamic `{% begin %}` / piece,
+        # not a second declaration-level expression. File-tree statements do.
+        record_inline(InlineKind::Expression, node, owner, vis) if node.tree == @tree
+      when .macro_statement?
+        # Top-level `{% skip_file %}` and pure-flag `{% skip_file if flag?(:x) %}`
+        # are already applied by `lower_top`. An unknown guard (`compare_versions`)
+        # is recorded so it can be evaluated dynamically. Type-body `{% %}` is
+        # always recorded: `skip_file` only ends a file at the top level.
+        record_inline(InlineKind::Statement, node, owner, vis) unless static_top_level_skip?(node, owner)
       when .macro_if?, .macro_unless?
+        # Unknown `{% if %}` is recorded before its static fallback items, so a
+        # later pass can expand it and skip those items when expansion works.
+        record_inline(InlineKind::CondIf, node, owner, vis) if macro_if_has_unknown?(node)
         lower_macro_if(node, dest, owner, vis)
       when .macro_begin?
-        # `{% begin %} … {% end %}`: an unconditional macro block.
+        if (body = node.field(Syntax::Field::Body)) && contains_dynamic_macro?(body)
+          record_inline(InlineKind::Begin, node, owner, vis)
+        end
         node.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
       when .begin?
         # Plain `begin ... end` (also emitted by `{{ yield }}` around macro
@@ -693,6 +718,60 @@ module ClearLS::Items
 
     # -- macro conditionals ----------------------------------------------------
 
+    private def record_inline(kind : InlineKind, node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
+      dest = owner ? owner.inline_macros : @inline_macros
+      dest << InlineMacro.new(
+        kind: kind,
+        range: node.range,
+        visibility: vis,
+        doc: doc_for(node),
+        annotations: [] of String,
+        conditions: @conds.dup,
+        text_hash: StableHash.hash(node.text),
+        order: next_order,
+      )
+    end
+
+    # `{% skip_file %}` / `{% skip_file if flag?(:...) %}` at file scope is
+    # applied statically by `lower_top`. Unknown guards stay dynamic.
+    private def static_top_level_skip?(node : Syntax::Node, owner : Item?) : Bool
+      return false unless owner.nil?
+      case sc = skip_file_cond(node)
+      when true
+        true
+      when Cond
+        !sc.has_unknown?
+      else
+        false
+      end
+    end
+
+    # True when *node*'s condition, or any `{% elsif %}` in its else chain,
+    # is unknown. A missing cond is unknown.
+    private def macro_if_has_unknown?(node : Syntax::Node) : Bool
+      cond = node.field(Syntax::Field::Cond).try { |c| Cond.parse(c) }
+      return true if cond.nil? || cond.has_unknown?
+      alt = node.field(Syntax::Field::Else)
+      alt && alt.kind.macro_elsif? ? macro_if_has_unknown?(alt) : false
+    end
+
+    private def dynamic_macro_node?(node : Syntax::Node) : Bool
+      k = node.kind
+      return true if k.macro_for? || k.macro_expression? || k.macro_statement? || k.macro_var?
+      (k.macro_if? || k.macro_unless? || k.macro_elsif?) && macro_if_has_unknown?(node)
+    end
+
+    # *body* holds a `{% for %}`, `{{ }}`, `{% %}`, `%var`, or an `{% if %}`
+    # whose condition is unknown, at any depth.
+    private def contains_dynamic_macro?(node : Syntax::Node) : Bool
+      found = false
+      node.walk do |n|
+        found = true if dynamic_macro_node?(n)
+        !found
+      end
+      found
+    end
+
     private def lower_macro_if(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
       cond = node.field(Syntax::Field::Cond).try { |c| Cond.parse(c) } || Cond::Unknown.new("?")
       cond = Cond::Not.new(cond) if node.kind.macro_unless?
@@ -710,47 +789,112 @@ module ClearLS::Items
       end
     end
 
-    # A macro block body: its `macro_content` pieces are reparsed as Crystal
-    # code. Nested `{% if/unless/begin %}` are lowered recursively under
-    # their own condition; other macro nodes (`{{ }}`, `{% for %}`, `{% %}`)
-    # are skipped: their output is unknown.
+    # A macro block body: its `macro_content` pieces (and `{{ }}` splices,
+    # which stay inside those pieces) are reparsed as Crystal code.
+    # `{% for %}`, `{% %}`, `{% if/unless %}`, and `{% begin %}` split the
+    # pieces and are lowered in source order, so a `{% for %}` between two
+    # defs is ordered between them. An unknown `{% if %}` and a dynamic
+    # `{% begin %}` go through `lower_stmt` (recorded, then static fallback).
     #
-    # The pieces between nested blocks are parsed apart, except when one of
+    # The pieces between those splits are parsed apart, except when one of
     # them has errors alone and all of them parse cleanly as one text with
-    # the nested blocks left out as gaps: a nested `{% if %}` inside a
-    # statement (`def f(a, {% if c %} @[A] {% end %} b)`) splits it in two
-    # broken halves. A nested block's text is not spliced into the gapped
-    # parse (it's lowered on its own, under its condition).
+    # the splits left out as gaps: a nested `{% if %}` inside a statement
+    # (`def f(a, {% if c %} @[A] {% end %} b)`) splits it in two broken
+    # halves. A split's text is not spliced into the gapped parse (it's
+    # lowered on its own, under its condition).
     private def lower_macro_body(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
-      pieces = [[] of TextRange]
+      # A plain branch: the tree's shared parse (IDE lookups use it too).
+      if branch = @tree.macro_branch(body)
+        lower_body(branch.root, dest, owner, vis: vis)
+        return
+      end
+
+      pieces = [] of Array(TextRange)
+      current = [] of TextRange
       body.named_children.each do |child|
         if child.kind.macro_content? || child.kind.macro_expression?
-          pieces.last << child.range
-        elsif nested_block?(child)
-          pieces << [] of TextRange unless pieces.last.empty?
+          current << child.range
+        elsif macro_body_split?(child)
+          pieces << current unless current.empty?
+          current = [] of TextRange
         end
       end
-      pieces.reject!(&.empty?)
-      # A plain branch: the tree's shared parse (IDE lookups use it too).
-      trees = @tree.macro_branch(body).try { |t| [t] } ||
-              pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
-      if trees.size > 1 && trees.any?(&.has_error?)
-        joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
-        trees = [joined] unless joined.has_error?
+      pieces << current unless current.empty?
+
+      if pieces.size > 1
+        separate = pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
+        if separate.any?(&.has_error?)
+          joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
+          unless joined.has_error?
+            lower_body(joined.root, dest, owner, vis: vis)
+            lower_macro_splits(body, dest, owner, vis)
+            return
+          end
+        end
       end
-      pending = [] of String
-      trees.each { |t| pending = lower_body(t.root, dest, owner, pending, vis: vis) }
+
+      lower_macro_ordered(body, dest, owner, vis)
+    end
+
+    # `{% for %}` / `{% %}` / `{% if/unless/begin %}`: not part of the
+    # surrounding Crystal text. `{{ }}` is not a split (it can sit inside
+    # a name or a parameter list).
+    private def macro_body_split?(node : Syntax::Node) : Bool
+      node.kind.macro_for? || node.kind.macro_statement? || node.kind.macro_if? ||
+        node.kind.macro_unless? || node.kind.macro_begin?
+    end
+
+    # Gapped parse: the joined statement is already lowered. Splits (the
+    # gap) are lowered after it.
+    private def lower_macro_splits(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
       body.named_children.each do |child|
-        if child.kind.macro_if? || child.kind.macro_unless?
-          lower_macro_if(child, dest, owner, vis)
-        elsif child.kind.macro_begin?
-          child.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
-        end
+        lower_stmt(child, dest, owner, vis) if macro_body_split?(child)
       end
     end
 
-    private def nested_block?(node : Syntax::Node) : Bool
-      node.kind.macro_if? || node.kind.macro_unless? || node.kind.macro_begin?
+    # Source order: flush Crystal pieces as each split is reached, and
+    # give a piece's trailing annotations to that split (they belong to
+    # it, not to the next piece).
+    private def lower_macro_ordered(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
+      pending_ranges = [] of TextRange
+      pending_ann = [] of String
+      body.named_children.each do |child|
+        if child.kind.macro_content? || child.kind.macro_expression?
+          pending_ranges << child.range
+        elsif macro_body_split?(child)
+          pending_ann = flush_macro_ranges(pending_ranges, dest, owner, pending_ann, vis)
+          pending_ranges.clear
+          pending_ann = lower_macro_split(child, dest, owner, pending_ann, vis)
+        end
+      end
+      flush_macro_ranges(pending_ranges, dest, owner, pending_ann, vis)
+    end
+
+    private def flush_macro_ranges(ranges : Array(TextRange), dest : Array(Item), owner : Item?,
+                                   pending_ann : Array(String), vis : Visibility) : Array(String)
+      return pending_ann if ranges.empty?
+      tree = parser.parse_ranges(@tree.text, ranges, @tree.line_index)
+      lower_body(tree.root, dest, owner, pending_ann, vis: vis)
+    end
+
+    private def prepend_annotations(list : Array(String), extra : Array(String)) : Nil
+      extra.reverse_each { |ann| list.unshift(ann) }
+    end
+
+    private def lower_macro_split(child : Syntax::Node, dest : Array(Item), owner : Item?,
+                                  pending_ann : Array(String), vis : Visibility) : Array(String)
+      inline_dest = owner ? owner.inline_macros : @inline_macros
+      macro_dest = owner ? owner.macro_calls : @macro_calls
+      item_start = dest.size
+      im_start = inline_dest.size
+      mc_start = macro_dest.size
+      lower_stmt(child, dest, owner, vis)
+      unless pending_ann.empty?
+        dest[item_start..].each { |item| prepend_annotations(item.annotations, pending_ann) }
+        inline_dest[im_start..].each { |im| prepend_annotations(im.annotations, pending_ann) }
+        macro_dest[mc_start..].each { |mc| prepend_annotations(mc.annotations, pending_ann) }
+      end
+      [] of String
     end
 
     private def with_cond(cond : Cond, &) : Nil

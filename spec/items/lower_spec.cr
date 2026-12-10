@@ -591,6 +591,307 @@ describe Lower do
     f.exact_source?.should be_true
     f.signature.not_nil!.params[0].range.should eq new_param
   end
+
+  it "records {% for %}, {{ }}, and {% %} in source order, and not inside a def" do
+    src = <<-CR
+      require "./a"
+      {{ gen_consts }}
+      {% version = 1 %}
+      class Holder
+        # One method per name.
+        @[Generated]
+        {% for name in NAMES %}
+          def {{name.id}}; end
+        {% end %}
+        def fixed; end
+
+        def hidden
+          {% for z in ZS %}
+            def {{z.id}}; end
+          {% end %}
+          {{ also_hidden }}
+        end
+      end
+      CR
+    t = items_of(src)
+    t.requires[0].order.should eq 0_u32
+    t.inline_macros.map(&.kind).should eq [InlineKind::Expression, InlineKind::Statement]
+    t.inline_macros.map(&.order).should eq [1_u32, 2_u32]
+    find(t, "Holder").order.should eq 3_u32
+
+    expr = t.inline_macros[0]
+    src.byte_slice(expr.range.start, expr.range.size).should eq "{{ gen_consts }}"
+    expr.text_hash.should eq StableHash.hash(src.byte_slice(expr.range.start, expr.range.size))
+    expr.visibility.should eq Visibility::Public
+    expr.doc.should be_nil
+    expr.annotations.should be_empty
+    expr.conditions.should be_empty
+
+    assign = t.inline_macros[1]
+    src.byte_slice(assign.range.start, assign.range.size).should eq "{% version = 1 %}"
+    assign.kind.should eq InlineKind::Statement
+
+    holder = find(t, "Holder")
+    holder.inline_macros.map(&.kind).should eq [InlineKind::For]
+    f = holder.inline_macros[0]
+    f.order.should eq 0_u32
+    find(t, "fixed").order.should eq 1_u32
+    f.doc.should eq "One method per name."
+    f.annotations.should eq ["Generated"]
+    f.conditions.should be_empty
+    for_text = src.byte_slice(f.range.start, f.range.size)
+    for_text.should contain("{% for name in NAMES %}")
+    f.text_hash.should eq StableHash.hash(for_text)
+    # The loop body is not expanded statically.
+    names = [] of String
+    t.each_item { |i| names << i.name }
+    names.should eq ["Holder", "fixed", "hidden"]
+  end
+
+  it "does not record top-level pure-flag skip_file, and does record an unknown guard" do
+    flagged = items_of("{% skip_file if flag?(:win32) %}\nclass B; end\n")
+    flagged.inline_macros.should be_empty
+    Cond.all(find(flagged, "B").conditions, Set{"win32"}).should be_false
+    Cond.all(find(flagged, "B").conditions, Set{"linux"}).should be_true
+
+    unless_flag = items_of("{% skip_file unless flag?(:unix) %}\nclass U; end\n")
+    unless_flag.inline_macros.should be_empty
+
+    bare = items_of("class A; end\n{% skip_file %}\nclass B; end\n")
+    bare.inline_macros.should be_empty
+    expect_raises(Exception, /no item B/) { find(bare, "B") }
+
+    src = "{% skip_file if compare_versions(X, \"1.0\") > 0 %}\nclass C; end\n"
+    unknown = items_of(src)
+    unknown.inline_macros.map(&.kind).should eq [InlineKind::Statement]
+    skip = unknown.inline_macros[0]
+    skip.order.should eq 0_u32
+    find(unknown, "C").order.should eq 1_u32
+    src.byte_slice(skip.range.start, skip.range.size).should contain("compare_versions")
+    Cond.all(find(unknown, "C").conditions, Set{"linux"}).should be_nil
+
+    mixed = items_of("{% skip_file if flag?(:linux) && compare_versions(X, \"1\") > 0 %}\nclass D; end\n")
+    mixed.inline_macros.map(&.kind).should eq [InlineKind::Statement]
+    guard = find(mixed, "D").conditions[0]
+    guard.has_unknown?.should be_true
+    # `skip_file if flag && unknown` is false when the flag is unset, so the
+    # rest of the file stays visible. With the flag set, the guard is unknown.
+    guard.eval(Set(String).new).should be_true
+    guard.eval(Set{"linux"}).should be_nil
+  end
+
+  it "records {% %} inside a type, including skip_file, and keeps the following def" do
+    t = items_of(<<-CR)
+      class A
+        {% skip_file %}
+        {% n = 1 %}
+        def b; end
+      end
+      CR
+    a = find(t, "A")
+    a.inline_macros.map(&.kind).should eq [InlineKind::Statement, InlineKind::Statement]
+    a.inline_macros.map(&.order).should eq [0_u32, 1_u32]
+    find(t, "b").order.should eq 2_u32
+    a.inline_macros[0].conditions.should be_empty
+  end
+
+  it "records an unknown {% if %} before its static fallback, including a later elsif" do
+    src = <<-CR
+      {% if compare_versions(Crystal::VERSION, "1.0.0") > 0 %}
+        class V; end
+      {% end %}
+      {% if flag?(:win32) %}
+        class W; end
+      {% elsif compare_versions(Crystal::VERSION, "1") > 0 %}
+        class N; end
+      {% else %}
+        class O; end
+      {% end %}
+      {% if flag?(:linux) %}
+        class L; end
+      {% end %}
+      CR
+    t = items_of(src)
+    t.inline_macros.map(&.kind).should eq [InlineKind::CondIf, InlineKind::CondIf]
+    v = find(t, "V")
+    v.conditions.map(&.has_unknown?).should eq [true]
+    Cond.all(v.conditions, Set{"linux"}).should be_nil
+    t.inline_macros[0].order.should be < v.order
+    src.byte_slice(t.inline_macros[0].range.start, t.inline_macros[0].range.size).should contain("class V")
+
+    t.inline_macros[1].order.should be < find(t, "W").order
+    src.byte_slice(t.inline_macros[1].range.start, t.inline_macros[1].range.size).should contain("elsif")
+    Cond.all(find(t, "W").conditions, Set{"win32"}).should be_true
+    n_cond = find(t, "N").conditions
+    n_cond.any?(&.has_unknown?).should be_true
+    Cond.all(n_cond, Set{"win32"}).should be_false
+    find(t, "O").conditions.any?(&.has_unknown?).should be_true
+    # Pure flag: static only.
+    find(t, "L").conditions.map(&.has_unknown?).should eq [false]
+  end
+
+  it "records {% for %} and {% %} nested in a pure-flag {% if %} in source order" do
+    linux = Items.flags_for_triple("x86_64-unknown-linux-gnu")
+    t = items_of(<<-CR)
+      {% if flag?(:linux) %}
+        def early; end
+        {% hooks = 1 %}
+        {% for m in METHODS %}
+          def {{m.id}}; end
+        {% end %}
+        def late; end
+      {% end %}
+      CR
+    t.inline_macros.map(&.kind).should eq [InlineKind::Statement, InlineKind::For]
+    early = find(t, "early")
+    late = find(t, "late")
+    stmt, loop = t.inline_macros
+    early.order.should be < stmt.order
+    stmt.order.should be < loop.order
+    loop.order.should be < late.order
+    [early, late].each do |item|
+      Cond.all(item.conditions, linux).should be_true
+      Cond.all(item.conditions, Set{"win32"}).should be_false
+    end
+    [stmt, loop].each do |im|
+      im.conditions.map(&.has_unknown?).should eq [false]
+      Cond.all(im.conditions, linux).should be_true
+      Cond.all(im.conditions, Set{"win32"}).should be_false
+    end
+    names = [] of String
+    t.each_item { |i| names << i.name }
+    names.should eq ["early", "late"]
+  end
+
+  it "records a nested unknown {% if %} under the outer flag, before the fallback class" do
+    linux = Items.flags_for_triple("x86_64-unknown-linux-gnu")
+    t = items_of(<<-CR)
+      {% if flag?(:linux) %}
+        {% if compare_versions(Crystal::VERSION, "1") > 0 %}
+          class Inner; end
+        {% end %}
+      {% end %}
+      CR
+    t.inline_macros.map(&.kind).should eq [InlineKind::CondIf]
+    cond_if = t.inline_macros[0]
+    inner = find(t, "Inner")
+    cond_if.order.should be < inner.order
+    Cond.all(cond_if.conditions, linux).should be_true
+    Cond.all(cond_if.conditions, Set{"win32"}).should be_false
+    inner.conditions.size.should eq 2
+    inner.conditions[0].has_unknown?.should be_false
+    inner.conditions[1].has_unknown?.should be_true
+    Cond.all(inner.conditions, linux).should be_nil
+    Cond.all(inner.conditions, Set{"win32"}).should be_false
+  end
+
+  it "records {% begin %} only when its body is dynamic, and still lowers static fallbacks" do
+    static_src = <<-CR
+      class F
+        {% begin %}
+          # Reads it.
+          def self.read(name : String) : String
+          end
+        {% end %}
+      end
+      CR
+    static_tree = items_of(static_src)
+    find(static_tree, "F").inline_macros.should be_empty
+    find(static_tree, "read").doc.should eq "Reads it."
+
+    flag_only = items_of(<<-CR)
+      {% begin %}
+        {% if flag?(:linux) %}
+          class A; end
+        {% end %}
+      {% end %}
+      CR
+    flag_only.inline_macros.should be_empty
+    Cond.all(find(flag_only, "A").conditions, Set{"linux"}).should be_true
+
+    var_src = <<-CR
+      module M
+        {% begin %}
+          %foo
+          def bar; end
+        {% end %}
+      end
+      CR
+    var_tree = items_of(var_src)
+    m = find(var_tree, "M")
+    m.inline_macros.map(&.kind).should eq [InlineKind::Begin]
+    m.inline_macros[0].order.should be < find(var_tree, "bar").order
+    var_src.byte_slice(m.inline_macros[0].range.start, m.inline_macros[0].range.size).should contain("%foo")
+
+    named = items_of("class F\n  {% begin %}\n    def {{name.id}}(x)\n    end\n  {% end %}\n  def ok; end\nend\n")
+    find(named, "F").inline_macros.map(&.kind).should eq [InlineKind::Begin]
+    names = [] of String
+    named.each_item { |i| names << i.name }
+    names.should eq ["F", "ok"]
+
+    looped = items_of(<<-CR)
+      {% begin %}
+        @[Ann]
+        {% for x in xs %}
+          def {{x.id}}; end
+        {% end %}
+        def after; end
+      {% end %}
+      CR
+    looped.inline_macros.map(&.kind).should eq [InlineKind::Begin, InlineKind::For]
+    begin_im, for_im = looped.inline_macros
+    after = find(looped, "after")
+    begin_im.order.should be < for_im.order
+    for_im.order.should be < after.order
+    for_im.annotations.should eq ["Ann"]
+    after.annotations.should be_empty
+    names = [] of String
+    looped.each_item { |i| names << i.name }
+    names.should eq ["after"]
+  end
+
+  it "keeps a gapped def and records the dynamic begin plus the unknown param {% if %}" do
+    src = <<-CR
+      class F
+        {% begin %}
+          def self.read(a : String, {% if compare_versions(Crystal::VERSION, "1.5.0") >= 0 %} @[Deprecated] {% end %} b = nil) : String
+          end
+        {% end %}
+      end
+      CR
+    t = items_of(src)
+    r = find(t, "read")
+    r.signature.not_nil!.to_s.should eq "(a : String, b = nil) : String"
+    kinds = find(t, "F").inline_macros
+    kinds.map(&.kind).should eq [InlineKind::Begin, InlineKind::CondIf]
+    kinds[0].order.should be < r.order
+    r.order.should be < kinds[1].order
+    src.byte_slice(kinds[1].range.start, kinds[1].range.size).should contain("compare_versions")
+    kinds[1].text_hash.should eq StableHash.hash(src.byte_slice(kinds[1].range.start, kinds[1].range.size))
+  end
+
+  it "recovers a {% for %} from `private {% for %}` and keeps the annotation" do
+    t = items_of(<<-CR)
+      class A
+        @[Ann]
+        private {% for x in xs %}
+          def {{x.id}}; end
+        {% end %}
+        def kept; end
+      end
+      CR
+    t.recovered.should be_true
+    a = find(t, "A")
+    a.inline_macros.map(&.kind).should eq [InlineKind::For]
+    a.inline_macros[0].annotations.should eq ["Ann"]
+    # The grammar wraps `private {% for %}` in a visibility modifier, so the
+    # loop is private even though the for itself sits in an ERROR node.
+    a.inline_macros[0].visibility.should eq Visibility::Private
+    find(t, "kept").visibility.should eq Visibility::Private
+    names = [] of String
+    t.each_item { |i| names << i.name }
+    names.should eq ["A", "kept"]
+  end
 end
 
 describe "ItemTree#fingerprint" do
@@ -630,6 +931,65 @@ describe "ItemTree#fingerprint" do
 
     t2.fingerprint.should_not eq t0.fingerprint
     t2.structural_fingerprint.should_not eq t0.structural_fingerprint
+  end
+
+  it "ignores inline-macro text in structural_fingerprint and moves inline ranges" do
+    src = <<-CR
+      {% for x in xs %}
+        def {{x.id}}
+          1 + 2
+        end
+      {% end %}
+      class A
+        {{ foo }}
+      end
+      CR
+    edited_body = src.sub("1 + 2", "3 * 4")
+    edited_expr = src.sub("{{ foo }}", "{{ bar }}")
+    added = src.sub("class A", "{% n = 1 %}\nclass A")
+
+    t0 = items_of(src)
+    t_body = items_of(edited_body)
+    t_expr = items_of(edited_expr)
+    t_added = items_of(added)
+
+    t_body.fingerprint.should_not eq t0.fingerprint
+    t_body.structural_fingerprint.should eq t0.structural_fingerprint
+    t_expr.fingerprint.should_not eq t0.fingerprint
+    t_expr.structural_fingerprint.should eq t0.structural_fingerprint
+    t_added.fingerprint.should_not eq t0.fingerprint
+    t_added.structural_fingerprint.should_not eq t0.structural_fingerprint
+
+    shifted = items_of("\n\n" + src)
+    t0.fingerprint.should eq shifted.fingerprint
+    t0.move_to(shifted)
+    t0.inline_macros[0].range.should eq shifted.inline_macros[0].range
+    find(t0, "A").inline_macros[0].range.should eq find(shifted, "A").inline_macros[0].range
+  end
+end
+
+describe Cond do
+  it "reports unknown structure independently of three-valued eval" do
+    Cond::Flag.new("linux").has_unknown?.should be_false
+    Cond::Unknown.new("compare_versions(a, b)").has_unknown?.should be_true
+    Cond::Not.new(Cond::Flag.new("linux")).has_unknown?.should be_false
+    Cond::Not.new(Cond::Unknown.new("x")).has_unknown?.should be_true
+
+    both_flags = Cond::And.new(Cond::Flag.new("linux"), Cond::Not.new(Cond::Flag.new("musl")))
+    both_flags.has_unknown?.should be_false
+    both_flags.eval(Set{"linux"}).should be_true
+
+    and_unknown = Cond::And.new(Cond::Flag.new("linux"), Cond::Unknown.new("cmp"))
+    and_unknown.has_unknown?.should be_true
+    # Unknown does not stop a false flag from deciding the conjunction.
+    and_unknown.eval(Set(String).new).should be_false
+    and_unknown.eval(Set{"linux"}).should be_nil
+
+    or_unknown = Cond::Or.new(Cond::Flag.new("linux"), Cond::Unknown.new("cmp"))
+    or_unknown.has_unknown?.should be_true
+    or_unknown.eval(Set{"linux"}).should be_true
+    or_unknown.eval(Set(String).new).should be_nil
+    Cond::Or.new(Cond::Flag.new("a"), Cond::Flag.new("b")).has_unknown?.should be_false
   end
 end
 

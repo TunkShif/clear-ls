@@ -12,6 +12,11 @@ module ClearLS::Macros
       nil
     end
 
+    # `@top_level`; nil → the expansion fails.
+    def at_top_level : Value?
+      nil
+    end
+
     # `flag?(:x)`; nil → fail.
     def flag?(name : String) : Bool?
       nil
@@ -39,15 +44,23 @@ module ClearLS::Macros
 
   record Failure, message : String, range : TextRange?, in_caller : Bool
 
-  record Result, text : String?, failure : Failure? do
+  record Result, text : String?, failure : Failure?, skipped_file : Bool = false do
     def ok? : Bool
       !text.nil?
     end
+
+    def skipped_file? : Bool
+      skipped_file
+    end
   end
 
-  record SpanResult, text : String?, span_map : SpanMap?, failure : Failure? do
+  record SpanResult, text : String?, span_map : SpanMap?, failure : Failure?, skipped_file : Bool = false do
     def ok? : Bool
       !text.nil?
+    end
+
+    def skipped_file? : Bool
+      skipped_file
     end
   end
 
@@ -59,24 +72,109 @@ module ClearLS::Macros
     # whose args are direct children, a bare `identifier` call). Its
     # file/line give `__FILE__`/`__LINE__` defaults.
     def expand(macro_def : Syntax::Node, call : Syntax::Node, file : String) : Result
-      interp = Interpreter.new(@host, call, file, @step_limit, @max_output)
-      Result.new(text: interp.run(macro_def), failure: nil)
-    rescue f : Failed
-      Result.new(text: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
-    rescue ex : Exception
-      Result.new(text: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      interp : Interpreter? = nil
+      begin
+        interp = Interpreter.new(@host, call, file, @step_limit, @max_output)
+        Result.new(text: interp.run(macro_def), failure: nil)
+      rescue SkipFile
+        Result.new(text: interp.not_nil!.current_output, failure: nil, skipped_file: true)
+      rescue f : Failed
+        Result.new(text: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
+      rescue ex : Exception
+        Result.new(text: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      end
     end
 
     def expand_with_spans(macro_def : Syntax::Node, call : Syntax::Node, file : String, call_file : FileId, macro_file : FileId = call_file) : SpanResult
-      recorder = SpanRecorder.new
-      interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file)
-      text = interp.run(macro_def)
-      SpanResult.new(text: text, span_map: recorder.finish(call_file, call.range), failure: nil)
-    rescue f : Failed
-      SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
-    rescue ex : Exception
-      SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      recorder : SpanRecorder? = nil
+      interp : Interpreter? = nil
+      begin
+        recorder = SpanRecorder.new
+        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file)
+        text = interp.run(macro_def)
+        SpanResult.new(text: text, span_map: recorder.finish(call_file, call.range), failure: nil)
+      rescue SkipFile
+        SpanResult.new(text: interp.not_nil!.current_output, span_map: recorder.not_nil!.finish(call_file, call.range), failure: nil, skipped_file: true)
+      rescue f : Failed
+        SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
+      rescue ex : Exception
+        SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      end
     end
+
+    # Expands one inline macro node (`{% %}`, `{{ }}`, `{% for %}`,
+    # `{% if %}`, `{% begin %}`). *vars* is the scope's macro variables:
+    # assignments persist into later calls on the same hash. A failed
+    # expansion restores *vars*; `skip_file` keeps them.
+    def expand_inline_with_spans(
+      node : Syntax::Node,
+      file : String,
+      source_file : FileId,
+      *,
+      vars : Hash(String, Value)? = nil,
+    ) : SpanResult
+      recorder : SpanRecorder? = nil
+      interp : Interpreter? = nil
+      saved = vars.try(&.dup)
+      begin
+        recorder = SpanRecorder.new
+        interp = Interpreter.new(@host, node, file, @step_limit, @max_output,
+          recorder: recorder, call_file: source_file, macro_file: source_file, vars: vars)
+        text = interp.run_inline(node)
+        SpanResult.new(text: text, span_map: recorder.finish(source_file, node.range), failure: nil, skipped_file: false)
+      rescue SkipFile
+        SpanResult.new(text: interp.not_nil!.current_output, span_map: recorder.not_nil!.finish(source_file, node.range), failure: nil, skipped_file: true)
+      rescue f : Failed
+        restore_vars(vars, saved)
+        SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
+      rescue ex : Exception
+        restore_vars(vars, saved)
+        SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      end
+    end
+
+    # Expands a hook macro (`inherited`, `included`, `extended`,
+    # `method_added`, `finished`). *trigger_node* is the declaration that
+    # fired the hook, or nil for `finished` (the macro def stands in so
+    # `@call` and `__LINE__` stay defined). *args* is empty except for
+    # `method_added`, which receives the `Def` node.
+    def expand_hook_with_spans(
+      macro_def : Syntax::Node,
+      trigger_node : Syntax::Node?,
+      file : String,
+      trigger_file : FileId,
+      trigger_range : TextRange,
+      macro_file : FileId = trigger_file,
+      *,
+      args : Array(Value) = [] of Value,
+    ) : SpanResult
+      recorder : SpanRecorder? = nil
+      interp : Interpreter? = nil
+      anchor = trigger_node || macro_def
+      begin
+        recorder = SpanRecorder.new
+        interp = Interpreter.new(@host, anchor, file, @step_limit, @max_output,
+          recorder: recorder, call_file: trigger_file, macro_file: macro_file)
+        text = interp.run_hook(macro_def, args)
+        SpanResult.new(text: text, span_map: recorder.finish(trigger_file, trigger_range), failure: nil, skipped_file: false)
+      rescue SkipFile
+        SpanResult.new(text: interp.not_nil!.current_output, span_map: recorder.not_nil!.finish(trigger_file, trigger_range), failure: nil, skipped_file: true)
+      rescue f : Failed
+        SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
+      rescue ex : Exception
+        SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      end
+    end
+
+    private def restore_vars(vars : Hash(String, Value)?, saved : Hash(String, Value)?) : Nil
+      return unless vars && saved
+      vars.clear
+      saved.each { |key, value| vars[key] = value }
+    end
+  end
+
+  # `{% skip_file %}` — caught by `Expander`, which keeps text written so far.
+  class SkipFile < Exception
   end
 
   # Internal failure; caught by `Expander#expand`.
@@ -107,7 +205,6 @@ module ClearLS::Macros
     # `Crystal::VERSION` paths resolved through `Host#crystal_version`.
     VERSION_PATHS = {"::Crystal::VERSION", "Crystal::VERSION"}
 
-    @vars = {} of String => Value
     @fresh = {} of String => String
     @temp_counter = 0
     @steps = 0
@@ -128,12 +225,16 @@ module ClearLS::Macros
     getter max_output : Int32
 
     def initialize(@host : Host, @call : Syntax::Node, @file : String, @step_limit : Int32, @max_output : Int32,
-                   *, @recorder : SpanRecorder? = nil, call_file : FileId = FileId.new(0_u32), macro_file : FileId = call_file)
+                   *, @recorder : SpanRecorder? = nil, call_file : FileId = FileId.new(0_u32), macro_file : FileId = call_file,
+                   vars : Hash(String, Value)? = nil)
       @call_file = call_file
       @macro_file = macro_file
       @io = IO::Memory.new
       @line = @call.lines[0].to_i + 1
       @converter = Converter.new(@host, @file, @line)
+      # Share the caller's hash so `{% x = 1 %}` is visible to the next
+      # inline expansion in the same scope. Do not dup.
+      @vars = vars || {} of String => Value
     end
 
     def run(macro_def : Syntax::Node) : String
@@ -141,6 +242,40 @@ module ClearLS::Macros
       bind(macro_def)
       body = macro_def.field(Syntax::Field::Body)
       if body
+        write_body(body)
+      end
+      @io.to_s
+    end
+
+    def current_output : String
+      @io.to_s
+    end
+
+    # One inline macro node, outside a `macro` definition.
+    def run_inline(node : Syntax::Node) : String
+      @macro_range = node.range
+      case node.kind
+      when .macro_for?
+        emit_for(node)
+      when .macro_if?, .macro_unless?
+        emit_if(node)
+      when .macro_expression?
+        emit_expression(node)
+      when .macro_statement?
+        node.named_children.each { |s| exec_stmt(s) }
+      when .macro_begin?
+        node.field(Syntax::Field::Body).try { |b| write_body(b) }
+      else
+        fail!("unsupported inline macro node #{node.type}", node)
+      end
+      @io.to_s
+    end
+
+    # A hook macro body. *args* are already macro values (not call-site nodes).
+    def run_hook(macro_def : Syntax::Node, args : Array(Value)) : String
+      @macro_range = macro_def.range
+      bind_hook_args(macro_def, args)
+      if body = macro_def.field(Syntax::Field::Body)
         write_body(body)
       end
       @io.to_s
@@ -328,6 +463,72 @@ module ClearLS::Macros
     private def convert_default(node : Syntax::Node) : Value
       # Magic constants take the call site (compiler expands them there).
       convert(node)
+    end
+
+    # Hook arguments are already macro values. Positional binding matches
+    # `bind`, including defaults, `*splat`, `**double_splat`, and `&block`.
+    # Hooks pass no named args and no block, so `**opts` is `{}` and `&block` is `Nop`.
+    private def bind_hook_args(macro_def : Syntax::Node, args : Array(Value)) : Nil
+      params_node = macro_def.field(Syntax::Field::Params)
+      pre_splat = [] of Param
+      post_splat = [] of Param
+      splat_name : String? = nil
+      has_splat = false
+      double_name : String? = nil
+      block_name : String? = nil
+
+      (params_node.try(&.named_children) || [] of Syntax::Node).each do |p|
+        case p.kind
+        when .param?
+          name = p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text) || "_"
+          ext = p.field_text(Syntax::Field::ExternName) || name
+          default = p.field(Syntax::Field::Default)
+          param = Param.new(name, ext, default)
+          has_splat ? post_splat << param : pre_splat << param
+        when .splat_param?
+          has_splat = true
+          splat_name = p.named_children.find(&.kind.identifier?).try(&.text)
+        when .double_splat_param?
+          double_name = p.named_children.find(&.kind.identifier?).try(&.text)
+        when .block_param?
+          block_name = p.named_children.find(&.kind.identifier?).try(&.text)
+        end
+      end
+
+      ai = 0
+      pre_splat.each do |param|
+        if ai < args.size
+          @vars[param.name] = args[ai]
+          ai += 1
+        elsif default = param.default
+          @vars[param.name] = convert_default(default)
+        else
+          fail!("wrong number of arguments (expected #{pre_splat.size}+, got #{args.size})", macro_def)
+        end
+      end
+
+      if has_splat
+        @vars[splat_name] = TupV.new(args[ai..]) if splat_name
+        ai = args.size
+      elsif ai < args.size
+        fail!("wrong number of arguments (expected #{pre_splat.size}, got #{args.size})", macro_def)
+      end
+
+      post_splat.each do |param|
+        if default = param.default
+          @vars[param.name] = convert_default(default)
+        else
+          fail!("missing argument #{param.extern_name}", macro_def)
+        end
+      end
+
+      if double_name
+        @vars[double_name] = NTupV.new([] of NamedV)
+      end
+
+      if block_name
+        @vars[block_name] = NopV.new.as(Value)
+      end
     end
 
     private def make_block(node : Syntax::Node) : CallBlock
@@ -956,8 +1157,10 @@ module ClearLS::Macros
         @host.at_type || fail!("can't use @type here (no type context)", node)
       when "@caller"
         ArrV.new([NodeV.new(@call, "Call").as(Value)])
-      when "@def", "@top_level"
-        fail!("can't use #{node.text} in this expansion", node)
+      when "@top_level"
+        @host.at_top_level || fail!("can't use @top_level here (no top-level context)", node)
+      when "@def"
+        fail!("can't use @def in this expansion", node)
       else
         NodeV.new(node, "InstanceVar")
       end
@@ -1156,13 +1359,18 @@ module ClearLS::Macros
         end
       when "puts", "print", "p", "pp", "debug!"
         NopV.new
+      when "warning"
+        # Crystal emits a compiler warning and produces no code.
+        NopV.new
+      when "skip_file"
+        raise SkipFile.new
       when "compare_versions"
         a = args[0]?.try { |v| string_arg(v) }
         b = args[1]?.try { |v| string_arg(v) }
         fail!("compare_versions expects string literals", node) unless a && b
         NumV.new(compare_versions(a, b, node).to_i64)
       when "env", "system", "run", "`", "read_file", "file_exists?", "read_dir",
-           "parse_type", "skip_file", "warning", "pp!", "p!"
+           "parse_type", "pp!", "p!"
         fail!("unsupported top-level macro method #{name}", node)
       else
         fail!("undefined macro variable or method '#{name}'", node)

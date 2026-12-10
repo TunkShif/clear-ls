@@ -9,7 +9,7 @@ module ClearLS::Cache
 
   # Bumped when the pack layout or any payload encoding changes (bump the
   # patch version too: an old pack must never be read by a new binary).
-  SCHEMA = 5_u32
+  SCHEMA = 6_u32
 
   MAGIC = "CLSC".to_slice
 
@@ -218,6 +218,17 @@ module ClearLS::Cache
       bool(mc.level2)
     end
 
+    def inline_macro(im : Items::InlineMacro) : Nil
+      u8(im.kind.value)
+      range(im.range)
+      u8(im.visibility.value.to_u8)
+      str(im.doc)
+      strs(im.annotations)
+      conds(im.conditions)
+      u64(im.text_hash)
+      u32(im.order)
+    end
+
     def tree(t : Items::ItemTree) : Nil
       u32(t.items.size.to_u32)
       t.items.each { |i| item(i) }
@@ -228,6 +239,8 @@ module ClearLS::Cache
       t.mixins.each { |m| str(m.path); bool(m.extend); range(m.range); conds(m.conditions); u32(m.order) }
       u32(t.macro_calls.size.to_u32)
       t.macro_calls.each { |mc| macro_call(mc) }
+      u32(t.inline_macros.size.to_u32)
+      t.inline_macros.each { |im| inline_macro(im) }
     end
 
     def item(i : Items::Item) : Nil
@@ -268,6 +281,8 @@ module ClearLS::Cache
       u32s(i.extend_orders)
       u32(i.macro_calls.size.to_u32)
       i.macro_calls.each { |mc| macro_call(mc) }
+      u32(i.inline_macros.size.to_u32)
+      i.inline_macros.each { |im| inline_macro(im) }
       u32(i.children.size.to_u32)
       i.children.each { |c| item(c) }
     end
@@ -434,13 +449,27 @@ module ClearLS::Cache
       )
     end
 
+    def inline_macro : Items::InlineMacro
+      Items::InlineMacro.new(
+        kind: Items::InlineKind.from_value(u8),
+        range: range,
+        visibility: Items::Visibility.from_value(u8),
+        doc: str,
+        annotations: strs,
+        conditions: conds,
+        text_hash: u64,
+        order: u32,
+      )
+    end
+
     def tree : Items::ItemTree
       items = Array(Items::Item).new(u32) { item }
       requires = Array(Items::Require).new(u32) { Items::Require.new(str!, range, conds, u32) }
       recovered = bool
       mixins = Array(Items::TopLevelMixin).new(u32) { Items::TopLevelMixin.new(str!, bool, range, conds, u32) }
       macro_calls = Array(Items::MacroCall).new(u32) { macro_call }
-      Items::ItemTree.new(items, requires, recovered, mixins, macro_calls)
+      inline_macros = Array(Items::InlineMacro).new(u32) { inline_macro }
+      Items::ItemTree.new(items, requires, recovered, mixins, macro_calls, inline_macros)
     end
 
     def item : Items::Item
@@ -473,6 +502,7 @@ module ClearLS::Cache
       item.extends.concat(strs)
       item.extend_orders.concat(u32s)
       u32.times { item.macro_calls << macro_call }
+      u32.times { item.inline_macros << inline_macro }
       u32.times { item.children << self.item }
       item
     end

@@ -160,6 +160,33 @@ module ClearLS::Items
     end
   end
 
+  # A declaration-position macro construct whose output is not known from
+  # flags alone (`{% for %}`, `{{ }}`, `{% %}`, an `{% if %}` with an unknown
+  # condition, or a `{% begin %}` that contains one of those).
+  enum InlineKind : UInt8
+    For        # {% for ... %} ... {% end %}
+    Expression # {{ ... }}
+    Statement  # {% ... %} (e.g. {% x = 1 %}, {% skip_file if ... %})
+    CondIf     # {% if/unless ... %} where condition (or any elsif condition) has Unknown
+    Begin      # {% begin %} ... {% end %} containing dynamic macro constructs
+  end
+
+  record InlineMacro,
+    kind : InlineKind,
+    range : TextRange,
+    visibility : Visibility,
+    doc : String?,
+    annotations : Array(String),
+    conditions : Array(Cond),
+    text_hash : UInt64,
+    order : UInt32 = 0_u32 do
+    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+      io << kind << '\0' << visibility << '\0' << doc << '\0'
+      io << annotations.join(',') << '\0' << conditions.join(',') << '\0' << order << '\0'
+      io << text_hash << '\0' if include_text_hash
+    end
+  end
+
   # One declaration in one file.
   #
   # Items form a tree mirroring lexical nesting. Identity is the item's index
@@ -207,6 +234,9 @@ module ClearLS::Items
     getter extend_orders = [] of UInt32
     # Declaration-level macro calls directly inside this namespace body.
     getter macro_calls = [] of MacroCall
+    # `{% for %}` / `{{ }}` / `{% %}` / unknown `{% if %}` / dynamic `{% begin %}`
+    # directly inside this namespace body.
+    getter inline_macros = [] of InlineMacro
     # Runtime-only: expansion ID + raw byte range inside expansion text for
     # synthesized macro items (not persisted, not fingerprinted).
     property expansion : {UInt32, TextRange}? = nil
@@ -269,6 +299,7 @@ module ClearLS::Items
         @signature = s.copy_with(params: s.params.map_with_index { |p, i| o.params[i]?.try { |op| p.copy_with(range: op.range) } || p })
       end
       @macro_calls.replace(other.macro_calls)
+      @inline_macros.replace(other.inline_macros)
       @children.each_with_index { |c, i| other.children[i]?.try { |oc| c.move_to(oc) } }
     end
 
@@ -291,6 +322,9 @@ module ClearLS::Items
       io << '{'
       macro_calls.each(&.fingerprint(io, include_text_hash: include_text_hash))
       io << '}'
+      io << '<'
+      inline_macros.each(&.fingerprint(io, include_text_hash: include_text_hash))
+      io << '>'
       io << '['
       children.each(&.fingerprint(io, include_text_hash: include_text_hash))
       io << ']'
@@ -312,8 +346,9 @@ module ClearLS::Items
     getter recovered : Bool
     getter mixins : Array(TopLevelMixin)
     getter macro_calls : Array(MacroCall)
+    getter inline_macros : Array(InlineMacro)
 
-    def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin, @macro_calls = [] of MacroCall)
+    def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin, @macro_calls = [] of MacroCall, @inline_macros = [] of InlineMacro)
     end
 
     def each_item(& : Item ->) : Nil
@@ -331,6 +366,7 @@ module ClearLS::Items
       @requires = other.requires
       @mixins = other.mixins
       @macro_calls = other.macro_calls
+      @inline_macros = other.inline_macros
     end
 
     # Changes only when declarations change, not when def bodies or
@@ -354,6 +390,11 @@ module ClearLS::Items
         @macro_calls.each do |mc|
           io << "macro_call "
           mc.fingerprint(io, include_text_hash: include_text_hash)
+          io << '\n'
+        end
+        @inline_macros.each do |im|
+          io << "inline_macro "
+          im.fingerprint(io, include_text_hash: include_text_hash)
           io << '\n'
         end
       end

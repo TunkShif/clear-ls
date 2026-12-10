@@ -203,7 +203,7 @@ module ClearLS::Semantics
         Macros::BoolV.new(val)
       when "has_constant?"
         name = name_arg(args.first?) || return nil
-        val = !DeclTypeRef.member_sites(@def_map, @id, @metaclass, name, method: false).empty?
+        val = DeclTypeRef.has_constant?(@def_map, @id, @metaclass, name)
         record("has_constant?", name, DeclTypeRef.digest_bool(@def_map, @id, "has_constant?", val))
         Macros::BoolV.new(val)
       when "methods", "all_methods"
@@ -217,9 +217,17 @@ module ClearLS::Semantics
         Macros::ArrV.new(names.map { |n| Macros::MacroIdV.new(n).as(V) })
       when "constant"
         name = name_arg(args.first?) || return nil
-        val_node = DeclTypeRef.constant_value(@def_map, @id, name, @host.node_loader)
-        record("constant", name, DeclTypeRef.digest_node_opt(@def_map, @id, "constant", val_node))
-        val_node ? interp.convert(val_node) : Macros::NilV.new
+        record("constant", name, DeclTypeRef.digest_constant(@def_map, @id, name, @host.node_loader))
+        # A constant member wins. Otherwise a nested type (`class`, `module`,
+        # `struct`, `enum`, `alias`) is a TypeNode, same as Crystal's `Type#constant`.
+        if DeclTypeRef.constant_sites(@def_map, @id).any? { |s| s.item.name == name }
+          val_node = DeclTypeRef.constant_value(@def_map, @id, name, @host.node_loader)
+          val_node ? interp.convert(val_node) : Macros::NilV.new
+        elsif child_id = @def_map[@id].types[name]?
+          tref(child_id)
+        else
+          Macros::NilV.new
+        end
       when "subclasses", "all_subclasses"
         ids = DeclTypeRef.subclass_ids(@def_map, @id, all: method == "all_subclasses")
         record(method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
@@ -355,8 +363,19 @@ module ClearLS::Semantics
       sites
     end
 
+    # Constant values (`X = 1`) and nested types (`class Bar`, `module Baz`,
+    # `struct`, `enum`, `alias`). Value names keep member order; type names
+    # not already present follow `types` insertion order.
     def self.constant_names(def_map : DefMap, id : TypeId) : Array(String)
-      constant_sites(def_map, id).map(&.item.name).uniq
+      names = constant_sites(def_map, id).map(&.item.name).uniq
+      def_map[id].types.each_key do |key|
+        names << key unless names.includes?(key)
+      end
+      names
+    end
+
+    def self.has_constant?(def_map : DefMap, id : TypeId, metaclass : Bool, name : String) : Bool
+      !member_sites(def_map, id, metaclass, name, method: false).empty? || def_map[id].types.has_key?(name)
     end
 
     def self.constant_value_node(node : Syntax::Node) : Syntax::Node?
@@ -482,6 +501,24 @@ module ClearLS::Semantics
       end
     end
 
+    # Value-constant digests stay `digest_node_opt` (including a missing
+    # value). A nested type uses a distinct digest so adding the type
+    # invalidates a previous `nil`.
+    def self.digest_constant(
+      def_map : DefMap,
+      id : TypeId,
+      name : String,
+      node_loader : Site -> Syntax::Node?,
+    ) : UInt64
+      if constant_sites(def_map, id).any? { |s| s.item.name == name }
+        digest_node_opt(def_map, id, "constant", constant_value(def_map, id, name, node_loader))
+      elsif child = def_map[id].types[name]?
+        StableHash.hash("constant\0#{def_map[id].full_name}\0type\0#{name}\0#{child.value}\0#{def_map[child].full_name}")
+      else
+        digest_node_opt(def_map, id, "constant", nil)
+      end
+    end
+
     def self.digest_annotation_opt(def_map : DefMap, id : TypeId, match_id : TypeId, node : Syntax::Node?) : UInt64
       if node
         StableHash.hash("annotation\0#{def_map[id].full_name}\0#{def_map[match_id].full_name}\0some\0#{node.text}")
@@ -538,7 +575,7 @@ module ClearLS::Semantics
         digest_bool(def_map, type_id, "has_method?", !member_sites(def_map, type_id, metaclass, name, method: true).empty?)
       when "has_constant?"
         name = arg || return nil
-        digest_bool(def_map, type_id, "has_constant?", !member_sites(def_map, type_id, metaclass, name, method: false).empty?)
+        digest_bool(def_map, type_id, "has_constant?", has_constant?(def_map, type_id, metaclass, name))
       when "methods", "all_methods"
         entries = method_entries(def_map, type_id, metaclass, query == "all_methods", node_loader)
         digest_method_entries(def_map, type_id, query, entries)
@@ -546,7 +583,7 @@ module ClearLS::Semantics
         digest_strings(def_map, type_id, "constants", constant_names(def_map, type_id))
       when "constant"
         name = arg || return nil
-        digest_node_opt(def_map, type_id, "constant", constant_value(def_map, type_id, name, node_loader))
+        digest_constant(def_map, type_id, name, node_loader)
       when "subclasses", "all_subclasses"
         digest_type_ids(def_map, type_id, query, subclass_ids(def_map, type_id, all: query == "all_subclasses"))
       when "includers", "all_includers"
@@ -594,6 +631,10 @@ module ClearLS::Semantics
 
     def at_type : Macros::Value?
       Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, @scope, false, self))
+    end
+
+    def at_top_level : Macros::Value?
+      Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, DefMap::PROGRAM, false, self))
     end
 
     def flag?(name : String) : Bool?

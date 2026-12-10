@@ -28,7 +28,8 @@ module ClearLS::Semantics
       span_map : Macros::SpanMap?,
       raw_fingerprint : UInt64,
       reads : Array(HostRead),
-      failed : Bool = false
+      failed : Bool = false,
+      skipped_file : Bool = false
 
     getter hits = 0
     getter misses = 0
@@ -80,10 +81,11 @@ module ClearLS::Semantics
   # position once per file, and expanding declaration-level macro calls in
   # place against the partial `DefMap`.
   class DefMapBuilder
-    MAX_DEPTH      =      32
-    MAX_EXPANSIONS =   2_000
-    STEP_LIMIT     = 100_000
-    MAX_OUTPUT     = 256 * 1024
+    MAX_DEPTH          =      32
+    MAX_EXPANSIONS     =   5_000
+    STEP_LIMIT         = 100_000
+    MAX_OUTPUT         = 256 * 1024
+    MAX_FINISHED_HOOKS = 500
 
     private VIRTUAL_FILE_ID = FileId.new(UInt32::MAX)
 
@@ -105,6 +107,15 @@ module ClearLS::Semantics
     @known_macro_names = Set(String).new
     @shadowed_level2 = Set(String).new
     @node_loader : Site -> Syntax::Node?
+    @types_with_inherited = Set(TypeId).new
+    @types_with_included = Set(TypeId).new
+    @types_with_extended = Set(TypeId).new
+    @types_with_method_added = Set(TypeId).new
+    @finished_hooks = [] of {Site, TypeId}
+    @inherited_fired = Set({TypeId, TypeId}).new
+    @active_method_added_hooks = Set({TypeId, UInt64}).new
+    @skip_current_file = false
+    @syntax_trees = {} of FileId => Syntax::Tree
 
     def initialize(
       @flags : Set(String),
@@ -129,10 +140,20 @@ module ClearLS::Semantics
       @expansion_count = 0
       @known_macro_names.clear
       @shadowed_level2.clear
+      @types_with_inherited.clear
+      @types_with_included.clear
+      @types_with_extended.clear
+      @types_with_method_added.clear
+      @finished_hooks.clear
+      @inherited_fired.clear
+      @active_method_added_hooks.clear
+      @skip_current_file = false
+      @syntax_trees.clear
       @node_loader = ->(site : Site) { load_site_node(@def_map, site) }
 
       roots.each { |f| walk_file(f) }
       extra.each { |f| walk_file(f) }
+      run_finished_hooks
       @def_map
     end
 
@@ -156,6 +177,8 @@ module ClearLS::Semantics
 
       old_calls = [] of {Items::MacroCall, TypeId}
       new_calls = [] of Items::MacroCall
+      old_inlines = [] of Items::InlineMacro
+      new_inlines = [] of Items::InlineMacro
       old_to_new_item = {} of UInt64 => Items::Item
 
       return false unless collect_matching_calls(
@@ -164,9 +187,13 @@ module ClearLS::Semantics
                             new_tree.items,
                             old_tree.macro_calls,
                             new_tree.macro_calls,
+                            old_tree.inline_macros,
+                            new_tree.inline_macros,
                             DefMap::PROGRAM,
                             old_calls,
                             new_calls,
+                            old_inlines,
+                            new_inlines,
                             old_to_new_item,
                           )
 
@@ -264,6 +291,17 @@ module ClearLS::Semantics
         end
       end
 
+      old_inlines.each_with_index do |old_im, idx|
+        new_im = new_inlines[idx]
+        next if old_im.range == new_im.range
+        delta = new_im.range.start.to_i64 - old_im.range.start.to_i64
+        file_exps.each do |exp|
+          if old_im.range.covers?(exp.call_range) && shifted_ids.add?(exp.id)
+            prepared_shifts << {exp, delta}
+          end
+        end
+      end
+
       return false if changed_count == 0
 
       prepared_updates.each do |(exp, new_call_range, new_exp_text, new_span_map, new_items, new_mapped_ns)|
@@ -289,7 +327,7 @@ module ClearLS::Semantics
 
     # Shifts recorded expansions in *def_map* for *file* when a non-macro edit
     # preserved the file's full `ItemTree#fingerprint` but moved `MacroCall`
-    # byte offsets.
+    # or `InlineMacro` byte offsets.
     def self.shift_expansions(
       def_map : DefMap,
       file : FileId,
@@ -299,20 +337,20 @@ module ClearLS::Semantics
       file_exps = def_map.expansions.for_file(file)
       return if file_exps.empty?
 
-      old_calls = [] of Items::MacroCall
-      new_calls = [] of Items::MacroCall
-      collect_flat_calls(old_tree.items, old_tree.macro_calls, old_calls)
-      collect_flat_calls(new_tree.items, new_tree.macro_calls, new_calls)
-      return unless old_calls.size == new_calls.size
+      old_ranges = [] of TextRange
+      new_ranges = [] of TextRange
+      collect_flat_ranges(old_tree.items, old_tree.macro_calls, old_tree.inline_macros, old_ranges)
+      collect_flat_ranges(new_tree.items, new_tree.macro_calls, new_tree.inline_macros, new_ranges)
+      return unless old_ranges.size == new_ranges.size
 
       shifted = Set(UInt32).new
-      old_calls.each_with_index do |old_call, i|
-        new_call = new_calls[i]
-        next if old_call.range == new_call.range
-        delta = new_call.range.start.to_i64 - old_call.range.start.to_i64
+      old_ranges.each_with_index do |old_range, i|
+        new_range = new_ranges[i]
+        next if old_range == new_range
+        delta = new_range.start.to_i64 - old_range.start.to_i64
         file_exps.each do |exp|
           next if shifted.includes?(exp.id)
-          if old_call.range.covers?(exp.call_range)
+          if old_range.covers?(exp.call_range)
             shift_expansion(exp, file, delta)
             shifted << exp.id
           end
@@ -330,14 +368,16 @@ module ClearLS::Semantics
       exp.root_items.each { |it| shift_item_ranges(it, delta) }
     end
 
-    private def self.collect_flat_calls(
+    private def self.collect_flat_ranges(
       items : Array(Items::Item),
       calls : Array(Items::MacroCall),
-      dest : Array(Items::MacroCall),
+      inlines : Array(Items::InlineMacro),
+      dest : Array(TextRange),
     ) : Nil
-      dest.concat(calls)
+      calls.each { |c| dest << c.range }
+      inlines.each { |im| dest << im.range }
       items.each do |it|
-        collect_flat_calls(it.children, it.macro_calls, dest) if it.kind.namespace?
+        collect_flat_ranges(it.children, it.macro_calls, it.inline_macros, dest) if it.kind.namespace?
       end
     end
 
@@ -367,25 +407,34 @@ module ClearLS::Semantics
     private def walk_file(file : FileId) : Nil
       return unless @visited.add?(file)
       tree = @file_tree.call(file) || return
-      walk_scope(
-        file: file,
-        ns: DefMap::PROGRAM,
-        items: tree.items,
-        requires: tree.requires,
-        top_mixins: tree.mixins,
-        includes: nil,
-        include_orders: nil,
-        extends: nil,
-        extend_orders: nil,
-        macro_calls: tree.macro_calls,
-        owner_site: nil,
-        depth: 0,
-        parent_span_map: nil,
-        parent_tree: nil,
-        exp: nil,
-        raw_ranges: nil,
-        item_files: nil,
-      )
+      # `{% skip_file %}` stops only this file. A required file must not
+      # leave the flag set for its requirer.
+      saved_skip = @skip_current_file
+      @skip_current_file = false
+      begin
+        walk_scope(
+          file: file,
+          ns: DefMap::PROGRAM,
+          items: tree.items,
+          requires: tree.requires,
+          top_mixins: tree.mixins,
+          includes: nil,
+          include_orders: nil,
+          extends: nil,
+          extend_orders: nil,
+          macro_calls: tree.macro_calls,
+          inline_macros: tree.inline_macros,
+          owner_site: nil,
+          depth: 0,
+          parent_span_map: nil,
+          parent_tree: nil,
+          exp: nil,
+          raw_ranges: nil,
+          item_files: nil,
+        )
+      ensure
+        @skip_current_file = saved_skip
+      end
     end
 
     private def walk_scope(
@@ -400,6 +449,7 @@ module ClearLS::Semantics
       extends : Array(String)?,
       extend_orders : Array(UInt32)?,
       macro_calls : Array(Items::MacroCall),
+      inline_macros : Array(Items::InlineMacro),
       owner_site : Site?,
       depth : Int32,
       parent_span_map : Macros::SpanMap?,
@@ -413,11 +463,13 @@ module ClearLS::Semantics
       i_len = includes ? includes.size : 0
       e_len = extends ? extends.size : 0
       c_len = macro_calls.size
+      il_len = inline_macros.size
       t_len = items.size
 
-      # Fast path: plain declaration list with no requires, mixins, or macro calls.
-      if r_len == 0 && m_len == 0 && i_len == 0 && e_len == 0 && c_len == 0
+      # Fast path: plain declaration list with no requires, mixins, calls, or inline macros.
+      if r_len == 0 && m_len == 0 && i_len == 0 && e_len == 0 && c_len == 0 && il_len == 0
         items.each do |item|
+          break if @skip_current_file
           process_item(item, file, ns, depth, parent_span_map, parent_tree, exp, raw_ranges, item_files)
         end
         return
@@ -428,12 +480,20 @@ module ClearLS::Semantics
       ii = 0
       ei = 0
       ci = 0
+      ili = 0
       ti = 0
       shadowed_level2 : Hash(UInt32, TextRange)? = nil
+      # Scope macro vars (`{% x = ... %}` survives to the next `{% for %}` / `{{ }}`).
+      inline_vars : Hash(String, Macros::Value)? = nil
+      # Ranges of `{% if %}` / `{% begin %}` that expanded successfully. Static
+      # fallback items inside them are skipped; a failed expansion leaves them.
+      evaluated_inline_ranges : Array(TextRange)? = nil
 
       loop do
+        break if @skip_current_file
+
         best_ord = UInt32::MAX
-        best_kind = 0 # 1=req, 2=top_mixin, 3=inc, 4=ext, 5=call, 6=item
+        best_kind = 0 # 1=req, 2=top_mixin, 3=inc, 4=ext, 5=call, 6=item, 7=inline
 
         if ri < r_len
           o = requires.not_nil![ri].order
@@ -470,6 +530,13 @@ module ClearLS::Semantics
             best_kind = 5
           end
         end
+        if ili < il_len
+          o = inline_macros[ili].order
+          if o < best_ord || best_kind == 0
+            best_ord = o
+            best_kind = 7
+          end
+        end
         if ti < t_len
           o = items[ti].order
           if o < best_ord || best_kind == 0
@@ -484,30 +551,51 @@ module ClearLS::Semantics
         when 1
           req = requires.not_nil![ri]
           ri += 1
+          next if range_covered?(evaluated_inline_ranges, req.range)
           process_require(req, file, ns)
         when 2
           m = top_mixins.not_nil![mi]
           mi += 1
-          process_top_mixin(m, file, ns, parent_span_map)
+          next if range_covered?(evaluated_inline_ranges, m.range)
+          process_top_mixin(m, file, ns, parent_span_map, depth)
         when 3
           inc = includes.not_nil![ii]
           ii += 1
-          @def_map.add_include(ns, inc, owner_site.not_nil!)
+          owner = owner_site.not_nil!
+          @def_map.add_include(ns, inc, owner)
+          trigger_range = raw_ranges.try(&.[owner.item.object_id]?) || owner.item.range
+          run_mixin_hooks("included", inc, ns, file, trigger_range, depth, parent_span_map)
         when 4
           ext = extends.not_nil![ei]
           ei += 1
-          @def_map.add_extend(ns, ext, owner_site.not_nil!)
+          owner = owner_site.not_nil!
+          @def_map.add_extend(ns, ext, owner)
+          trigger_range = raw_ranges.try(&.[owner.item.object_id]?) || owner.item.range
+          run_mixin_hooks("extended", ext, ns, file, trigger_range, depth, parent_span_map)
         when 5
           call = macro_calls[ci]
           ci += 1
+          next if range_covered?(evaluated_inline_ranges, call.range)
           if shadowed_range = process_macro_call(call, file, ns, depth, parent_span_map, parent_tree)
             (shadowed_level2 ||= {} of UInt32 => TextRange)[call.order] = shadowed_range
+          end
+        when 7
+          im = inline_macros[ili]
+          ili += 1
+          next if range_covered?(evaluated_inline_ranges, im.range)
+          # Allocate in the caller: `||=` on a parameter would not update this scope.
+          vars = (inline_vars ||= {} of String => Macros::Value)
+          if process_inline_macro(im, file, ns, depth, parent_span_map, parent_tree, vars)
+            if im.kind == Items::InlineKind::CondIf || im.kind == Items::InlineKind::Begin
+              (evaluated_inline_ranges ||= [] of TextRange) << im.range
+            end
           end
         when 6
           item = items[ti]
           ti += 1
+          check_range = raw_ranges.try(&.[item.object_id]?) || item.range
+          next if range_covered?(evaluated_inline_ranges, check_range)
           if shadowed = shadowed_level2.try(&.[item.order]?)
-            check_range = raw_ranges.try(&.[item.object_id]?) || item.range
             next if item.origin.macro? && shadowed.covers?(check_range)
           end
           process_item(item, file, ns, depth, parent_span_map, parent_tree, exp, raw_ranges, item_files)
@@ -529,6 +617,7 @@ module ClearLS::Semantics
       file : FileId,
       ns : TypeId,
       parent_span_map : Macros::SpanMap?,
+      depth : Int32,
     ) : Nil
       return if Items::Cond.all(m.conditions, @flags) == false
       mapped_file, mapped_range = if psm = parent_span_map
@@ -541,8 +630,10 @@ module ClearLS::Semantics
       site = Site.new(mapped_file, Items::Item.new(Items::ItemKind::Module, m.path, mapped_range, mapped_range, origin: origin))
       if m.extend
         @def_map.add_extend(ns, m.path, site)
+        run_mixin_hooks("extended", m.path, ns, file, m.range, depth, parent_span_map)
       else
         @def_map.add_include(ns, m.path, site)
+        run_mixin_hooks("included", m.path, ns, file, m.range, depth, parent_span_map)
       end
     end
 
@@ -562,6 +653,9 @@ module ClearLS::Semantics
       item_file = item_files.try(&.[item.object_id]?) || file
       if item.kind.namespace? || item.kind.alias? || item.kind.type_def?
         target = @def_map.declare_namespace(item_file, item, ns)
+        if item.kind.class? && !@types_with_inherited.empty?
+          fire_inherited_hooks(target, item, file, depth, parent_span_map, raw_ranges)
+        end
         if exp && parent_span_map && raw_ranges && item.kind.namespace?
           if raw_range = raw_ranges[item.object_id]?
             record_mapped_namespaces(exp, target, item, raw_range, parent_span_map, raw_ranges)
@@ -580,6 +674,7 @@ module ClearLS::Semantics
           extends: item.extends,
           extend_orders: item.extend_orders,
           macro_calls: item.macro_calls,
+          inline_macros: item.inline_macros,
           owner_site: site,
           depth: depth,
           parent_span_map: parent_span_map,
@@ -591,11 +686,13 @@ module ClearLS::Semantics
       else
         @def_map.add_member(ns, item_file, item)
         if item.kind.macro?
+          register_hook_macro(item, item_file, ns)
           @known_macro_names << item.name
           if LEVEL2_NAMES.includes?(item.name) && shadows_level2?(item.name, Site.new(item_file, item), ns)
             @shadowed_level2 << item.name
           end
         end
+        run_method_added_hooks(item, item_file, ns, file, depth, parent_span_map, parent_tree, raw_ranges)
       end
     end
 
@@ -784,6 +881,7 @@ module ClearLS::Semantics
       raw_fingerprint : UInt64 = 0_u64
       reads : Array(HostRead)? = nil
       cache_key : ExpansionCache::Key? = nil
+      skipped_file = false
 
       if depth == 0 && (cache = @cache)
         if mfp = macro_body_fingerprint(macro_site)
@@ -801,6 +899,7 @@ module ClearLS::Semantics
             text = hit.text
             composed_span_map = hit.span_map
             raw_fingerprint = hit.raw_fingerprint
+            skipped_file = hit.skipped_file
           end
         end
       end
@@ -839,6 +938,7 @@ module ClearLS::Semantics
         span_map = res.span_map.not_nil!
         composed_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
         reads = decl_host.reads
+        skipped_file = res.skipped_file?
       else
         @expansion_count += 1
       end
@@ -855,7 +955,7 @@ module ClearLS::Semantics
       raw_fingerprint = child_tree.fingerprint
 
       if depth == 0 && cache_key && reads && (cache = @cache)
-        cache.store(cache_key, ExpansionCache::Entry.new(text, composed_span_map, raw_fingerprint, reads))
+        cache.store(cache_key, ExpansionCache::Entry.new(text, composed_span_map, raw_fingerprint, reads, skipped_file: skipped_file))
       end
 
       exp = @def_map.expansions.add(
@@ -887,10 +987,453 @@ module ClearLS::Semantics
         extends: nil,
         extend_orders: nil,
         macro_calls: child_tree.macro_calls,
+        inline_macros: child_tree.inline_macros,
         owner_site: nil,
         depth: depth + 1,
         parent_span_map: composed_span_map,
         parent_tree: exp_tree_cst,
+        exp: exp,
+        raw_ranges: raw_ranges,
+        item_files: item_files,
+      )
+      @skip_current_file = true if skipped_file
+    end
+
+    private def range_covered?(ranges : Array(TextRange)?, range : TextRange) : Bool
+      return false unless ranges
+      ranges.any? { |r| r.covers?(range) }
+    end
+
+    private def inline_label(kind : Items::InlineKind) : String
+      case kind
+      when .for?        then "{% for %}"
+      when .expression? then "{{ ... }}"
+      when .statement?  then "{% ... %}"
+      when .cond_if?    then "{% if %}"
+      when .begin?      then "{% begin %}"
+      else                   "{% ... %}"
+      end
+    end
+
+    private def register_hook_macro(item : Items::Item, item_file : FileId, ns : TypeId) : Nil
+      return if item.signature.try(&.receiver)
+      case item.name
+      when "inherited"
+        @types_with_inherited << ns
+      when "included"
+        @types_with_included << ns
+      when "extended"
+        @types_with_extended << ns
+      when "method_added"
+        @types_with_method_added << ns
+      when "finished"
+        @finished_hooks << {Site.new(item_file, item), ns}
+      end
+    end
+
+    # Immediate superclass first, then each ancestor, before the subclass body.
+    # `@inherited_fired` stops a reopening of the same subclass from running again.
+    private def fire_inherited_hooks(
+      target : TypeId,
+      item : Items::Item,
+      file : FileId,
+      depth : Int32,
+      parent_span_map : Macros::SpanMap?,
+      raw_ranges : Hash(UInt64, TextRange)?,
+    ) : Nil
+      trigger_range = raw_ranges.try(&.[item.object_id]?) || item.range
+      cur = @def_map.superclass(target)
+      seen = Set{target}
+      while c = cur
+        break unless seen.add?(c)
+        if @types_with_inherited.includes?(c) && @inherited_fired.add?({target, c})
+          hooks = (@def_map[c].members["inherited"]? || [] of Site).select(&.item.kind.macro?)
+          hooks.each do |hook_site|
+            expand_hook("inherited", hook_site, nil, target, file, trigger_range, depth, parent_span_map)
+          end
+        end
+        cur = @def_map.superclass(c)
+      end
+    end
+
+    private def run_mixin_hooks(
+      hook_name : String,
+      mod_path : String,
+      ns : TypeId,
+      file : FileId,
+      trigger_range : TextRange,
+      depth : Int32,
+      parent_span_map : Macros::SpanMap?,
+    ) : Nil
+      set = hook_name == "included" ? @types_with_included : @types_with_extended
+      return if set.empty?
+      mod_id = DeclHost.resolve_type(@def_map, mod_path, ns) || return
+      return unless set.includes?(mod_id)
+      hooks = (@def_map[mod_id].members[hook_name]? || [] of Site).select(&.item.kind.macro?)
+      hooks.each do |hook_site|
+        expand_hook(hook_name, hook_site, nil, ns, file, trigger_range, depth, parent_span_map)
+      end
+    end
+
+    private def run_method_added_hooks(
+      item : Items::Item,
+      item_file : FileId,
+      ns : TypeId,
+      file : FileId,
+      depth : Int32,
+      parent_span_map : Macros::SpanMap?,
+      parent_tree : Syntax::Tree?,
+      raw_ranges : Hash(UInt64, TextRange)?,
+    ) : Nil
+      return unless item.kind.def? && item.signature.try(&.receiver).nil? && @types_with_method_added.includes?(ns)
+
+      raw = raw_ranges.try(&.[item.object_id]?) || item.range
+      def_node = if pt = parent_tree
+                   node_in_tree(pt, raw)
+                 end
+      def_node ||= load_site_node(@def_map, Site.new(item_file, item))
+      # Range-only parses drop preceding annotations. A full-file node keeps them
+      # so `method.annotation` sees `@[Mark]` siblings.
+      if def_node && parent_tree.nil? && !item.annotations.empty? && !annotation_sibling?(def_node)
+        def_node = full_file_node(item_file, item.range) || def_node
+      end
+      return unless def_node && (def_node.kind.method_def? || def_node.kind.abstract_method_def?)
+
+      def_val = Macros::NodeV.new(def_node, "Def").as(Macros::Value)
+      hooks = (@def_map[ns].members["method_added"]? || [] of Site).select(&.item.kind.macro?)
+      hooks.each do |hook_site|
+        key = {ns, hook_site.item.object_id}
+        next unless @active_method_added_hooks.add?(key)
+        begin
+          expand_hook("method_added", hook_site, def_node, ns, file, raw, depth, parent_span_map, args: [def_val])
+        ensure
+          @active_method_added_hooks.delete(key)
+        end
+      end
+    end
+
+    private def run_finished_hooks : Nil
+      idx = 0
+      ran = 0
+      while idx < @finished_hooks.size && ran < MAX_FINISHED_HOOKS && @expansion_count < MAX_EXPANSIONS
+        hook_site, owner_ns = @finished_hooks[idx]
+        idx += 1
+        ran += 1
+        # One hook's `{% skip_file %}` must not swallow the next hook's output.
+        @skip_current_file = false
+        expand_hook("finished", hook_site, nil, owner_ns, hook_site.file, hook_site.item.range, 0, nil)
+      end
+    end
+
+    private def annotation_sibling?(node : Syntax::Node) : Bool
+      anchor = node
+      if (parent = node.parent) && parent.kind.visibility_modifier?
+        anchor = parent
+      end
+      prev = anchor.prev_sibling
+      while prev
+        return true if prev.kind.annotation_node?
+        break unless prev.kind.comment?
+        prev = prev.prev_sibling
+      end
+      false
+    end
+
+    private def full_file_node(file : FileId, range : TextRange) : Syntax::Node?
+      text = read_file_text(file) || return nil
+      tree = @syntax_trees[file] ||= @parser.parse(text)
+      node_in_tree(tree, range)
+    end
+
+    # Returns true when the inline macro expanded (even if it emitted nothing).
+    # False is fail-closed: a `{% if %}` / `{% begin %}` then keeps its static items.
+    private def process_inline_macro(
+      im : Items::InlineMacro,
+      file : FileId,
+      ns : TypeId,
+      depth : Int32,
+      parent_span_map : Macros::SpanMap?,
+      parent_tree : Syntax::Tree?,
+      inline_vars : Hash(String, Macros::Value),
+    ) : Bool
+      return false if Items::Cond.all(im.conditions, @flags) == false
+      return false if depth >= MAX_DEPTH || @expansion_count >= MAX_EXPANSIONS
+
+      real_file, real_range = if psm = parent_span_map
+                                f, r, _ = psm.to_source(im.range)
+                                {f, r}
+                              else
+                                {file, im.range}
+                              end
+
+      vars_empty_before = inline_vars.empty?
+      text : String? = nil
+      composed_span_map : Macros::SpanMap? = nil
+      reads : Array(HostRead)? = nil
+      cache_key : ExpansionCache::Key? = nil
+      skipped = false
+
+      if depth == 0 && vars_empty_before && (cache = @cache)
+        cache_key = ExpansionCache::Key.new(
+          macro_file: real_file,
+          macro_fingerprint: 0x1000_0000_u64 + im.kind.value.to_u64,
+          call_file: real_file,
+          call_range: real_range,
+          call_text_hash: im.text_hash,
+          scope_id: ns,
+          scope_full_name: @def_map[ns].full_name,
+        )
+        if hit = cache.lookup(cache_key, @def_map, @flags, @crystal_version, @node_loader)
+          return false if hit.failed
+          text = hit.text
+          composed_span_map = hit.span_map
+          skipped = hit.skipped_file
+        end
+      end
+
+      if text.nil? || composed_span_map.nil?
+        node = if pt = parent_tree
+                 node_in_tree(pt, im.range)
+               else
+                 parse_node_at(file, im.range)
+               end
+        return false unless node
+
+        decl_host = DeclHost.new(
+          @def_map,
+          ns,
+          real_file,
+          flags: @flags,
+          crystal_version: @crystal_version,
+          node_loader: @node_loader,
+        )
+        file_str = @file_path.call(real_file) || ""
+        call_file_arg = parent_span_map ? VIRTUAL_FILE_ID : file
+
+        @expansion_count += 1
+        res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
+          .expand_inline_with_spans(node, file_str, call_file_arg, vars: inline_vars)
+        got = res.text
+        span_map = res.span_map
+        unless res.ok? && got && span_map
+          if depth == 0 && cache_key && vars_empty_before && inline_vars.empty? && (cache = @cache)
+            cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
+          end
+          return false
+        end
+
+        text = got
+        composed_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
+        reads = decl_host.reads
+        skipped = res.skipped_file?
+      else
+        @expansion_count += 1
+      end
+
+      body = text.not_nil!
+      if body.strip.empty?
+        if depth == 0 && cache_key && vars_empty_before && inline_vars.empty? && reads && (cache = @cache)
+          cache.store(cache_key, ExpansionCache::Entry.new(body, composed_span_map, 0_u64, reads, skipped_file: skipped))
+        end
+        @skip_current_file = true if skipped
+        return true
+      end
+
+      exp_tree_cst = @parser.parse(body)
+      if exp_tree_cst.has_error?
+        if depth == 0 && cache_key && vars_empty_before && inline_vars.empty? && reads && (cache = @cache)
+          cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
+        end
+        return false
+      end
+
+      child_tree = Items::Lower.lower(exp_tree_cst)
+      if depth == 0 && cache_key && vars_empty_before && inline_vars.empty? && reads && (cache = @cache)
+        cache.store(cache_key, ExpansionCache::Entry.new(body, composed_span_map, child_tree.fingerprint, reads, skipped_file: skipped))
+      end
+
+      macro_name = inline_label(im.kind)
+      macro_site = Site.new(real_file, Items::Item.new(
+        Items::ItemKind::Macro, macro_name, real_range, real_range, origin: Items::Origin::Macro))
+      install_expansion(
+        call_file: real_file,
+        call_range: real_range,
+        macro_name: macro_name,
+        macro_site: macro_site,
+        text: body,
+        span_map: composed_span_map.not_nil!,
+        child_tree: child_tree,
+        exp_tree: exp_tree_cst,
+        ns: ns,
+        depth: depth,
+      )
+      @skip_current_file = true if skipped
+      true
+    end
+
+    private def expand_hook(
+      hook_name : String,
+      hook_site : Site,
+      trigger_node : Syntax::Node?,
+      ns : TypeId,
+      trigger_file : FileId,
+      trigger_range : TextRange,
+      depth : Int32,
+      parent_span_map : Macros::SpanMap?,
+      *,
+      args : Array(Macros::Value) = [] of Macros::Value,
+    ) : Nil
+      return if depth >= MAX_DEPTH || @expansion_count >= MAX_EXPANSIONS
+
+      real_trigger_file, real_trigger_range = if psm = parent_span_map
+                                                f, r, _ = psm.to_source(trigger_range)
+                                                {f, r}
+                                              else
+                                                {trigger_file, trigger_range}
+                                              end
+
+      text : String? = nil
+      composed_span_map : Macros::SpanMap? = nil
+      reads : Array(HostRead)? = nil
+      cache_key : ExpansionCache::Key? = nil
+      skipped = false
+
+      if depth == 0 && args.empty? && (cache = @cache)
+        if mfp = macro_body_fingerprint(hook_site)
+          call_text_hash = StableHash.hash("hook\0#{hook_name}\0#{real_trigger_file.value}\0#{real_trigger_range.start}:#{real_trigger_range.end}\0#{ns.value}")
+          cache_key = ExpansionCache::Key.new(
+            macro_file: hook_site.file,
+            macro_fingerprint: mfp,
+            call_file: real_trigger_file,
+            call_range: real_trigger_range,
+            call_text_hash: call_text_hash,
+            scope_id: ns,
+            scope_full_name: @def_map[ns].full_name,
+          )
+          if hit = cache.lookup(cache_key, @def_map, @flags, @crystal_version, @node_loader)
+            return if hit.failed
+            text = hit.text
+            composed_span_map = hit.span_map
+            skipped = hit.skipped_file
+          end
+        end
+      end
+
+      if text.nil? || composed_span_map.nil?
+        macro_def = load_macro_def(hook_site) || return
+        decl_host = DeclHost.new(
+          @def_map,
+          ns,
+          real_trigger_file,
+          flags: @flags,
+          crystal_version: @crystal_version,
+          node_loader: @node_loader,
+        )
+        file_str = @file_path.call(real_trigger_file) || ""
+        trigger_file_arg = parent_span_map ? VIRTUAL_FILE_ID : trigger_file
+
+        @expansion_count += 1
+        res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
+          .expand_hook_with_spans(macro_def, trigger_node, file_str, trigger_file_arg, trigger_range, hook_site.file, args: args)
+        got = res.text
+        span_map = res.span_map
+        unless res.ok? && got && span_map
+          if depth == 0 && cache_key && (cache = @cache)
+            cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
+          end
+          return
+        end
+
+        text = got
+        composed_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
+        reads = decl_host.reads
+        skipped = res.skipped_file?
+      else
+        @expansion_count += 1
+      end
+
+      body = text.not_nil!
+      if body.strip.empty?
+        if depth == 0 && cache_key && reads && (cache = @cache)
+          cache.store(cache_key, ExpansionCache::Entry.new(body, composed_span_map, 0_u64, reads, skipped_file: skipped))
+        end
+        @skip_current_file = true if skipped
+        return
+      end
+
+      exp_tree_cst = @parser.parse(body)
+      if exp_tree_cst.has_error?
+        if depth == 0 && cache_key && reads && (cache = @cache)
+          cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
+        end
+        return
+      end
+
+      child_tree = Items::Lower.lower(exp_tree_cst)
+      if depth == 0 && cache_key && reads && (cache = @cache)
+        cache.store(cache_key, ExpansionCache::Entry.new(body, composed_span_map, child_tree.fingerprint, reads, skipped_file: skipped))
+      end
+
+      install_expansion(
+        call_file: real_trigger_file,
+        call_range: real_trigger_range,
+        macro_name: hook_name,
+        macro_site: hook_site,
+        text: body,
+        span_map: composed_span_map.not_nil!,
+        child_tree: child_tree,
+        exp_tree: exp_tree_cst,
+        ns: ns,
+        depth: depth,
+      )
+      @skip_current_file = true if skipped
+    end
+
+    private def install_expansion(
+      *,
+      call_file : FileId,
+      call_range : TextRange,
+      macro_name : String,
+      macro_site : Site,
+      text : String,
+      span_map : Macros::SpanMap,
+      child_tree : Items::ItemTree,
+      exp_tree : Syntax::Tree,
+      ns : TypeId,
+      depth : Int32,
+    ) : Nil
+      exp = @def_map.expansions.add(
+        call_file,
+        call_range,
+        macro_name,
+        macro_site,
+        text,
+        span_map,
+        [] of Items::Item,
+        child_tree.fingerprint,
+      )
+      raw_ranges = {} of UInt64 => TextRange
+      item_files = {} of UInt64 => FileId
+      child_tree.items.each do |it|
+        map_item_spans(it, span_map, exp.id, raw_ranges, item_files)
+      end
+      exp.root_items.concat(child_tree.items)
+      walk_scope(
+        file: call_file,
+        ns: ns,
+        items: child_tree.items,
+        requires: child_tree.requires,
+        top_mixins: child_tree.mixins,
+        includes: nil,
+        include_orders: nil,
+        extends: nil,
+        extend_orders: nil,
+        macro_calls: child_tree.macro_calls,
+        inline_macros: child_tree.inline_macros,
+        owner_site: nil,
+        depth: depth + 1,
+        parent_span_map: span_map,
+        parent_tree: exp_tree,
         exp: exp,
         raw_ranges: raw_ranges,
         item_files: item_files,
@@ -1007,15 +1550,22 @@ module ClearLS::Semantics
       new_items : Array(Items::Item),
       old_scope_calls : Array(Items::MacroCall),
       new_scope_calls : Array(Items::MacroCall),
+      old_inlines : Array(Items::InlineMacro),
+      new_inlines : Array(Items::InlineMacro),
       ns : TypeId,
       old_dest : Array({Items::MacroCall, TypeId}),
       new_dest : Array(Items::MacroCall),
+      old_inline_dest : Array(Items::InlineMacro),
+      new_inline_dest : Array(Items::InlineMacro),
       old_to_new : Hash(UInt64, Items::Item),
     ) : Bool
       return false unless old_items.size == new_items.size && old_scope_calls.size == new_scope_calls.size
+      return false unless inline_macros_match?(old_inlines, new_inlines)
 
       old_scope_calls.each { |c| old_dest << {c, ns} }
       new_dest.concat(new_scope_calls)
+      old_inline_dest.concat(old_inlines)
+      new_inline_dest.concat(new_inlines)
 
       old_items.each_with_index do |old_it, i|
         new_it = new_items[i]
@@ -1031,12 +1581,25 @@ module ClearLS::Semantics
                                 new_it.children,
                                 old_it.macro_calls,
                                 new_it.macro_calls,
+                                old_it.inline_macros,
+                                new_it.inline_macros,
                                 child_ns,
                                 old_dest,
                                 new_dest,
+                                old_inline_dest,
+                                new_inline_dest,
                                 old_to_new,
                               )
         end
+      end
+      true
+    end
+
+    private def inline_macros_match?(old_ims : Array(Items::InlineMacro), new_ims : Array(Items::InlineMacro)) : Bool
+      return false unless old_ims.size == new_ims.size
+      old_ims.each_with_index do |old_im, i|
+        new_im = new_ims[i]
+        return false unless old_im.kind == new_im.kind && old_im.order == new_im.order && old_im.text_hash == new_im.text_hash
       end
       true
     end

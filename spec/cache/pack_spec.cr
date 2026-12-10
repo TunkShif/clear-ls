@@ -13,7 +13,8 @@ private def same!(a, b, path = "") : Nil
     fail "#{path}: size #{a.size} != #{b.size}" unless a.size == b.size
     a.each_with_index { |x, i| same!(x, b[i], "#{path}[#{i}]") }
   when Items::Item, Items::ItemTree, Items::Cond, Items::Param, Items::Signature,
-       Items::TypeHeader, Items::Require, Items::TopLevelMixin, Items::MacroCall
+       Items::TypeHeader, Items::Require, Items::TopLevelMixin, Items::MacroCall,
+       Items::InlineMacro
     fail "#{path}: #{a.class} != #{b.class}" unless a.class == b.class
     same_ivars!(a, b, path)
   else
@@ -141,6 +142,70 @@ describe Cache do
     same!(tree, back)
     back.fingerprint.should eq tree.fingerprint
     back.structural_fingerprint.should eq tree.structural_fingerprint
+  end
+
+  it "round-trips inline macros on the file and on a namespace" do
+    src = <<-CR
+      # Top loop.
+      @[Top]
+      {% for x in xs %}
+        def {{x.id}}; end
+      {% end %}
+      {{ gen }}
+      {% n = 1 %}
+      {% if compare_versions(Crystal::VERSION, "1") > 0 %}
+        class Newer; end
+      {% end %}
+      {% begin %}
+        %tmp
+        def from_begin; end
+      {% end %}
+
+      class Box
+        # Inner.
+        @[Inner]
+        {% for m in METHODS %}
+          def {{m.id}}; end
+        {% end %}
+        {% if flag?(:linux) && compare_versions(Crystal::VERSION, "1") > 0 %}
+          def linux_new; end
+        {% end %}
+      end
+      CR
+    tree = lower(src)
+    tree.inline_macros.map(&.kind).should eq [
+      Items::InlineKind::For,
+      Items::InlineKind::Expression,
+      Items::InlineKind::Statement,
+      Items::InlineKind::CondIf,
+      Items::InlineKind::Begin,
+    ]
+    top_for = tree.inline_macros[0]
+    top_for.doc.should eq "Top loop."
+    top_for.annotations.should eq ["Top"]
+    top_for.order.should eq 0_u32
+    tree.inline_macros[3].order.should be < tree.items.find { |i| i.name == "Newer" }.not_nil!.order
+
+    box = tree.items.find { |i| i.name == "Box" }.not_nil!
+    box.inline_macros.map(&.kind).should eq [Items::InlineKind::For, Items::InlineKind::CondIf]
+    box.inline_macros[0].doc.should eq "Inner."
+    box.inline_macros[0].annotations.should eq ["Inner"]
+    # Outer guards only: the unknown `flag? && compare_versions` lives in the
+    # source and on the static fallback, not on the CondIf's condition list.
+    box.inline_macros[1].conditions.should be_empty
+    linux_new = box.children.find { |i| i.name == "linux_new" }.not_nil!
+    linux_new.conditions[0].has_unknown?.should be_true
+    box.inline_macros[1].order.should be < linux_new.order
+
+    Cache::SCHEMA.should eq 6_u32
+    pack = round_trip({"/x/inline.cr" => tree})
+    back = pack.payload("/x/inline.cr").not_nil!.tree
+    same!(tree, back)
+    back.fingerprint.should eq tree.fingerprint
+    back.structural_fingerprint.should eq tree.structural_fingerprint
+    back.inline_macros[0].text_hash.should eq top_for.text_hash
+    back.inline_macros[0].range.should eq top_for.range
+    back.inline_macros[0].visibility.should eq Items::Visibility::Public
   end
 
   it "round-trips the indexed stdlib and this repository", tags: "slow" do

@@ -3548,7 +3548,7 @@ module ClearLS::Types
     # with `x` unknown is Int32, not the union of every overload's
     # return).
     private def builtin_return(res : CallResolution, recv : TyId, name : String, args : Array(TyId)) : TyId?
-      return nil unless res.candidates.all?(&.match.site.item.origin.compiler?)
+      return nil unless res.candidates.all? { |c| c.match.site.item.origin.compiler? || c.match.site.item.origin.macro? }
       primitive_op(recv, name, args) || generated_method(recv, name, args)
     end
 
