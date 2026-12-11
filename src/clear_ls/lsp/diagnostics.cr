@@ -104,7 +104,6 @@ module ClearLS::LSP
       @checked.reject! { |e| gone.call(e) }
       @entry_facts.reject! { |e, _| gone.call(e) }
       @entry_points.reject! { |d, _| d == root || d.starts_with?(prefix) }
-      @contexts.reject! { |k, _| gone.call(k.file) }
     end
 
     private def stop_compiler : Nil
@@ -203,13 +202,49 @@ module ClearLS::LSP
         Log.warn { "compiler facts: no methods under #{compile_dir(entry)} for #{entry} (path form mismatch?)" }
       end
       old = @entry_facts[entry]?
-      methods = parsed.methods || old.try(&.methods) || [] of Compiler::Exporter::MethodFact
+      idx = facts_index(entry)
+      methods = if parsed_methods = parsed.methods
+                  idx ? filter_project_methods(idx, parsed_methods) : parsed_methods
+                else
+                  old.try(&.methods) || [] of Compiler::Exporter::MethodFact
+                end
       ivars = parsed.ivars || old.try(&.ivars) || [] of Compiler::Exporter::IvarFact
       @entry_facts[entry] = Workspace::CompilerFacts.snapshot(methods, ivars)
-      idx = facts_index(entry)
       idx.try(&.local).try(&.write_facts(entry_facts_of(idx)))
       apply_entry_facts
       export_stdlib_facts if result.completed?
+    end
+
+    # Drops obvious plain handwritten source defs before snapshotting / header
+    # parsing, keeping anything inside a `MacroCall` or `InlineMacro` or whose
+    # indexed tree cannot be verified against the saved disk text.
+    private def filter_project_methods(
+      idx : Workspace::Index,
+      methods : Array(Compiler::Exporter::MethodFact),
+      digests : Hash(String, UInt64)? = nil,
+    ) : Array(Compiler::Exporter::MethodFact)
+      return methods if methods.empty?
+      Workspace::CompilerFacts.filter_source_defs(methods, ->(path : String) { filter_file_info(idx, path, digests) })
+    end
+
+    private def filter_file_info(
+      idx : Workspace::Index,
+      path : String,
+      digests : Hash(String, UInt64)?,
+    ) : {String, Items::ItemTree}?
+      entry = idx.entry_for_path?(path) || return nil
+      return nil if entry.items.recovered
+      return nil unless File.file?(path)
+      text = File.read(path)
+      if (state = @vfs.file?(VFS.uri_for(path))) && state.overlay? && state.text != text
+        return nil
+      end
+      if digests && (expected = digests[path]?) && StableHash.hash(text) != expected
+        return nil
+      end
+      {text, entry.items}
+    rescue IO::Error | File::Error
+      nil
     end
 
     # The index an entry point's facts belong to.
@@ -235,15 +270,24 @@ module ClearLS::LSP
       (only ? [only] : @indexes).each do |idx|
         restore_stdlib_facts(idx)
         saved = idx.local.try(&.read_facts) || next
-        saved.each { |e, f| (@entry_facts[e] = f) if facts_index(e).same?(idx) }
+        saved.each do |e, f|
+          next unless facts_index(e).same?(idx)
+          filtered = filter_project_methods(idx, f.methods, f.digests)
+          @entry_facts[e] = filtered.size == f.methods.size ? f : Workspace::CompilerFacts.new(filtered, f.ivars, f.digests)
+        end
         restored = true unless saved.empty?
       end
       apply_entry_facts if restored
     end
 
+    @facts_gen = 0
+
     # Sets each index's facts to the merge of its entries' facts.
+    # Headers are parsed on an isolated thread before installing the facts,
+    # so the request fiber does not block on header parsing in `Index#map_of`.
     private def apply_entry_facts : Nil
-      changed = false
+      gen = (@facts_gen += 1)
+      pending = [] of {Workspace::Index, Workspace::CompilerFacts}
       @indexes.each do |idx|
         mine = entry_facts_of(idx)
         digests = {} of String => UInt64
@@ -251,6 +295,31 @@ module ClearLS::LSP
         merged = Workspace::CompilerFacts.new(
           mine.values.flat_map(&.methods).uniq,
           mine.values.flat_map(&.ivars).uniq, digests)
+        next if idx.facts == merged
+        pending << {idx, merged}
+      end
+      return if pending.empty?
+
+      if pending.any? { |(_, merged)| !merged.methods.empty? }
+        done = Channel(Nil).new(1)
+        Fiber::ExecutionContext::Isolated.new("clear-ls-entry-facts") do
+          begin
+            pending.each { |(_, merged)| merged.prepare }
+          rescue ex
+            Log.error(exception: ex) { "preparing compiler facts failed" }
+          ensure
+            done.send(nil)
+          end
+        end
+        done.receive
+      else
+        pending.each { |(_, merged)| merged.prepare }
+      end
+      return unless @facts_gen == gen
+
+      changed = false
+      pending.each do |idx, merged|
+        next unless @indexes.includes?(idx)
         next if idx.facts == merged
         idx.facts = merged
         changed = true
@@ -289,8 +358,6 @@ module ClearLS::LSP
 
     # didSave / disk change of *uri*: everything checked before is stale.
     private def compiler_saved(uri : String) : Nil
-      # Failed context runs (e.g. the program did not compile) may succeed now.
-      @contexts.reject! { |_, v| v.nil? }
       entries = entries_for(uri) || return
       @checked.clear
       check_entries(entries)

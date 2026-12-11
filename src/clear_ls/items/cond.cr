@@ -6,6 +6,10 @@ module ClearLS::Items
   # `flag?` and boolean operators, e.g. `compare_versions(...)`).
   abstract class Cond
     abstract def eval(flags : Set(String)) : Bool?
+    # True when this condition (or any sub-condition) is not a pure `flag?`
+    # combination. Structural: `flag?(:x) && compare_versions(...)` is unknown
+    # even though eval is false when `x` is unset.
+    abstract def has_unknown? : Bool
     abstract def to_s(io : IO) : Nil
 
     class Flag < Cond
@@ -16,6 +20,10 @@ module ClearLS::Items
 
       def eval(flags : Set(String)) : Bool?
         flags.includes?(@name)
+      end
+
+      def has_unknown? : Bool
+        false
       end
 
       def to_s(io : IO) : Nil
@@ -32,6 +40,10 @@ module ClearLS::Items
       def eval(flags : Set(String)) : Bool?
         v = @inner.eval(flags)
         v.nil? ? nil : !v
+      end
+
+      def has_unknown? : Bool
+        @inner.has_unknown?
       end
 
       def to_s(io : IO) : Nil
@@ -53,6 +65,10 @@ module ClearLS::Items
         true
       end
 
+      def has_unknown? : Bool
+        @left.has_unknown? || @right.has_unknown?
+      end
+
       def to_s(io : IO) : Nil
         io << '(' << @left << " && " << @right << ')'
       end
@@ -72,6 +88,10 @@ module ClearLS::Items
         false
       end
 
+      def has_unknown? : Bool
+        @left.has_unknown? || @right.has_unknown?
+      end
+
       def to_s(io : IO) : Nil
         io << '(' << @left << " || " << @right << ')'
       end
@@ -85,6 +105,10 @@ module ClearLS::Items
 
       def eval(flags : Set(String)) : Bool?
         nil
+      end
+
+      def has_unknown? : Bool
+        true
       end
 
       def to_s(io : IO) : Nil

@@ -153,10 +153,8 @@ changing it. Grammar quirks are in
   Exporter `puts` output goes to stdout.
 - `--stdin-filename` replaces only the main file, so compiler results
   describe saved files.
-- `tool expand`/`tool context` ignore cursors in required files unless the
-  file is also passed as a source. `tool expand` never finds hook
-  expansions. `tool context` returns top-level variables for
-  uninstantiated defs.
+- `tool expand` ignores cursors in required files unless the file is also
+  passed as a source, and never finds hook expansions.
 - Macro variables don't survive between `{% %}` tags inside a def body, and
   naming a private type in macro code fails. Keep exporter logic in one
   tag.
@@ -176,6 +174,18 @@ changing it. Grammar quirks are in
   `items/item.cr`/`cond.cr`) needs the codec in `cache/pack.cr` updated;
   `spec/cache/pack_spec.cr` compares every ivar and fails if not. Bump
   `Cache::SCHEMA` for layout changes, and the patch version.
+- **Persistent expansion packs (`SCHEMA = 8`, `PackKind::Expansions`).**
+  Never write `FileId`, `TypeId`, or `ExpansionStore` IDs to disk:
+  `PersistedExpansionKey` and `PersistedSpanMap` use pack-relative paths,
+  with `nil` path encoding `DefMapBuilder::VIRTUAL_FILE_ID`. Only persist
+  depth-0 successful expansions whose `HostRead` log is empty or
+  `FlagRead`/`VersionRead`-only (never `PathRead` or `TypeMetaRead`) and
+  whose non-virtual paths all lie inside the same stdlib or shard pack root.
+- **`CompilerFacts.filter_source_defs` guardrails.** Never drop a method
+  fact when its file's `ItemTree` had parse recovery (`tree.recovered`) or
+  when the fact's byte offset falls inside any `MacroCall` (including
+  `block_range`) or `InlineMacro` range — those facts must reach `apply` for
+  full `declared?` and `attached_facts` matching.
 - Specs that reuse a project directory must not rewrite unchanged files:
   the local cache validates by mtime (`FeatureClient` writes only
   changed files).

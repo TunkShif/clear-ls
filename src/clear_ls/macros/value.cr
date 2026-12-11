@@ -1,0 +1,597 @@
+module ClearLS::Macros
+  # Nesting limit for `macro_to_s` and `value_equals?`. A cycle or a
+  # deeper tree fails closed instead of overflowing the stack.
+  MAX_WALK_DEPTH = 64
+
+  # Internal failure; caught by `Expander#expand`.
+  class Failed < Exception
+    getter range : TextRange?
+    getter in_caller : Bool
+
+    def initialize(message : String, @range : TextRange? = nil, @in_caller : Bool = false)
+      super(message)
+    end
+  end
+
+  # Fiber-local enough: macro formatting does not yield, and Crystal
+  # switches fibers only at yield points. Reset on the way out.
+  @@walk_depth = 0
+  @@walk_seen = Set(UInt64).new
+
+  def self.guard_container(value : Value, &) : Nil
+    if @@walk_depth >= MAX_WALK_DEPTH
+      raise Failed.new("macro value nesting exceeded #{MAX_WALK_DEPTH}")
+    end
+    id = value.object_id
+    if @@walk_seen.includes?(id)
+      raise Failed.new("cyclic macro value")
+    end
+    @@walk_seen.add(id)
+    @@walk_depth += 1
+    begin
+      yield
+    ensure
+      @@walk_depth -= 1
+      @@walk_seen.delete(id)
+      @@walk_seen.clear if @@walk_depth <= 0
+    end
+  end
+
+  # A macro-time value: either a plain literal or a wrapper around an
+  # unevaluated syntax node (compiler parlance: an ASTNode). `class_desc`
+  # gives the compiler class name used by `is_a?` and error messages.
+  abstract class Value
+    def truthy? : Bool
+      true
+    end
+
+    def to_s(io : IO) : Nil
+      macro_to_s(io)
+    end
+
+    abstract def macro_to_s(io : IO) : Nil
+    abstract def class_desc : String
+
+    def to_macro_id : String
+      to_s
+    end
+
+    # `is_a?` against compiler macro class names (see TYPE_PARENTS).
+    def is_a_type?(name : String) : Bool
+      desc : String? = class_desc
+      while desc
+        return true if desc == name
+        desc = TYPE_PARENTS[desc]?
+      end
+      false
+    end
+  end
+
+  class NopV < Value
+    def truthy? : Bool
+      false
+    end
+
+    def macro_to_s(io : IO) : Nil
+    end
+
+    def class_desc : String
+      "Nop"
+    end
+
+    def to_macro_id : String
+      ""
+    end
+  end
+
+  class NilV < Value
+    def truthy? : Bool
+      false
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << "nil"
+    end
+
+    def class_desc : String
+      "NilLiteral"
+    end
+
+    def to_macro_id : String
+      "nil"
+    end
+  end
+
+  class BoolV < Value
+    getter value : Bool
+
+    def initialize(@value : Bool)
+    end
+
+    def truthy? : Bool
+      @value
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << @value
+    end
+
+    def class_desc : String
+      "BoolLiteral"
+    end
+  end
+
+  class NumV < Value
+    getter num : Int64 | Float64
+    getter text : String
+
+    def initialize(@num : Int64 | Float64, @text : String = num.to_s)
+    end
+
+    def int? : Bool
+      @num.is_a?(Int64)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << @text
+    end
+
+    def class_desc : String
+      "NumberLiteral"
+    end
+  end
+
+  class CharV < Value
+    getter value : Char
+
+    def initialize(@value : Char)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      @value.inspect(io)
+    end
+
+    def class_desc : String
+      "CharLiteral"
+    end
+
+    def to_macro_id : String
+      @value.to_s
+    end
+  end
+
+  class StrV < Value
+    getter value : String
+
+    def initialize(@value : String)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      @value.inspect(io)
+    end
+
+    def class_desc : String
+      "StringLiteral"
+    end
+
+    def to_macro_id : String
+      @value
+    end
+  end
+
+  class SymV < Value
+    getter name : String
+
+    def initialize(@name : String)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << ':' << @name
+    end
+
+    def class_desc : String
+      "SymbolLiteral"
+    end
+
+    def to_macro_id : String
+      @name
+    end
+  end
+
+  class MacroIdV < Value
+    getter text : String
+    getter source_range : TextRange?
+
+    def initialize(@text : String, @source_range : TextRange? = nil)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << @text
+    end
+
+    def class_desc : String
+      "MacroId"
+    end
+  end
+
+  class RegexV < Value
+    getter text : String
+
+    def initialize(@text : String)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << @text
+    end
+
+    def class_desc : String
+      "RegexLiteral"
+    end
+  end
+
+  class ArrV < Value
+    getter elems : Array(Value)
+
+    # The `of T` element type, kept as syntax (a converted/evaluated node
+    # value, never resolved through the host).
+    property of : Value?
+
+    def initialize(@elems : Array(Value), @of : Value? = nil)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      Macros.guard_container(self) do
+        io << '['
+        @elems.each_with_index do |e, i|
+          io << ", " if i > 0
+          e.macro_to_s(io)
+        end
+        io << ']'
+        if of = @of
+          io << " of "
+          of.macro_to_s(io)
+        end
+      end
+    end
+
+    def class_desc : String
+      "ArrayLiteral"
+    end
+  end
+
+  class TupV < Value
+    getter elems : Array(Value)
+
+    def initialize(@elems : Array(Value))
+    end
+
+    def macro_to_s(io : IO) : Nil
+      Macros.guard_container(self) do
+        io << '{'
+        @elems.each_with_index do |e, i|
+          io << ", " if i > 0
+          e.macro_to_s(io)
+        end
+        io << '}'
+      end
+    end
+
+    def class_desc : String
+      "TupleLiteral"
+    end
+  end
+
+  # A key/value pair of a HashV (classes, not tuples: tuples of virtual
+  # types trip a Crystal 1.22 codegen bug).
+  class PairV
+    getter key : Value
+    getter value : Value
+
+    def initialize(@key : Value, @value : Value)
+    end
+  end
+
+  # A named entry of a NTupV.
+  class NamedV
+    getter name : String
+    getter value : Value
+
+    def initialize(@name : String, @value : Value)
+    end
+  end
+
+  class HashV < Value
+    getter entries : Array(PairV)
+
+    # The `of K => V` declared types, kept as syntax like `ArrV#of`.
+    property of : PairV?
+
+    def initialize(@entries : Array(PairV), @of : PairV? = nil)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      Macros.guard_container(self) do
+        io << '{'
+        @entries.each_with_index do |e, i|
+          io << ", " if i > 0
+          e.key.macro_to_s(io)
+          io << " => "
+          e.value.macro_to_s(io)
+        end
+        io << '}'
+        if of = @of
+          io << " of "
+          of.key.macro_to_s(io)
+          io << " => "
+          of.value.macro_to_s(io)
+        end
+      end
+    end
+
+    def class_desc : String
+      "HashLiteral"
+    end
+  end
+
+  class NTupV < Value
+    getter entries : Array(NamedV)
+
+    def initialize(@entries : Array(NamedV))
+    end
+
+    def macro_to_s(io : IO) : Nil
+      Macros.guard_container(self) do
+        io << '{'
+        @entries.each_with_index do |e, i|
+          io << ", " if i > 0
+          io << e.name << ": "
+          e.value.macro_to_s(io)
+        end
+        io << '}'
+      end
+    end
+
+    def class_desc : String
+      "NamedTupleLiteral"
+    end
+  end
+
+  class RangeV < Value
+    getter from : Value
+    getter to : Value
+    getter exclusive : Bool
+
+    def initialize(@from : Value, @to : Value, @exclusive : Bool)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      Macros.guard_container(self) do
+        @from.macro_to_s(io)
+        io << (@exclusive ? "..." : "..")
+        @to.macro_to_s(io)
+      end
+    end
+
+    def class_desc : String
+      "RangeLiteral"
+    end
+
+    # Expands to the covered elements (Int or Char ranges only), like the
+    # compiler's `interpret_to_range`.
+    def to_a : Array(Value)?
+      f, t = @from, @to
+      if f.is_a?(NumV) && t.is_a?(NumV) && f.int? && t.int?
+        fi = f.num.as(Int64)
+        ti = t.num.as(Int64) - (@exclusive ? 1 : 0)
+        return [] of Value if ti < fi
+        (fi..ti).map { |i| NumV.new(i).as(Value) }
+      elsif f.is_a?(CharV) && t.is_a?(CharV)
+        fi = f.value.ord
+        ti = t.value.ord - (@exclusive ? 1 : 0)
+        return [] of Value if ti < fi
+        (fi..ti).map { |i| CharV.new(i.chr).as(Value) }
+      else
+        nil
+      end
+    end
+  end
+
+  # A wrapper for any other CST node (Call, Var, Path, Def, Assign, ...).
+  class NodeV < Value
+    getter node : Syntax::Node
+    getter desc : String
+
+    def initialize(@node : Syntax::Node, @desc : String)
+    end
+
+    def source_range : TextRange
+      @node.range
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << @node.text
+    end
+
+    def class_desc : String
+      @desc
+    end
+  end
+
+  # A type known to the host (the compiler's `TypeNode` receiver). The
+  # macros layer knows nothing about the type system: the host implements
+  # name printing, equality, and the TypeNode method set through `call`,
+  # which returns nil for an unsupported method.
+  abstract class TypeRef
+    abstract def to_s(io : IO) : Nil
+    abstract def ==(other : TypeRef) : Bool
+    abstract def call(method : String, args : Array(Value), named : Array(NamedV),
+                      block : CallBlock?, interp : Interpreter) : Value?
+  end
+
+  class TypeNodeV < Value
+    getter ref : TypeRef
+
+    def initialize(@ref : TypeRef)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      @ref.to_s(io)
+    end
+
+    def class_desc : String
+      "TypeNode"
+    end
+  end
+
+  # The compiler's macro class hierarchy (`@macro_types` in
+  # crystal/macros/types.cr + `NonGenericMacroType` subclasses), used for
+  # `is_a?`. Names not present here are not valid `is_a?` arguments.
+  TYPE_PARENTS = {
+    "ASTNode"             => nil,
+    "TypeNode"            => "ASTNode",
+    "Annotation"          => "ASTNode",
+    "BinaryOp"            => "ASTNode",
+    "And"                 => "BinaryOp",
+    "Or"                  => "BinaryOp",
+    "UnaryExpression"     => "ASTNode",
+    "Not"                 => "UnaryExpression",
+    "PointerOf"           => "UnaryExpression",
+    "SizeOf"              => "UnaryExpression",
+    "InstanceSizeOf"      => "UnaryExpression",
+    "AlignOf"             => "UnaryExpression",
+    "InstanceAlignOf"     => "UnaryExpression",
+    "OffsetOf"            => "UnaryExpression",
+    "UninitializedVar"    => "UnaryExpression",
+    "ReadInstanceVar"     => "UnaryExpression",
+    "Splat"               => "UnaryExpression",
+    "DoubleSplat"         => "UnaryExpression",
+    "ControlExpression"   => "ASTNode",
+    "Return"              => "ControlExpression",
+    "Break"               => "ControlExpression",
+    "Next"                => "ControlExpression",
+    "External"            => "ASTNode",
+    "Def"                 => "External",
+    "Expressions"         => "ASTNode",
+    "Arg"                 => "ASTNode",
+    "ArrayLiteral"        => "ASTNode",
+    "Asm"                 => "ASTNode",
+    "AsmOperand"          => "ASTNode",
+    "Assign"              => "ASTNode",
+    "Block"               => "ASTNode",
+    "BoolLiteral"         => "ASTNode",
+    "Call"                => "ASTNode",
+    "Case"                => "ASTNode",
+    "Cast"                => "ASTNode",
+    "CharLiteral"         => "ASTNode",
+    "ClassDef"            => "ASTNode",
+    "ClassVar"            => "ASTNode",
+    "EnumDef"             => "ASTNode",
+    "ExceptionHandler"    => "ASTNode",
+    "Generic"             => "ASTNode",
+    "Global"              => "ASTNode",
+    "HashLiteral"         => "ASTNode",
+    "If"                  => "ASTNode",
+    "ImplicitObj"         => "ASTNode",
+    "Include"             => "ASTNode",
+    "InstanceVar"         => "ASTNode",
+    "LibDef"              => "ASTNode",
+    "MacroExpression"     => "ASTNode",
+    "MacroFor"            => "ASTNode",
+    "MacroId"             => "ASTNode",
+    "MacroIf"             => "ASTNode",
+    "MacroLiteral"        => "ASTNode",
+    "MacroVar"            => "ASTNode",
+    "MacroVerbatim"       => "ASTNode",
+    "MagicConstant"       => "ASTNode",
+    "Metaclass"           => "ASTNode",
+    "ModuleDef"           => "ASTNode",
+    "MultiAssign"         => "ASTNode",
+    "NamedArgument"       => "ASTNode",
+    "NamedTupleLiteral"   => "ASTNode",
+    "NilLiteral"          => "ASTNode",
+    "NilableCast"         => "ASTNode",
+    "Nop"                 => "ASTNode",
+    "NumberLiteral"       => "ASTNode",
+    "OpAssign"            => "ASTNode",
+    "Out"                 => "ASTNode",
+    "Path"                => "ASTNode",
+    "ProcLiteral"         => "ASTNode",
+    "ProcNotation"        => "ASTNode",
+    "ProcPointer"         => "ASTNode",
+    "RangeLiteral"        => "ASTNode",
+    "RegexLiteral"        => "ASTNode",
+    "Require"             => "ASTNode",
+    "Rescue"              => "ASTNode",
+    "Self"                => "ASTNode",
+    "Select"              => "ASTNode",
+    "StringInterpolation" => "ASTNode",
+    "StringLiteral"       => "ASTNode",
+    "SymbolLiteral"       => "ASTNode",
+    "TupleLiteral"        => "ASTNode",
+    "TypeDeclaration"     => "ASTNode",
+    "TypeDef"             => "ASTNode",
+    "TypeOf"              => "ASTNode",
+    "Underscore"          => "ASTNode",
+    "Union"               => "ASTNode",
+    "Var"                 => "ASTNode",
+    "VisibilityModifier"  => "ASTNode",
+    "When"                => "ASTNode",
+    "While"               => "ASTNode",
+    "Yield"               => "ASTNode",
+  } of String => String?
+
+  KNOWN_TYPES = Set(String).new(TYPE_PARENTS.keys)
+
+  # Structural equality for `==`/`!=`/`includes?`: literals by value, node
+  # wrappers by source text.
+  def self.value_equals?(a : Value, b : Value, depth : Int32 = 0) : Bool
+    if depth > MAX_WALK_DEPTH
+      raise Failed.new("cyclic or deeply nested macro value")
+    end
+    case {a, b}
+    when {NopV, NopV}, {NilV, NilV}
+      true
+    when {BoolV, BoolV}
+      a.value == b.value
+    when {NumV, NumV}
+      a.num == b.num
+    when {CharV, CharV}
+      a.value == b.value
+    when {StrV, StrV}
+      a.value == b.value
+    when {SymV, SymV}
+      a.name == b.name
+    when {MacroIdV, MacroIdV}
+      a.text == b.text
+    when {RegexV, RegexV}
+      a.text == b.text
+    when {ArrV, ArrV}
+      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) } &&
+        of_equals?(a.of, b.of, depth)
+    when {TupV, TupV}
+      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) }
+    when {HashV, HashV}
+      a.entries.size == b.entries.size &&
+        a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key, depth + 1) && value_equals?(e1.value, e2.value, depth + 1) } &&
+        of_equals?(a.of.try(&.key), b.of.try(&.key), depth) &&
+        of_equals?(a.of.try(&.value), b.of.try(&.value), depth)
+    when {TypeNodeV, TypeNodeV}
+      a.ref == b.ref
+    when {NTupV, NTupV}
+      a.entries.size == b.entries.size &&
+        a.entries.zip(b.entries).all? { |e1, e2| e1.name == e2.name && value_equals?(e1.value, e2.value, depth + 1) }
+    when {RangeV, RangeV}
+      value_equals?(a.from, b.from, depth + 1) && value_equals?(a.to, b.to, depth + 1) && a.exclusive == b.exclusive
+    else
+      a.class_desc == b.class_desc && a.to_s == b.to_s
+    end
+  end
+
+  private def self.of_equals?(a : Value?, b : Value?, depth : Int32) : Bool
+    if a.nil? || b.nil?
+      a.nil? && b.nil?
+    else
+      value_equals?(a, b, depth + 1)
+    end
+  end
+end

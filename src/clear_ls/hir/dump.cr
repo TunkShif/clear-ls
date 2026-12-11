@@ -31,6 +31,7 @@ module ClearLS::HIR
       e.children.each { |c| expr(body, c, index, depth + 1, io) }
       e.named_args.each { |(n, v)| io << "  " * (depth + 1) << n << ":\n"; expr(body, v, index, depth + 2, io) }
       e.block.try { |b| io << "  " * (depth + 1) << "block:\n"; expr(body, b, index, depth + 2, io) }
+      e.type_ofs.each { |t| io << "  " * (depth + 1) << "typeofs:\n"; expr(body, t, index, depth + 2, io) }
     end
   end
 end

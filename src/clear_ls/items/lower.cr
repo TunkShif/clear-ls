@@ -47,23 +47,59 @@ module ClearLS::Items
       "struct" => ItemKind::Struct, "enum" => ItemKind::Enum, "lib" => ItemKind::Lib,
     }
 
-    def self.lower(tree : Syntax::Tree) : ItemTree
-      new(tree).run
+    # *owner_kind* is the namespace a fragment is being installed into.
+    # `nil` is a real file (or a top-level expansion): `@x`, assigned
+    # ivars, bare enum members, and `forward_missing_to` at the root are
+    # dropped. A class/struct/module/enum/lib fragment keeps them, while
+    # root `include` / `extend` still land in `ItemTree#mixins`.
+    def self.lower(tree : Syntax::Tree, owner_kind : ItemKind? = nil) : ItemTree
+      new(tree, owner_kind).run
     end
 
     @requires = [] of Require
     @recovered = false
     @conds = [] of Cond
     @mixins = [] of TopLevelMixin
+    @macro_calls = [] of MacroCall
+    @inline_macros = [] of InlineMacro
+    @order_stack = [0_u32]
     @parser : Syntax::Parser? = nil
+    @fragment_owner : ItemKind? = nil
 
-    def initialize(@tree : Syntax::Tree)
+    def initialize(@tree : Syntax::Tree, @fragment_owner : ItemKind? = nil)
+    end
+
+    # True when *owner* is a type item, or this tree is a fragment being
+    # installed into a type (`@fragment_owner`).
+    private def in_type_body?(owner : Item?) : Bool
+      !owner.nil? || !@fragment_owner.nil?
+    end
+
+    private def in_enum_body?(owner : Item?) : Bool
+      if o = owner
+        o.kind.enum?
+      else
+        @fragment_owner.try(&.enum?) || false
+      end
     end
 
     def run : ItemTree
       items = [] of Item
       lower_top(@tree.root, items)
-      ItemTree.new(items, @requires, @recovered, @mixins)
+      ItemTree.new(items, @requires, @recovered, @mixins, @macro_calls, @inline_macros)
+    end
+
+    private def next_order : UInt32
+      v = @order_stack[-1]
+      @order_stack[-1] = v + 1_u32
+      v
+    end
+
+    private def with_child_scope(&)
+      @order_stack.push(0_u32)
+      yield
+    ensure
+      @order_stack.pop
     end
 
     # The file's top level. `{% skip_file %}` (compiler macro: the rest
@@ -81,9 +117,13 @@ module ClearLS::Items
         end
         next if node.kind.comment?
         start = dest.size
+        mc_start = @macro_calls.size
+        im_start = @inline_macros.size
         lower_stmt(node, dest, nil, Visibility::Public)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
+          @macro_calls[mc_start..].each(&.annotations.concat(pending_annotations))
+          @inline_macros[im_start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
         end
         if skip = skip_file_cond(node)
@@ -139,7 +179,9 @@ module ClearLS::Items
     # Annotations left pending at the end are returned (none are lost when
     # *pending_annotations* is passed on to the next macro piece).
     private def lower_body(body : Syntax::Node, dest : Array(Item), owner : Item?,
-                           pending_annotations = [] of String) : Array(String)
+                           pending_annotations = [] of String, vis : Visibility = Visibility::Public) : Array(String)
+      macro_dest = owner ? owner.macro_calls : @macro_calls
+      inline_dest = owner ? owner.inline_macros : @inline_macros
       body.named_children.each do |node|
         if node.kind.annotation_node?
           pending_annotations << annotation_text(node)
@@ -147,12 +189,17 @@ module ClearLS::Items
         end
         next if node.kind.comment?
         start = dest.size
-        lower_stmt(node, dest, owner, Visibility::Public)
+        mc_start = macro_dest.size
+        im_start = inline_dest.size
+        lower_stmt(node, dest, owner, vis)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
+          macro_dest[mc_start..].each(&.annotations.concat(pending_annotations))
+          inline_dest[im_start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
         end
       end
+      prune_covered_expressions(dest, inline_dest)
       pending_annotations
     end
 
@@ -174,9 +221,9 @@ module ClearLS::Items
       when .method_def?, .abstract_method_def?
         d = lower_def(node, ItemKind::Def, vis, is_abstract: kind.abstract_method_def?)
         dest << d
-        if owner && (sig = d.signature) && kind.method_def?
+        if in_type_body?(owner) && (sig = d.signature) && kind.method_def?
           name = sig.receiver ? "self.#{d.name}" : d.name
-          dest.concat(assigned_ivars(node, sig, name))
+          dest.concat(assigned_ivars(node, sig, name, d.order))
         end
         # Crystal forbids `def` inside `def`, so one there means error
         # recovery attached following defs to an unterminated body.
@@ -195,7 +242,7 @@ module ClearLS::Items
         end
       when .constant?
         # Bare constant in an enum body is a member.
-        if owner.try(&.kind.enum?)
+        if in_enum_body?(owner)
           dest << item(ItemKind::Constant, node.text, node, node, vis)
         end
       when .alias_node?
@@ -218,7 +265,7 @@ module ClearLS::Items
         end
       when .type_declaration?
         var = node.field(Syntax::Field::Var)
-        if var && owner && (var.kind.instance_var? || var.kind.class_var?)
+        if var && in_type_body?(owner) && (var.kind.instance_var? || var.kind.class_var?)
           k = var.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
           dest << item(k, var.text, node, var, vis, detail: node.field_text(Syntax::Field::Type))
         end
@@ -226,40 +273,77 @@ module ClearLS::Items
         # `@x = 1` / `@@x = 0` in a type body: an ivar/cvar with an initial
         # value (typed from the value text later).
         lhs = node.field(Syntax::Field::Lhs)
-        if lhs && owner && (lhs.kind.instance_var? || lhs.kind.class_var?)
+        if lhs && in_type_body?(owner) && (lhs.kind.instance_var? || lhs.kind.class_var?)
           k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
           dest << item(k, lhs.text, node, lhs, vis, detail: node.field_text(Syntax::Field::Rhs), initializer: true)
         end
       when .include?, .extend?
         if target = node.named_children.find { |c| !c.kind.error? && !c.kind.comment? }
+          ord = next_order
+          # Root includes of a fragment stay on the tree (`walk_scope`
+          # installs them on the caller's namespace). Nested includes
+          # belong to the type item that contains them.
           if owner
-            (kind.include? ? owner.includes : owner.extends) << target.text
+            owner.mixins << Mixin.new(target.text, kind.extend?, node.range, @conds.dup, order: ord)
           else
-            @mixins << TopLevelMixin.new(target.text, kind.extend?, node.range, @conds.dup)
+            @mixins << TopLevelMixin.new(target.text, kind.extend?, node.range, @conds.dup, order: ord)
           end
         end
       when .require?
         if str = node.named_child(0)
-          @requires << Require.new(string_value(str), node.range, @conds.dup)
+          @requires << Require.new(string_value(str), node.range, @conds.dup, order: next_order)
         end
       when .call?
-        lower_macro_call(node, dest, owner, vis)
+        lower_call_stmt(node, dest, owner, vis)
+      when .index_call?
+        lower_index_call_stmt(node, owner, vis)
+      when .identifier?
+        lower_bare_macro_call(node, owner, vis)
+      when .macro_for?
+        record_inline(InlineKind::For, node, owner, vis)
+      when .macro_expression?
+        # A standalone `{{ ... }}` is a declaration-level expression, including
+        # one inside a reparsed flag-known `{% if %}` branch (that branch is a
+        # different `Syntax::Tree`, but `parse_ranges` keeps the original byte
+        # offsets). A splice such as `def {{name.id}}` is the method name, or
+        # a fragment a broken reparse leaves under an ERROR node; it belongs
+        # to the enclosing declaration, not a second expression.
+        record_inline(InlineKind::Expression, node, owner, vis) if standalone_macro_expression?(node)
+      when .macro_statement?
+        # Top-level `{% skip_file %}` and pure-flag `{% skip_file if flag?(:x) %}`
+        # are already applied by `lower_top`. An unknown guard (`compare_versions`)
+        # is recorded so it can be evaluated dynamically. Type-body `{% %}` is
+        # always recorded: `skip_file` only ends a file at the top level.
+        record_inline(InlineKind::Statement, node, owner, vis) unless static_top_level_skip?(node, owner)
       when .macro_if?, .macro_unless?
+        # Unknown `{% if %}` is recorded before its static fallback items, so a
+        # later pass can expand it and skip those items when expansion works.
+        record_inline(InlineKind::CondIf, node, owner, vis) if macro_if_has_unknown?(node)
         lower_macro_if(node, dest, owner, vis)
       when .macro_begin?
-        # `{% begin %} … {% end %}`: an unconditional macro block.
+        if (body = node.field(Syntax::Field::Body)) && contains_dynamic_macro?(body)
+          record_inline(InlineKind::Begin, node, owner, vis)
+        end
         node.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
+      when .begin?
+        # Plain `begin ... end` (also emitted by `{{ yield }}` around macro
+        # block bodies). Exception-handling `begin ... rescue/ensure ... end`
+        # is runtime control flow where Crystal forbids declarations.
+        unless node.field(Syntax::Field::Rescue) || node.field(Syntax::Field::Else) || node.field(Syntax::Field::Ensure)
+          node.field(Syntax::Field::Body).try { |b| lower_body(b, dest, owner, vis: vis) }
+        end
       when .error?
         @recovered = true
         lower_error(node, dest, owner, vis)
       when .expressions?
-        node.named_children.each { |c| lower_stmt(c, dest, owner, vis) }
+        lower_body(node, dest, owner, vis: vis)
       end
     end
 
     # -- types --------------------------------------------------------------
 
     private def lower_type(node : Syntax::Node, kind : ItemKind, vis : Visibility, owner : Item?) : Item
+      ord = next_order
       name_node = node.field(Syntax::Field::Name)
       path_text = name_node.try(&.text) || ""
       params = [] of String
@@ -283,11 +367,13 @@ module ClearLS::Items
         node.field_text(Syntax::Field::Superclass), is_abstract,
         kind.enum? ? node.field_text(Syntax::Field::Type) : nil)
       result = Item.new(kind, path.last, node.range, (name_node || node).range,
-        visibility: vis, doc: doc_for(node), conditions: @conds.dup, header: header)
-      if body = node.field(Syntax::Field::Body)
-        lower_body(body, result.children, result)
+        visibility: vis, doc: doc_for(node), conditions: @conds.dup, header: header, order: ord)
+      with_child_scope do
+        if body = node.field(Syntax::Field::Body)
+          lower_body(body, result.children, result)
+        end
+        enum_predicates(node, result) if kind.enum?
       end
-      enum_predicates(node, result) if kind.enum?
       result
     end
 
@@ -317,7 +403,7 @@ module ClearLS::Items
 
     private def predicate(name : String, at : TextRange, conditions : Array(Cond)) : Item
       sig = Signature.new([] of Param, "Bool", [] of String, nil, false, false, nil)
-      Item.new(ItemKind::Def, name, at, at, origin: Origin::Macro, conditions: conditions.dup, signature: sig)
+      Item.new(ItemKind::Def, name, at, at, origin: Origin::Macro, conditions: conditions.dup, signature: sig, order: next_order)
     end
 
     # -- defs, macros, funs --------------------------------------------------
@@ -326,7 +412,7 @@ module ClearLS::Items
     # ivar items of the owner (type_inference.md: the compiler types
     # undeclared ivars from these syntactic forms). Nested blocks count;
     # nested defs and type bodies don't.
-    private def assigned_ivars(def_node : Syntax::Node, sig : Signature, def_name : String) : Array(Item)
+    private def assigned_ivars(def_node : Syntax::Node, sig : Signature, def_name : String, order : UInt32) : Array(Item)
       found = [] of Item
       # `def initialize(@x : T, @y = v)`: params that assign ivars (any def).
       def_node.field(Syntax::Field::Params).try &.named_children.each do |p|
@@ -342,7 +428,7 @@ module ClearLS::Items
                  end
         k = iv.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
         found << Item.new(k, iv.text, p.range, iv.range, origin: Origin::Param, doc: def_name,
-          conditions: @conds.dup, detail: detail)
+          conditions: @conds.dup, detail: detail, order: order)
       end
       body = def_node.field(Syntax::Field::Body) || return found
       params = sig.params.to_h { |p| {p.name || "", p} }
@@ -364,13 +450,13 @@ module ClearLS::Items
           end
           k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
           found << Item.new(k, lhs.text, n.range, lhs.range, origin: Origin::Assigned, doc: def_name,
-            conditions: @conds.dup, detail: text)
+            conditions: @conds.dup, detail: text, order: order)
         end
         # `LibX.f(out @x)` (rule 7): assigned, but typed by compiler facts
         # only; recorded with an untypeable value.
         if n.kind.out? && (iv = n.named_child(0)) && iv.kind.instance_var?
           found << Item.new(ItemKind::InstanceVar, iv.text, n.range, iv.range, origin: Origin::Assigned, doc: def_name,
-            conditions: @conds.dup, detail: "?")
+            conditions: @conds.dup, detail: "?", order: order)
         end
         true
       end
@@ -392,8 +478,13 @@ module ClearLS::Items
       free_vars = node.field(Syntax::Field::Forall).try(&.named_children.map(&.text)) || [] of String
       sig = Signature.new(params, node.field_text(Syntax::Field::Type), free_vars, receiver,
         is_abstract, variadic, node.field_text(Syntax::Field::RealName))
+      body_hash = 0_u64
+      if kind.macro?
+        body_hash = StableHash.hash(node.field(Syntax::Field::Body).try(&.text) || "")
+      end
       Item.new(kind, name_node.try(&.text) || "?", node.range, (name_node || node).range,
-        visibility: vis, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig)
+        visibility: vis, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig,
+        order: next_order, body_hash: body_hash)
     end
 
     private def lower_param(p : Syntax::Node) : Param
@@ -411,12 +502,156 @@ module ClearLS::Items
         p.field_text(Syntax::Field::Type), p.field_text(Syntax::Field::Default), p.range)
     end
 
-    # -- known macro calls ----------------------------------------------------
+    # -- declaration-level macro calls ----------------------------------------
 
-    private def lower_macro_call(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
-      return if node.field(Syntax::Field::Receiver)
-      method = node.field_text(Syntax::Field::Method) || return
+    private def valid_macro_call_name?(name : String) : Bool
+      return true if name == "[]" || name == "[]?"
+      first = name[0]? || return false
+      first.letter? || first == '_'
+    end
+
+    private def constant_receiver?(recv : Syntax::Node?) : Bool
+      return true if recv.nil?
+      recv.kind.constant? || recv.kind.generic_instance_type?
+    end
+
+    private def lower_call_stmt(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
+      recv = node.field(Syntax::Field::Receiver)
+      return unless constant_receiver?(recv)
+      method_node = node.field(Syntax::Field::Method) || return
+      method_name = method_node.text
+      return unless valid_macro_call_name?(method_name)
+
+      ord = next_order
+      builtin = recv.nil? && lower_builtin_call(node, dest, owner, vis, ord)
+      block = node.field(Syntax::Field::Block)
+      pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
+
+      macro_dest = owner ? owner.macro_calls : @macro_calls
+      macro_dest << MacroCall.new(
+        receiver: recv.try(&.text),
+        name: method_name,
+        range: node.range,
+        name_range: method_node.range,
+        block_range: block.try(&.range),
+        has_block: !block.nil? || has_block_arg,
+        pos_count: pos_count,
+        named_keys: named_keys,
+        has_splat: has_splat,
+        has_double_splat: has_double_splat,
+        visibility: vis,
+        doc: doc_for(node),
+        annotations: [] of String,
+        conditions: @conds.dup,
+        text_hash: StableHash.hash(node.text),
+        order: ord,
+        builtin: builtin
+      )
+    end
+
+    private def lower_index_call_stmt(node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
+      recv = node.field(Syntax::Field::Receiver) || return
+      return unless recv.kind.constant? || recv.kind.generic_instance_type?
+      close = node.children.reverse_each.find { |c| !c.named? && c.type.starts_with?(']') }
+      name = "[]#{close.try(&.type.lchop(']'))}"
+      return unless name == "[]" || name == "[]?"
+
+      method_node = node.field(Syntax::Field::Method)
+      block = node.field(Syntax::Field::Block)
+      pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
+
+      macro_dest = owner ? owner.macro_calls : @macro_calls
+      macro_dest << MacroCall.new(
+        receiver: recv.text,
+        name: name,
+        range: node.range,
+        name_range: (method_node || node).range,
+        block_range: block.try(&.range),
+        has_block: !block.nil? || has_block_arg,
+        pos_count: pos_count,
+        named_keys: named_keys,
+        has_splat: has_splat,
+        has_double_splat: has_double_splat,
+        visibility: vis,
+        doc: doc_for(node),
+        annotations: [] of String,
+        conditions: @conds.dup,
+        text_hash: StableHash.hash(node.text),
+        order: next_order,
+        builtin: false
+      )
+    end
+
+    private def lower_bare_macro_call(node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
+      name = node.text
+      return unless valid_macro_call_name?(name)
+      macro_dest = owner ? owner.macro_calls : @macro_calls
+      macro_dest << MacroCall.new(
+        receiver: nil,
+        name: name,
+        range: node.range,
+        name_range: node.range,
+        block_range: nil,
+        has_block: false,
+        pos_count: 0,
+        named_keys: [] of String,
+        has_splat: false,
+        has_double_splat: false,
+        visibility: vis,
+        doc: doc_for(node),
+        annotations: [] of String,
+        conditions: @conds.dup,
+        text_hash: StableHash.hash(node.text),
+        order: next_order,
+        builtin: false
+      )
+    end
+
+    private def extract_call_args(node : Syntax::Node, recv : Syntax::Node?, method_node : Syntax::Node?,
+                                  block : Syntax::Node?) : {Int32, Array(String), Bool, Bool, Bool}
+      pos_count = 0
+      named_keys = [] of String
+      has_splat = false
+      has_double_splat = false
+      has_block_arg = false
+
+      arg_nodes = if args_node = node.field(Syntax::Field::Arguments)
+                    args_node.named_children
+                  else
+                    node.named_children.reject do |c|
+                      c == recv || c == method_node || c == block || (node.kind.index_call? && c.kind.operator?)
+                    end
+                  end
+
+      arg_nodes.each do |c|
+        # The grammar represents `private macro_name` as a call with a
+        # zero-width missing argument, but Crystal calls it with no args.
+        next if c.kind.comment? || c.missing?
+        if c.kind.named_expr?
+          key = c.field(Syntax::Field::Name) || c.named_child(0)
+          key_text = key ? (key.kind.string_node? ? string_value(key) : key.text) : ""
+          named_keys << key_text
+        elsif c.kind.splat?
+          has_splat = true
+        elsif c.kind.double_splat?
+          has_double_splat = true
+        elsif c.kind.block_argument?
+          has_block_arg = true
+        else
+          pos_count += 1
+        end
+      end
+
+      {pos_count, named_keys, has_splat, has_double_splat, has_block_arg}
+    end
+
+    # -- built-in accessor calls (fast path) --------------------------------
+
+    private def lower_builtin_call(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility, order : UInt32) : Bool
+      return false if node.field(Syntax::Field::Receiver)
+      method = node.field_text(Syntax::Field::Method) || return false
       args = node.field(Syntax::Field::Arguments).try(&.named_children) || [] of Syntax::Node
+      before = dest.size
 
       if spec = ACCESSORS[method]?
         class_level = method.starts_with?("class_")
@@ -428,36 +663,48 @@ module ClearLS::Items
           receiver = class_level ? "self" : nil
           if spec[:getter]
             # `getter! x : T` defines `x : T` (raises on nil) and `x? : T?`.
-            getters = spec[:suffix] == "!" ? [{name, type}, {name + "?", type.try { |t| "#{t}?" }}] : [{name + spec[:suffix], type}]
+            getters = if spec[:suffix] == "!"
+                        nilable_type = type.try { |t| t.ends_with?('?') ? t : "#{t}?" }
+                        [{name, type}, {name + "?", nilable_type}]
+                      else
+                        [{name + spec[:suffix], type}]
+                      end
             getters.each do |(gname, gtype)|
               sig = Signature.new([] of Param, gtype, [] of String, receiver, false, false, nil)
               dest << Item.new(ItemKind::Def, gname, node.range, name_range,
-                visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig)
+                visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig, order: order)
             end
           end
           if spec[:setter]
             param = Param.new(ParamKind::Positional, name, nil, type, nil, name_range)
             sig = Signature.new([param], nil, [] of String, receiver, false, false, nil)
             dest << Item.new(ItemKind::Def, name + "=", node.range, name_range,
-              visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig)
+              visibility: vis, origin: Origin::Macro, doc: doc_for(node, ditto: true), conditions: @conds.dup, signature: sig, order: order)
           end
-          if owner
+          if in_type_body?(owner)
             ivar = (class_level ? "@@" : "@") + name
+            ivar_detail = if spec[:suffix] == "!" && type
+                            type.ends_with?('?') ? type : "#{type}?"
+                          else
+                            type || default
+                          end
             dest << Item.new(class_level ? ItemKind::ClassVar : ItemKind::InstanceVar, ivar, node.range, name_range,
-              visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: type || default,
-              initializer: type.nil? && !default.nil?)
+              visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: ivar_detail,
+              initializer: type.nil? && !default.nil?, order: order)
           end
         end
       elsif method == "record" && (name_node = args.first?) && name_node.kind.constant?
-        lower_record(node, name_node, args[1..], dest, vis)
-      elsif method == "forward_missing_to" && owner && args.size == 1
+        lower_record(node, name_node, args[1..], dest, vis, order)
+      elsif method == "forward_missing_to" && in_type_body?(owner) && args.size == 1
         # What the macro defines: `macro method_missing(call)` that
         # repeats the call on the target. `detail` is the target text
         # (`@x`, `x`, `self.x`); a hand-written `method_missing` has none.
         name_node = node.field(Syntax::Field::Method) || node
         dest << Item.new(ItemKind::Macro, "method_missing", node.range, name_node.range, visibility: vis,
-          origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, detail: args[0].text)
+          origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, detail: args[0].text, order: order)
       end
+
+      dest.size > before
     end
 
     # `getter x`, `getter x : T`, `getter x = v`, `getter x : T = v`, `getter :x`.
@@ -483,27 +730,116 @@ module ClearLS::Items
       end
     end
 
-    private def lower_record(node : Syntax::Node, name_node : Syntax::Node, fields : Array(Syntax::Node), dest : Array(Item), vis : Visibility) : Nil
+    private def lower_record(node : Syntax::Node, name_node : Syntax::Node, fields : Array(Syntax::Node), dest : Array(Item), vis : Visibility, order : UInt32) : Nil
       header = TypeHeader.new([name_node.text], false, [] of String, nil, nil, false, nil)
       rec = Item.new(ItemKind::Struct, name_node.text, node.range, name_node.range,
-        visibility: vis, origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, header: header)
+        visibility: vis, origin: Origin::Macro, doc: doc_for(node), conditions: @conds.dup, header: header, order: order)
       params = [] of Param
+      child_order = 1_u32
       fields.each do |f|
         name_node2, type, default = accessor_target(f)
         next unless name_node2
         name, name_range2 = name_of(name_node2)
         params << Param.new(ParamKind::Positional, name, nil, type, default, f.range)
         sig = Signature.new([] of Param, type, [] of String, nil, false, false, nil)
-        rec.children << Item.new(ItemKind::Def, name, f.range, name_range2, origin: Origin::Macro, signature: sig)
+        rec.children << Item.new(ItemKind::Def, name, f.range, name_range2, origin: Origin::Macro, signature: sig, order: child_order)
+        child_order += 1_u32
         rec.children << Item.new(ItemKind::InstanceVar, "@#{name}", f.range, name_range2, origin: Origin::Macro, detail: type || default,
-          initializer: type.nil? && !default.nil?)
+          initializer: type.nil? && !default.nil?, order: child_order)
+        child_order += 1_u32
       end
       init = Signature.new(params, nil, [] of String, nil, false, false, nil)
-      rec.children.unshift Item.new(ItemKind::Def, "initialize", node.range, name_node.range, origin: Origin::Macro, signature: init)
+      rec.children.unshift Item.new(ItemKind::Def, "initialize", node.range, name_node.range, origin: Origin::Macro, signature: init, order: 0_u32)
       dest << rec
     end
 
     # -- macro conditionals ----------------------------------------------------
+
+    # `{{ ... }}` pasted into a name (`def {{name.id}}`) or recovered under an
+    # ERROR node is not a statement. A top-level or branch-body expression is.
+    private def standalone_macro_expression?(node : Syntax::Node) : Bool
+      return false if node.has_error?
+
+      cur = node.parent
+      while cur
+        return false if cur.error? || cur.kind.method_def? || cur.kind.abstract_method_def? || cur.kind.macro_def?
+        cur = cur.parent
+      end
+
+      # Recovery can leave the declaration keyword in an ERROR sibling
+      # immediately before the splice. A separate broken statement does
+      # not make this expression part of a name.
+      if (prev = node.prev_sibling) && prev.error?
+        gap = node.tree.text.byte_slice(prev.end_byte, node.start_byte - prev.end_byte)
+        if !gap.includes?('\n') && prev.text.matches?(/(?:\A|\s)(?:def|macro|class|struct|module|enum|lib|fun|alias|annotation)(?:\s+self\.)?\s*\z/)
+          return false
+        end
+      end
+      true
+    end
+
+    # Drop a `{{ }}` whose range sits inside a declaration lowered from the
+    # same body (`def {{name.id}}` recovered as a sibling of the splice).
+    private def prune_covered_expressions(dest : Array(Item), inline_dest : Array(InlineMacro)) : Nil
+      inline_dest.reject! do |im|
+        next false unless im.kind.expression?
+        dest.any? { |it| it.range.covers?(im.range) && it.range != im.range }
+      end
+    end
+
+    private def record_inline(kind : InlineKind, node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
+      dest = owner ? owner.inline_macros : @inline_macros
+      dest << InlineMacro.new(
+        kind: kind,
+        range: node.range,
+        visibility: vis,
+        doc: doc_for(node),
+        annotations: [] of String,
+        conditions: @conds.dup,
+        text_hash: StableHash.hash(node.text),
+        order: next_order,
+      )
+    end
+
+    # `{% skip_file %}` / `{% skip_file if flag?(:...) %}` at file scope is
+    # applied statically by `lower_top`. Unknown guards stay dynamic.
+    private def static_top_level_skip?(node : Syntax::Node, owner : Item?) : Bool
+      return false unless owner.nil?
+      case sc = skip_file_cond(node)
+      when true
+        true
+      when Cond
+        !sc.has_unknown?
+      else
+        false
+      end
+    end
+
+    # True when *node*'s condition, or any `{% elsif %}` in its else chain,
+    # is unknown. A missing cond is unknown.
+    private def macro_if_has_unknown?(node : Syntax::Node) : Bool
+      cond = node.field(Syntax::Field::Cond).try { |c| Cond.parse(c) }
+      return true if cond.nil? || cond.has_unknown?
+      alt = node.field(Syntax::Field::Else)
+      alt && alt.kind.macro_elsif? ? macro_if_has_unknown?(alt) : false
+    end
+
+    private def dynamic_macro_node?(node : Syntax::Node) : Bool
+      k = node.kind
+      return true if k.macro_for? || k.macro_expression? || k.macro_statement? || k.macro_var?
+      (k.macro_if? || k.macro_unless? || k.macro_elsif?) && macro_if_has_unknown?(node)
+    end
+
+    # *body* holds a `{% for %}`, `{{ }}`, `{% %}`, `%var`, or an `{% if %}`
+    # whose condition is unknown, at any depth.
+    private def contains_dynamic_macro?(node : Syntax::Node) : Bool
+      found = false
+      node.walk do |n|
+        found = true if dynamic_macro_node?(n)
+        !found
+      end
+      found
+    end
 
     private def lower_macro_if(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
       cond = node.field(Syntax::Field::Cond).try { |c| Cond.parse(c) } || Cond::Unknown.new("?")
@@ -522,47 +858,112 @@ module ClearLS::Items
       end
     end
 
-    # A macro block body: its `macro_content` pieces are reparsed as Crystal
-    # code. Nested `{% if/unless/begin %}` are lowered recursively under
-    # their own condition; other macro nodes (`{{ }}`, `{% for %}`, `{% %}`)
-    # are skipped: their output is unknown.
+    # A macro block body: its `macro_content` pieces (and `{{ }}` splices,
+    # which stay inside those pieces) are reparsed as Crystal code.
+    # `{% for %}`, `{% %}`, `{% if/unless %}`, and `{% begin %}` split the
+    # pieces and are lowered in source order, so a `{% for %}` between two
+    # defs is ordered between them. An unknown `{% if %}` and a dynamic
+    # `{% begin %}` go through `lower_stmt` (recorded, then static fallback).
     #
-    # The pieces between nested blocks are parsed apart, except when one of
+    # The pieces between those splits are parsed apart, except when one of
     # them has errors alone and all of them parse cleanly as one text with
-    # the nested blocks left out as gaps: a nested `{% if %}` inside a
-    # statement (`def f(a, {% if c %} @[A] {% end %} b)`) splits it in two
-    # broken halves. A nested block's text is not spliced into the gapped
-    # parse (it's lowered on its own, under its condition).
+    # the splits left out as gaps: a nested `{% if %}` inside a statement
+    # (`def f(a, {% if c %} @[A] {% end %} b)`) splits it in two broken
+    # halves. A split's text is not spliced into the gapped parse (it's
+    # lowered on its own, under its condition).
     private def lower_macro_body(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
-      pieces = [[] of TextRange]
+      # A plain branch: the tree's shared parse (IDE lookups use it too).
+      if branch = @tree.macro_branch(body)
+        lower_body(branch.root, dest, owner, vis: vis)
+        return
+      end
+
+      pieces = [] of Array(TextRange)
+      current = [] of TextRange
       body.named_children.each do |child|
         if child.kind.macro_content? || child.kind.macro_expression?
-          pieces.last << child.range
-        elsif nested_block?(child)
-          pieces << [] of TextRange unless pieces.last.empty?
+          current << child.range
+        elsif macro_body_split?(child)
+          pieces << current unless current.empty?
+          current = [] of TextRange
         end
       end
-      pieces.reject!(&.empty?)
-      # A plain branch: the tree's shared parse (IDE lookups use it too).
-      trees = @tree.macro_branch(body).try { |t| [t] } ||
-              pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
-      if trees.size > 1 && trees.any?(&.has_error?)
-        joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
-        trees = [joined] unless joined.has_error?
+      pieces << current unless current.empty?
+
+      if pieces.size > 1
+        separate = pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
+        if separate.any?(&.has_error?)
+          joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
+          unless joined.has_error?
+            lower_body(joined.root, dest, owner, vis: vis)
+            lower_macro_splits(body, dest, owner, vis)
+            return
+          end
+        end
       end
-      pending = [] of String
-      trees.each { |t| pending = lower_body(t.root, dest, owner, pending) }
+
+      lower_macro_ordered(body, dest, owner, vis)
+    end
+
+    # `{% for %}` / `{% %}` / `{% if/unless/begin %}`: not part of the
+    # surrounding Crystal text. `{{ }}` is not a split (it can sit inside
+    # a name or a parameter list).
+    private def macro_body_split?(node : Syntax::Node) : Bool
+      node.kind.macro_for? || node.kind.macro_statement? || node.kind.macro_if? ||
+        node.kind.macro_unless? || node.kind.macro_begin?
+    end
+
+    # Gapped parse: the joined statement is already lowered. Splits (the
+    # gap) are lowered after it.
+    private def lower_macro_splits(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
       body.named_children.each do |child|
-        if child.kind.macro_if? || child.kind.macro_unless?
-          lower_macro_if(child, dest, owner, vis)
-        elsif child.kind.macro_begin?
-          child.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
-        end
+        lower_stmt(child, dest, owner, vis) if macro_body_split?(child)
       end
     end
 
-    private def nested_block?(node : Syntax::Node) : Bool
-      node.kind.macro_if? || node.kind.macro_unless? || node.kind.macro_begin?
+    # Source order: flush Crystal pieces as each split is reached, and
+    # give a piece's trailing annotations to that split (they belong to
+    # it, not to the next piece).
+    private def lower_macro_ordered(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
+      pending_ranges = [] of TextRange
+      pending_ann = [] of String
+      body.named_children.each do |child|
+        if child.kind.macro_content? || child.kind.macro_expression?
+          pending_ranges << child.range
+        elsif macro_body_split?(child)
+          pending_ann = flush_macro_ranges(pending_ranges, dest, owner, pending_ann, vis)
+          pending_ranges.clear
+          pending_ann = lower_macro_split(child, dest, owner, pending_ann, vis)
+        end
+      end
+      flush_macro_ranges(pending_ranges, dest, owner, pending_ann, vis)
+    end
+
+    private def flush_macro_ranges(ranges : Array(TextRange), dest : Array(Item), owner : Item?,
+                                   pending_ann : Array(String), vis : Visibility) : Array(String)
+      return pending_ann if ranges.empty?
+      tree = parser.parse_ranges(@tree.text, ranges, @tree.line_index)
+      lower_body(tree.root, dest, owner, pending_ann, vis: vis)
+    end
+
+    private def prepend_annotations(list : Array(String), extra : Array(String)) : Nil
+      extra.reverse_each { |ann| list.unshift(ann) }
+    end
+
+    private def lower_macro_split(child : Syntax::Node, dest : Array(Item), owner : Item?,
+                                  pending_ann : Array(String), vis : Visibility) : Array(String)
+      inline_dest = owner ? owner.inline_macros : @inline_macros
+      macro_dest = owner ? owner.macro_calls : @macro_calls
+      item_start = dest.size
+      im_start = inline_dest.size
+      mc_start = macro_dest.size
+      lower_stmt(child, dest, owner, vis)
+      unless pending_ann.empty?
+        dest[item_start..].each { |item| prepend_annotations(item.annotations, pending_ann) }
+        inline_dest[im_start..].each { |im| prepend_annotations(im.annotations, pending_ann) }
+        macro_dest[mc_start..].each { |mc| prepend_annotations(mc.annotations, pending_ann) }
+      end
+      [] of String
     end
 
     private def with_cond(cond : Cond, &) : Nil
@@ -584,12 +985,15 @@ module ClearLS::Items
         child = children[i]
         if !child.named? && (kind = ERROR_KEYWORDS[child.type]?) &&
            (name = children[i + 1]?) && (name.kind.constant? || name.kind.generic_type?)
+          ord = next_order
           path = name.text.lchop("::").split("::")
           header = TypeHeader.new(path, name.text.starts_with?("::"), [] of String, nil, nil, false, nil)
           ns = Item.new(kind, path.last, TextRange.new(child.start_byte, node.end_byte), name.range,
-            visibility: vis, doc: doc_for(child), conditions: @conds.dup, header: header)
+            visibility: vis, doc: doc_for(child), conditions: @conds.dup, header: header, order: ord)
           rest = children[(i + 2)..]
-          rest.each { |c| lower_stmt(c, ns.children, ns, Visibility::Public) if c.named? }
+          with_child_scope do
+            rest.each { |c| lower_stmt(c, ns.children, ns, Visibility::Public) if c.named? }
+          end
           dest << ns
           return
         end
@@ -602,7 +1006,8 @@ module ClearLS::Items
 
     private def item(kind, name, node, name_node, vis, *, detail = nil, initializer = false) : Item
       Item.new(kind, name, node.range, name_node.range, visibility: vis,
-        doc: doc_for(node, ditto: kind.in?(DITTO_KINDS)), conditions: @conds.dup, detail: detail, initializer: initializer)
+        doc: doc_for(node, ditto: kind.in?(DITTO_KINDS)), conditions: @conds.dup, detail: detail, initializer: initializer,
+        order: next_order)
     end
 
     # Declarations the compiler resolves `:ditto:` for (with defs and

@@ -75,10 +75,10 @@ module ClearLS::HIR
       when .self_node?
         add(ExprKind::Self, node.range)
       when .constant?, .generic_instance_type?
-        add(ExprKind::Const, node.range, name: node.text, name_range: node.range)
+        add(ExprKind::Const, node.range, name: node.text, name_range: node.range, type_ofs: lower_type_ofs(node))
       when .nilable_constant?
         # `Int32?` as a value: the metaclass of `Int32 | Nil`.
-        add(ExprKind::Other, node.range, syntax: node.kind, type_text: node.text)
+        add(ExprKind::Other, node.range, syntax: node.kind, type_text: node.text, type_ofs: lower_type_ofs(node))
       when .integer?, .float_node?, .string_node?, .char_node?, .symbol_node?, .true_node?,
            .false_node?, .nil_node?, .regex_node?, .chained_string?, .command?, .pseudo_constant?,
            .heredoc_start?
@@ -146,7 +146,8 @@ module ClearLS::HIR
         # Type operands are not expressions; the value is an Int32.
         add(ExprKind::Other, node.range, syntax: node.kind)
       when .uninitialized_var?
-        add(ExprKind::Other, node.range, syntax: node.kind, type_text: node.named_child(0).try(&.text))
+        type = node.named_child(0)
+        add(ExprKind::Other, node.range, syntax: node.kind, type_text: type.try(&.text), type_ofs: lower_type_ofs(type))
       when .error?, .unknown?
         # Keep going inside recovered regions so locals still resolve.
         lower_children(node, ExprKind::Missing)
@@ -168,30 +169,42 @@ module ClearLS::HIR
       end
     end
 
-    OF_KEY   = "__of__"
-    OF_VALUE = "__of_value__"
-
     private def lower_collection(node : Syntax::Node) : ExprId
       kids = [] of ExprId
       names = [] of {String, ExprId}
       of1 = node.field_text(Syntax::Field::Of) || node.field_text(Syntax::Field::OfKey)
       of2 = node.field_text(Syntax::Field::OfValue)
       type_name = node.kind.array_like? || node.kind.hash_like? ? node.field_text(Syntax::Field::Name) : nil
-      skip = [node.field(Syntax::Field::Of), node.field(Syntax::Field::OfKey), node.field(Syntax::Field::OfValue), node.field(Syntax::Field::Name)].compact
+      type_nodes = [node.field(Syntax::Field::Of), node.field(Syntax::Field::OfKey), node.field(Syntax::Field::OfValue)]
+      skip = (type_nodes + [node.field(Syntax::Field::Name)]).compact
       add_elems(node, kids, names, skip, type_name)
-      # `[] of typeof(x)`: the type expressions are lowered too, under
-      # reserved names, so inference can type them.
-      {Syntax::Field::Of => OF_KEY, Syntax::Field::OfKey => OF_KEY, Syntax::Field::OfValue => OF_VALUE}.each do |field, key|
-        if (t = node.field(field)) && t.kind.typeof?
-          names << {key, lower(t)} unless names.any? { |(n, _)| n == key }
-        end
-      end
+      # `[] of typeof(x)`: `typeof` expressions inside the type are
+      # lowered too, so inference can type them.
+      ofs = [] of ExprId
+      type_nodes.each { |t| ofs.concat(lower_type_ofs(t)) }
       # Ranges with one bound: `type_text2` says which (`1..` → "begin").
       if node.kind.range_node? && kids.size == 1
         of2 = node.field(Syntax::Field::Begin) ? "begin" : "end"
       end
       add(ExprKind::Collection, node.range, syntax: node.kind, children: kids, named_args: names,
-        type_text: type_name || of1, type_text2: of2, text: node.field_text(Syntax::Field::Operator))
+        type_text: type_name || of1, type_text2: of2, text: node.field_text(Syntax::Field::Operator), type_ofs: ofs)
+    end
+
+    # The `typeof` nodes of a type node (`Array(typeof(x))` has one), each
+    # lowered to a `TypeOf` value expression: their locals read, their
+    # types available to the type-expression parser. Outermost only —
+    # `typeof`s inside a `typeof` are lowered with it.
+    private def lower_type_ofs(node : Syntax::Node?) : Array(ExprId)
+      ofs = [] of ExprId
+      return ofs unless node
+      node.walk do |n|
+        if n.kind.typeof?
+          ofs << lower(n)
+          next false
+        end
+        true
+      end
+      ofs
     end
 
     private def add_elems(node : Syntax::Node, kids : Array(ExprId), names : Array({String, ExprId}),
@@ -374,9 +387,9 @@ module ClearLS::HIR
         end
         b = lookup(vtext) || declare(vtext, BindingKind::TypeDecl, node.range, vrange, type)
         record_ref(b, vrange, RefKind::Write) unless binding(b).name_range == vrange
-        add(ExprKind::TypeDecl, node.range, name: vtext, name_range: vrange, binding: b, children: kids)
+        add(ExprKind::TypeDecl, node.range, name: vtext, name_range: vrange, binding: b, children: kids, type_ofs: lower_type_ofs(node.field(Syntax::Field::Type)))
       else
-        add(ExprKind::TypeDecl, node.range, name: var.try(&.text), name_range: var.try(&.range), children: kids)
+        add(ExprKind::TypeDecl, node.range, name: var.try(&.text), name_range: var.try(&.range), children: kids, type_ofs: lower_type_ofs(node.field(Syntax::Field::Type)))
       end
     end
 
@@ -414,10 +427,12 @@ module ClearLS::HIR
       named = [] of {String, ExprId}
       block = nil
       type_arg = nil
+      type_arg_node = nil
       if list = node.field(Syntax::Field::Arguments)
         list.named_children.each do |a|
           if TYPE_ARG_METHODS.includes?(name) && type_node?(a)
             type_arg = a.text
+            type_arg_node = a
             next
           end
           if a.kind.named_expr?
@@ -453,7 +468,8 @@ module ClearLS::HIR
       # unlike bare `super`, which forwards the def's own arguments.
       text = name.in?("super", "previous_def") && node.field(Syntax::Field::Arguments) ? "()" : nil
       add(ExprKind::Call, node.range, syntax: node.kind, name: name, name_range: method.try(&.range),
-        receiver: receiver, children: args, named_args: named, block: block, type_text: type_arg, text: text)
+        receiver: receiver, children: args, named_args: named, block: block, type_text: type_arg, text: text,
+        type_ofs: lower_type_ofs(type_arg_node))
     end
 
     TYPE_ARG_METHODS = %w(as as? is_a? nilable? responds_to?).to_set
@@ -477,7 +493,7 @@ module ClearLS::HIR
     private def type_node?(n : Syntax::Node) : Bool
       n.kind.constant? || n.kind.generic_instance_type? || n.kind.union_type? || n.kind.nilable_type? ||
         n.kind.tuple_type? || n.kind.named_tuple_type? || n.kind.proc_type? || n.kind.pointer_type? ||
-        n.kind.class_type? || n.kind.static_array_type?
+        n.kind.class_type? || n.kind.static_array_type? || n.kind.typeof?
     end
 
     # `&.foo` (a block with an implicit receiver) or `&proc` / `&->foo`

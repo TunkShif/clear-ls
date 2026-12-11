@@ -218,6 +218,19 @@ ensure
   c.try(&.cleanup)
 end
 
+# LSP position of byte *offset* in *text*. ASCII fixtures only: one byte is
+# one UTF-16 code unit.
+def text_pos(text : String, offset : Int32) : NamedTuple(line: Int32, character: Int32)
+  before = text[0, offset]
+  {line: before.count('\n'), character: offset - (before.rindex('\n').try(&.+(1)) || 0)}
+end
+
+# LSP range of the first occurrence of *needle* in *text*.
+def text_range(text : String, needle : String) : JSON::Any
+  start = text.index!(needle)
+  JSON.parse({start: text_pos(text, start), end: text_pos(text, start + needle.size)}.to_json)
+end
+
 # *text* without the cursor *marker*, and the marker's LSP position.
 def split_cursor(text : String, marker = "‸") : {String, NamedTuple(line: Int32, character: Int32)}
   off = text.index!(marker)

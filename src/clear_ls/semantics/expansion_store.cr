@@ -1,0 +1,196 @@
+require "../base/text_range"
+require "../items/item"
+require "../macros/span_map"
+require "../syntax/tree"
+require "./host_read"
+
+module ClearLS::Semantics
+  # One declaration-level macro expansion stored inside a `DefMap`.
+  class Expansion
+    getter id : UInt32
+    getter call_file : FileId
+    property call_range : TextRange
+    getter macro_name : String
+    getter macro_site : Site
+    property text : String
+    property span_map : Macros::SpanMap
+    getter root_items : Array(Items::Item)
+    property raw_fingerprint : UInt64
+    getter mapped_namespaces = [] of {FileId, TextRange, TypeId}
+    # Every reflection answer (`DeclHost#reads`) the expansion used. The
+    # in-place early cutoff accepts a re-expansion only when its reads are
+    # covered by these (`DeclHost.reads_covered?`).
+    property reads : Array(HostRead) = [] of HostRead
+    getter? skipped_file : Bool = false
+    # Type `@type` and unqualified constants were resolved in. Qualified
+    # calls use the receiver; receiverless calls use the install scope.
+    getter eval_scope : TypeId? = nil
+    # Namespace the expansion was installed into (`ns` in `DefMapBuilder`).
+    getter owner_ns : TypeId = DefMap::PROGRAM
+
+    def initialize(
+      @id : UInt32,
+      @call_file : FileId,
+      @call_range : TextRange,
+      @macro_name : String,
+      @macro_site : Site,
+      @text : String,
+      @span_map : Macros::SpanMap,
+      @root_items : Array(Items::Item) = [] of Items::Item,
+      @raw_fingerprint : UInt64 = 0_u64,
+      @mapped_namespaces : Array({FileId, TextRange, TypeId}) = [] of {FileId, TextRange, TypeId},
+      @reads : Array(HostRead) = [] of HostRead,
+      @skipped_file : Bool = false,
+      @eval_scope : TypeId? = nil,
+      @owner_ns : TypeId = DefMap::PROGRAM,
+    )
+    end
+
+    # Reflection-free: the expansion read no flag, version, path, or type.
+    def pure? : Bool
+      @reads.empty?
+    end
+  end
+
+  # Stores all declaration-level macro expansions for one `DefMap`, parsing
+  # expansion CST trees lazily through a bounded LRU cache.
+  class ExpansionStore
+    MAX_TREES = 256
+
+    getter expansions = [] of Expansion
+    @by_file = Hash(FileId, Array(Expansion)).new { |h, k| h[k] = [] of Expansion }
+    @trees = {} of UInt32 => Syntax::Tree
+    @parser : Syntax::Parser? = nil
+    @max_trees : Int32
+    # Source ranges of `{% if %}` / `{% begin %}` that expanded. Raw lowered
+    # items inside them are the static fallback of both branches.
+    @suppressed_inline = {} of FileId => Array(TextRange)
+    # Source ranges of built-in calls replaced by a user macro expansion.
+    @shadowed_builtins = {} of FileId => Array(TextRange)
+
+    def initialize(@max_trees : Int32 = MAX_TREES)
+    end
+
+    def empty? : Bool
+      @expansions.empty?
+    end
+
+    def size : Int32
+      @expansions.size
+    end
+
+    def add(
+      call_file : FileId,
+      call_range : TextRange,
+      macro_name : String,
+      macro_site : Site,
+      text : String,
+      span_map : Macros::SpanMap,
+      root_items : Array(Items::Item) = [] of Items::Item,
+      raw_fingerprint : UInt64 = 0_u64,
+      mapped_namespaces : Array({FileId, TextRange, TypeId}) = [] of {FileId, TextRange, TypeId},
+      *,
+      reads : Array(HostRead) = [] of HostRead,
+      skipped_file : Bool = false,
+      eval_scope : TypeId? = nil,
+      owner_ns : TypeId = DefMap::PROGRAM,
+    ) : Expansion
+      id = @expansions.size.to_u32
+      exp = Expansion.new(
+        id,
+        call_file,
+        call_range,
+        macro_name,
+        macro_site,
+        text,
+        span_map,
+        root_items,
+        raw_fingerprint,
+        mapped_namespaces,
+        reads,
+        skipped_file,
+        eval_scope,
+        owner_ns,
+      )
+      @expansions << exp
+      @by_file[call_file] << exp
+      exp
+    end
+
+    def [](id : UInt32) : Expansion
+      @expansions[id]
+    end
+
+    def []?(id : UInt32) : Expansion?
+      @expansions[id]?
+    end
+
+    def for_file(file : FileId) : Array(Expansion)
+      @by_file[file]? || [] of Expansion
+    end
+
+    def record_suppressed_inline(file : FileId, range : TextRange) : Nil
+      (@suppressed_inline[file] ||= [] of TextRange) << range
+    end
+
+    def record_shadowed_builtin(file : FileId, range : TextRange) : Nil
+      (@shadowed_builtins[file] ||= [] of TextRange) << range
+    end
+
+    def suppressed_inline_ranges(file : FileId) : Array(TextRange)
+      @suppressed_inline[file]? || [] of TextRange
+    end
+
+    def shadowed_builtin_ranges(file : FileId) : Array(TextRange)
+      @shadowed_builtins[file]? || [] of TextRange
+    end
+
+    def remap_suppression_ranges(file : FileId, pairs : Array({TextRange, TextRange})) : Nil
+      inline = @suppressed_inline[file]?
+      builtin = @shadowed_builtins[file]?
+      return unless inline || builtin
+
+      moved = pairs.to_h
+      inline.try &.map! { |r| moved[r]? || r }
+      builtin.try &.map! { |r| moved[r]? || r }
+    end
+
+    def tree_cached?(id : UInt32) : Bool
+      @trees.has_key?(id)
+    end
+
+    def cached_tree_count : Int32
+      @trees.size
+    end
+
+    # Lazily parses the expanded text for *id*, maintaining a bounded LRU
+    # cache of at most `@max_trees` trees (default `MAX_TREES`).
+    def tree_for(id : UInt32) : Syntax::Tree?
+      exp = @expansions[id]? || return nil
+      if tree = @trees.delete(id)
+        @trees[id] = tree
+        return tree
+      end
+      parser = (@parser ||= Syntax::Parser.new)
+      tree = parser.parse(exp.text)
+      if @max_trees > 0
+        @trees.shift if @trees.size >= @max_trees
+        @trees[id] = tree
+      end
+      tree
+    end
+
+    # Finds the CST node matching *raw_range* inside the parsed tree for *id*.
+    def node_at(id : UInt32, raw_range : TextRange) : Syntax::Node?
+      tree = tree_for(id) || return nil
+      return nil if raw_range.end > tree.text.bytesize
+      node = tree.node_at(raw_range.start, raw_range.end, named: true) || return nil
+      return node if node.range == raw_range
+      nil
+    end
+
+    def drop_tree(id : UInt32) : Nil
+      @trees.delete(id)
+    end
+  end
+end

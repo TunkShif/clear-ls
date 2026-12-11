@@ -66,6 +66,13 @@ module ClearLS::Types
     property yield_value : TyId? = nil
     # Inferring a def for a summary (not a body the user is editing).
     property summarising = false
+    # File the body belongs to (expansion cache keys, `__FILE__`).
+    property file : FileId? = nil
+    # Expands a macro call for value typing: (macro site, caller's call
+    # CST node, caller file, caller local names, caller ns) → expansion
+    # text, or nil on failure. Owned by `IDE::Typing` (caches, file
+    # access); nil disables expansion.
+    property macro_expander : Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), TyId, String?)? = nil
 
     @env = {} of HIR::BindingId => TyId
 
@@ -112,6 +119,7 @@ module ClearLS::Types
         e.children.each { |c| @parent[c] = e.id }
         e.named_args.each { |(_, v)| @parent[v] = e.id }
         e.block.try { |b| @parent[b] = e.id }
+        e.type_ofs.each { |t| @parent[t] = e.id }
       end
       seed_params
       find_captured
@@ -442,6 +450,9 @@ module ClearLS::Types
 
     # Param texts from the source (splat markers are not in HIR).
     @source : String? = nil
+    # Tree the body was lowered from, when the caller has it; the call CST
+    # node a macro expansion needs is found in it by range.
+    @tree : Syntax::Tree? = nil
 
     def with_source(text : String) : self
       @source = text
@@ -450,6 +461,12 @@ module ClearLS::Types
         @param_texts[b.id] = text.byte_slice(b.decl_range.start, b.decl_range.size)
       end
       self
+    end
+
+    # Source and tree together; enables macro-call expansion.
+    def with_tree(tree : Syntax::Tree) : self
+      @tree = tree
+      with_source(tree.text)
     end
 
     # -- environment ------------------------------------------------------------
@@ -691,7 +708,7 @@ module ClearLS::Types
                  if c.receiver.nil? && c.syntax.implicit_object_call?
                    case c.name
                    when "nil?"  then nil_t
-                   when "is_a?" then c.type_text.try { |tt| parse_type(tt) }
+                   when "is_a?" then c.type_text.try { |tt| parse_type(tt, c) }
                    end
                  elsif c.bare_call? && c.name == "_"
                    nil
@@ -813,7 +830,7 @@ module ClearLS::Types
            when .other?
              case e.syntax
              when .uninitialized_var?
-               e.type_text.try { |t| parse_type(t) } || @table.unknown
+               e.type_text.try { |t| parse_type(t, e) } || @table.unknown
              when .pointerof?
                e.children.first?.try { |c| @table.named?("Pointer", [operand(c)]) } || @table.unknown
              when .sizeof?, .instance_sizeof?, .alignof?, .instance_alignof?, .offsetof?
@@ -821,7 +838,7 @@ module ClearLS::Types
              when .method_proc?
                method_proc_type(e)
              when .nilable_constant?
-               e.type_text.try { |tt| t = parse_type(tt); @table.unknown?(t) ? nil : @table.metaclass(t) } || @table.unknown
+               e.type_text.try { |tt| t = parse_type(tt, e); @table.unknown?(t) ? nil : @table.metaclass(t) } || @table.unknown
              else
                @table.unknown
              end
@@ -877,7 +894,14 @@ module ClearLS::Types
     end
 
     private def self_at(e : HIR::Expr) : TyId
-      @type_body_self.try(&.call(e.range.start)) || @ctx.self_type
+      self_type_at(e.range.start)
+    end
+
+    # `self` at *offset*: the enclosing type's metaclass inside a
+    # file-level type body or `def self.x`, else the body's instance
+    # self.
+    def self_type_at(offset : UInt32) : TyId
+      @type_body_self.try(&.call(offset)) || @ctx.self_type
     end
 
     # Implicit receiver: `self` at the call site, or the `with x yield`
@@ -1017,22 +1041,14 @@ module ClearLS::Types
         end
       end
       return @table.unknown if tuple_splat_unknown
-      of_key = of_value = nil.as(TyId?)
-      named = [] of {String, TyId}
-      e.named_args.each do |(n, v)|
-        case n
-        when HIR::LowerBody::OF_KEY   then of_key = instance_of(operand(v))
-        when HIR::LowerBody::OF_VALUE then of_value = instance_of(operand(v))
-        else                               named << {n, operand(v)}
-        end
-      end
+      named = e.named_args.map { |(n, v)| {n, operand(v)} }
       case e.syntax
       when .array_node?
-        elem = of_key || e.type_text.try { |t| parse_type(t) } || (elems.empty? ? @table.unknown : union_or_unknown(elems))
+        elem = e.type_text.try { |t| parse_type(t, e) } || (elems.empty? ? @table.unknown : union_or_unknown(elems))
         @table.named!("Array", [elem])
       when .hash_node?
         if k = e.type_text
-          @table.named!("Hash", [of_key || parse_type(k), of_value || e.type_text2.try { |v| parse_type(v) } || @table.unknown])
+          @table.named!("Hash", [parse_type(k, e), e.type_text2.try { |v| parse_type(v, e) } || @table.unknown])
         else
           keys = elems.each_slice(2).map(&.first).to_a
           vals = elems.each_slice(2).compact_map(&.[1]?).to_a
@@ -1094,13 +1110,14 @@ module ClearLS::Types
 
     private def const_type(e : HIR::Expr) : TyId
       text = e.name || return @table.unknown
+      shadowed = !map.shadowing_constant_owner(text, lookup_ns).nil?
       # `alias IntP = Pointer(Int32)` keeps its args through the parser
       # (lookup_path alone drops them).
-      if !text.includes?('(') && (raw = alias_at(text)) && map[raw].kind.alias?
+      if !shadowed && !text.includes?('(') && (raw = alias_at(text)) && map[raw].kind.alias?
         t = parse_type(text)
         return @table.metaclass(t) unless @table.unknown?(t)
       end
-      if id = map.lookup_path(text, lookup_ns)
+      if !shadowed && (id = map.lookup_path(text, lookup_ns))
         info = map[id]
         if info.kind.alias?
           # Alias to a non-path type (`alias Cb = Int32 -> Nil`).
@@ -1178,7 +1195,7 @@ module ClearLS::Types
     private def generic_self(id : Semantics::TypeId, e : HIR::Expr) : TyId
       text = e.name.not_nil!
       return @table.named(id) unless text.includes?('(')
-      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params)
+      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params, typeofs: typeof_map(e))
     end
 
     @const_cache = {} of {Int32, String} => TyId
@@ -1272,7 +1289,9 @@ module ClearLS::Types
         inner.source_loader = loader
         inner.summaries = cache
         inner.summarising = true
-        inner.run
+        inner.macro_expander = @macro_expander
+        inner.file = site.file
+        inner.with_tree(rhs.tree).run
         Summaries::Summary.new(inner.return_type, [] of TyId)
       end.returns.tap { |t| return @table.unknown if t == @table.pending }
     end
@@ -1619,7 +1638,12 @@ module ClearLS::Types
     private def declared_local(b : HIR::BindingId) : TyId?
       bd = @body.binding(b)
       return nil unless bd.kind.type_decl?
-      bd.restriction.try { |r| t = parse_type(r); @table.unknown?(t) ? nil : t }
+      bd.restriction.try do |r|
+        # Its `type_declaration` expr carries the `typeof`s of the type text.
+        e = r.includes?("typeof(") ? @body.exprs.find { |x| x.kind.type_decl? && x.binding == b } : nil
+        t = parse_type(r, e)
+        @table.unknown?(t) ? nil : t
+      end
     end
 
     # Assigning *value* to a local declared *declared*: the value's members
@@ -1692,7 +1716,7 @@ module ClearLS::Types
             result[b] = truthy ? @table.named!("Nil") : @table.without_nil(t)
           when "is_a?"
             if tt = e.type_text
-              target = parse_type(tt)
+              target = parse_type(tt, e)
               result[b] = truthy ? narrow_to(t, target) : exclude(t, target) unless @table.unknown?(target)
             end
           when "responds_to?"
@@ -1976,9 +2000,9 @@ module ClearLS::Types
       # Built-in pseudo-methods.
       case name
       when "as"
-        return e.type_text.try { |t| parse_type(t) } || @table.unknown
+        return e.type_text.try { |t| parse_type(t, e) } || @table.unknown
       when "as?"
-        return e.type_text.try { |t| @table.nilable(parse_type(t)) } || @table.unknown
+        return e.type_text.try { |t| @table.nilable(parse_type(t, e)) } || @table.unknown
       when "is_a?", "nil?", "responds_to?", "==", "!=", "===", "<", ">", "<=", ">=", "!"
         if name.in?("is_a?", "nil?", "responds_to?")
           return @table.named!("Bool")
@@ -2038,6 +2062,9 @@ module ClearLS::Types
         return constructor_return(e, res, rt.args[0], block_ret)
       end
       @resolutions[e.id] = res
+      if (et = expansion_call_type(e, res))
+        return et
+      end
       if b = builtin_return(res, receiver_type, name, args)
         @builtin_calls << e.id
         return b
@@ -2522,6 +2549,126 @@ module ClearLS::Types
       union_or_unknown(results.uniq)
     end
 
+    # -- macro-call expansion (issue #25, stage 2) -------------------------
+
+    # A call resolving only to macros is typed by expanding it and typing
+    # the expansion in the caller's scope. Nil when it does not apply
+    # (mixed or non-macro candidates, no tree or expander, or a
+    # declaration macro in a file-level type body — `getter`, `record`,
+    # whose value is never used); failures answer unknown.
+    private def expansion_call_type(e : HIR::Expr, res : CallResolution) : TyId?
+      return nil if res.candidates.empty? || !res.candidates.all? { |c| c.match.site.item.kind.macro? }
+      expander = @macro_expander || return nil
+      tree = @tree || return nil
+      ns = @type_body_ns.try(&.call(e.range.start)) || @ctx.ns
+      return nil if @type_body_ns && ns != Semantics::DefMap::PROGRAM
+      return @table.unknown unless node = expansion_call_node(tree, e.range)
+      locals = expansion_locals(e)
+      site = res.candidates.first.match.site
+      scope = expansion_scope(e) || return nil
+      text = expander.call(site, node, @file, locals.map(&.name).to_set, scope)
+      text ? type_expansion(text, locals, ns, self_at(e)) : @table.unknown
+    end
+
+    # The macro's expansion scope (the compiler's `expansion_scope`): the
+    # receiver's instance type for `Di[...]`/`IO::Error.from_errno`
+    # calls, else the caller's self type. `@type` and path resolution in
+    # the macro body see this, not the macro's owner or the caller ns.
+    def expansion_scope(e : HIR::Expr) : TyId?
+      if r = e.receiver
+        t = type_of(r)
+        # An unknown receiver gives no scope at all (unlike a
+        # receiverless call, which gets the program).
+        return nil if @table[t].kind.unknown?
+      else
+        t = self_at(e)
+        # A top-level caller's scope is the program (compiler prints
+        # `main` for `@type.name` there).
+        t = @table.named(Semantics::DefMap::PROGRAM) if @table[t].kind.unknown?
+      end
+      @table[t].kind.metaclass? ? @table[t].args[0] : t
+    end
+
+    # Call-site locals visible at *e*. TypeDecl bindings a typed macro
+    # argument declares inside the call (`bar Foo, a : Int32`) are not
+    # caller locals.
+    private def expansion_locals(e : HIR::Expr) : Array(HIR::Binding)
+      @body.visible_bindings(e.range.start).reject do |b|
+        b.kind.type_decl? && e.range.covers?(b.decl_range)
+      end
+    end
+
+    # The call CST node for *e*: the innermost `call`, `index_call`, or
+    # bare `identifier` whose range equals e's (all call exprs carry the
+    # source node's range).
+    private def expansion_call_node(tree : Syntax::Tree, range : TextRange) : Syntax::Node?
+      node = tree.node_at(range.start, range.end)
+      while n = node
+        return nil unless n.range == range
+        return n if n.kind.call? || n.kind.index_call? || n.kind.identifier?
+        node = n.parent
+      end
+      nil
+    end
+
+    @expansion_parser : Syntax::Parser? = nil
+
+    private def expansion_parser : Syntax::Parser
+      @expansion_parser ||= Syntax::Parser.new
+    end
+
+    # Types *text* in the caller's scope: a synthetic
+    # `def __expand(<live caller locals>) <text> end` is inferred with the
+    # locals' current types as its params. Identifiers under nested defs
+    # are not collected — a def cannot see the caller's locals. Cached and
+    # recursion-cut through `Summaries#expansion` keyed on the text.
+    private def type_expansion(text : String, locals : Array(HIR::Binding), ns : Semantics::TypeId, self_t : TyId) : TyId
+      etree = expansion_parser.parse(text)
+      return @table.unknown if etree.has_error?
+      live = {} of String => HIR::BindingId
+      locals.each { |b| live[b.name] = b.id }
+      params = [] of String
+      args = [] of TyId
+      etree.root.walk do |n|
+        next false if n.kind.method_def? || n.kind.macro_def? || n.kind.fun_def?
+        if n.kind.identifier? && (bid = live[n.text]?) && (t = @env[bid]?) && !params.includes?(n.text)
+          params << n.text
+          args << t
+        end
+        true
+      end
+      src = "def __expand(#{params.join(", ")})\n#{text}\nend\n"
+      dtree = expansion_parser.parse(src)
+      return @table.unknown if dtree.has_error?
+      def_node = dtree.root.named_children.first?
+      return @table.unknown unless def_node && def_node.kind.method_def?
+      body = HIR::LowerBody.lower(def_node)
+      # `return`/`yield` would bind to the synthetic def, not the caller's.
+      return @table.unknown if body.exprs.any? { |x| x.kind.return? || x.kind.yield? }
+      type_params = @ctx.type_params
+      compute = -> {
+        inner = Infer.new(body, DefContext.new(ns, self_t, type_params), @table)
+        inner.source_loader = @source_loader
+        inner.summaries = @summaries
+        inner.summary_depth = summary_depth
+        inner.summarising = true
+        inner.param_args = args
+        inner.macro_expander = @macro_expander
+        inner.file = @file
+        inner.with_tree(dtree)
+        inner.run
+        Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, [] of TyId).as(Summaries::Summary?)
+      }
+      result = if cache = @summaries
+                 file_id = @file.try(&.value.to_i32) || -1
+                 cache.expansion(text.hash, ns.value, self_t, args, file_id) { compute.call }.returns
+               else
+                 compute.call.try(&.returns) || @table.unknown
+               end
+      # A cut expansion cycle is not a return path.
+      result == @table.pending ? @table.unknown : result
+    end
+
     private def block_args(blk : HIR::Expr) : Array(HIR::BindingId)
       # The block expression lives in its own scope (see LowerBody#lower_block).
       return [] of HIR::BindingId unless own_scope?(blk)
@@ -2544,7 +2691,7 @@ module ClearLS::Types
       name = call.name || return CallResolution.unresolved
       recv_t = call.receiver.try { |r| operand(r) } || implicit_receiver(call)
       receiver = recv_t || implicit_self(call)
-      groups = method_groups(receiver, name)
+      groups = method_groups(receiver, name, allow_private_macro: call.receiver.nil?)
       if groups.empty? && recv_t.nil?
         top = top_level_sites(name)
         groups = [{@table.unknown, top}] unless top.empty?
@@ -2647,8 +2794,8 @@ module ClearLS::Types
     # Methods named *name* per receiver member type: instance methods for
     # instance types, `self.` methods (and `extend`ed modules) for
     # metaclasses. Unknown receivers have no groups.
-    def method_groups(receiver_type : TyId, name : String) : Array({TyId, Array(MethodMatch)})
-      without_redefined(method_groups_all(receiver_type, name))
+    def method_groups(receiver_type : TyId, name : String, allow_private_macro : Bool = true) : Array({TyId, Array(MethodMatch)})
+      without_redefined(method_groups_all(receiver_type, name, allow_private_macro))
     end
 
     # Drops defs that a later def with the same restrictions redefines in
@@ -2706,7 +2853,7 @@ module ClearLS::Types
       a.file == b.file ? a.item.range.start > b.item.range.start : a.file.value > b.file.value
     end
 
-    private def method_groups_all(receiver_type : TyId, name : String) : Array({TyId, Array(MethodMatch)})
+    private def method_groups_all(receiver_type : TyId, name : String, allow_private_macro : Bool = true) : Array({TyId, Array(MethodMatch)})
       groups = [] of {TyId, Array(MethodMatch)}
       @table.members(receiver_type).each do |member|
         t = @table[member]
@@ -2717,6 +2864,7 @@ module ClearLS::Types
           bindings = generic_bindings(def_id, t.args)
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
+            next unless member_macro_visible?(site, allow_private_macro)
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
           # A call on an abstract class with no matching member dispatches
@@ -2728,7 +2876,7 @@ module ClearLS::Types
             map.descendants(def_id).each do |d|
               next if map.abstract?(d)
               sites = map.lookup_member(d, name).select do |s|
-                (s.item.kind.def? || s.item.kind.macro?) && !s.item.signature.try(&.is_abstract)
+                (s.item.kind.def? || s.item.kind.macro?) && member_macro_visible?(s, allow_private_macro) && !s.item.signature.try(&.is_abstract)
               end
               next if sites.empty?
               info = map[d]
@@ -2751,6 +2899,7 @@ module ClearLS::Types
           bindings["R"] = t.args.last if t.kind.proc? && !t.args.empty?
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
+            next unless member_macro_visible?(site, allow_private_macro)
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
         when .metaclass?
@@ -2770,6 +2919,7 @@ module ClearLS::Types
           map.extends(def_id).each { |ext| (sites ||= [] of Semantics::Site).concat(map.lookup_member(ext, name)) }
           sites.try &.each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
+            next unless member_macro_visible?(site, allow_private_macro)
             ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
           end
           # Macros are metaclass members in the compiler (`Type#lookup_macro`
@@ -2779,7 +2929,7 @@ module ClearLS::Types
           # wins and a macro wins at its own level. `self.` defs count;
           # extended modules are not on that path.
           if name != "new"
-            macros = macro_sites(def_id, name).map { |site, owner| MethodMatch.new(site, owner, bindings) }
+            macros = macro_sites(def_id, name, allow_private_macro).map { |site, owner| MethodMatch.new(site, owner, bindings) }
             unless macros.empty?
               ancestors = map.ancestors(def_id)
               level = ->(owner : Semantics::TypeId) { ancestors.index(owner) || ancestors.size }
@@ -2796,6 +2946,7 @@ module ClearLS::Types
           if ms.empty? && (cls = map.lookup_path("::Class"))
             map.lookup_member(cls, name).each do |site|
               next unless site.item.kind.def? || site.item.kind.macro?
+              next unless member_macro_visible?(site, allow_private_macro)
               ms << MethodMatch.new(site, owner_of(cls, site), {} of String => TyId)
             end
             unless ms.empty?
@@ -2809,20 +2960,36 @@ module ClearLS::Types
       groups
     end
 
+    # A `private macro` on a type is callable without an explicit receiver
+    # (including from reopened definitions in other files), but not with an
+    # explicit receiver (`Foo.priv_macro`).
+    private def member_macro_visible?(site : Semantics::Site, allow_private_macro : Bool) : Bool
+      allow_private_macro || !(site.item.kind.macro? && site.item.visibility.private?)
+    end
+
+    # A top-level `private macro` (`PROGRAM`) is file-private in Crystal
+    # (`Program#file_module`).
+    private def top_level_macro_visible?(site : Semantics::Site, anc : Semantics::TypeId) : Bool
+      return true unless anc == Semantics::DefMap::PROGRAM
+      return true unless site.item.kind.macro? && site.item.visibility.private?
+      file = @file
+      file.nil? || site.file == file
+    end
+
     # The macros named *name* visible from a type body or a type receiver:
     # the instance ancestors' macros, then `Object`'s for a module (the
     # compiler's `Type#lookup_macro` and `Call#in_macro_target`). Only
     # macros: instance defs are not callable there.
-    private def macro_sites(def_id : Semantics::TypeId, name : String) : Array({Semantics::Site, Semantics::TypeId})
+    private def macro_sites(def_id : Semantics::TypeId, name : String, allow_private_macro : Bool = true) : Array({Semantics::Site, Semantics::TypeId})
       result = [] of {Semantics::Site, Semantics::TypeId}
       map.lookup_member(def_id, name).each do |site|
-        next unless site.item.kind.macro?
+        next unless site.item.kind.macro? && member_macro_visible?(site, allow_private_macro)
         owner = owner_of(def_id, site)
         result << {site, owner} unless result.any? { |(s, _)| s == site }
       end
       if map[def_id].kind.module? && (obj = map.lookup_path("::Object"))
         map.lookup_member(obj, name).each do |site|
-          next unless site.item.kind.macro?
+          next unless site.item.kind.macro? && member_macro_visible?(site, allow_private_macro)
           owner = owner_of(obj, site)
           result << {site, owner} unless result.any? { |(s, _)| s == site }
         end
@@ -2840,6 +3007,7 @@ module ClearLS::Types
         sites = map[anc].members[name]? || next
         sites.each do |s|
           next unless s.item.kind.def? || s.item.kind.macro?
+          next unless top_level_macro_visible?(s, anc)
           result << MethodMatch.new(s, anc, {} of String => TyId)
         end
         # Nearer declarations shadow included ones of the same name.
@@ -2983,8 +3151,10 @@ module ClearLS::Types
       # as the receiver: `klass.new(...)`): the instance.
       return self_t if item.name == "initialize" && sig.receiver.nil?
       if text.nil?
-        # `getter x = [] of T`: the type of the ivar the macro declares.
-        if item.origin.macro? && sig.params.empty? && item.name[0].letter?
+        # `getter x = [] of T`: the type of the ivar the macro declares
+        # (built-in hardcoded accessors only; general macro-expanded defs and
+        # yielded defs have real bodies to summarise).
+        if item.origin.macro? && !item.exact_source? && item.expansion.nil? && sig.params.empty? && item.name[0].letter?
           ivar = (sig.receiver ? "@@" : "@") + item.name.rstrip("?!")
           t = Infer.ivar_type(map, @table, m.owner, ivar, !sig.receiver.nil?, @ctx)
           return Subst.apply(@table, t, m.bindings) unless @table.unknown?(t)
@@ -3034,11 +3204,12 @@ module ClearLS::Types
       # The annotation is a restriction: the compiler gives the call the
       # body's type when that one is narrower (`def f : Number; 1; end`
       # is Int32 at the call). A compiler fact has the body the compiler
-      # typed, when it could be exported; macro items have none. Summarising
-      # every annotated def would blow the summary budget, so only when the
-      # annotation can be narrowed: a named type with subtypes, or a union
-      # with 2+ non-nil members or a `T?` whose T has subtypes (nothing
-      # narrower exists otherwise). A body naming a bare generic
+      # typed, when it could be exported; expanded macro defs carry bodies
+      # via exact source, `ExpansionStore`, or an attached compiler fact.
+      # Summarising every annotated def would blow the summary budget, so
+      # only when the annotation can be narrowed: a named type with subtypes,
+      # or a union with 2+ non-nil members or a `T?` whose T has subtypes
+      # (nothing narrower exists otherwise). A body naming a bare generic
       # (`@raw.as?(Hash)`) keeps the annotation.
       if item.kind.def? && body_source?(item) && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
         body = Subst.apply(@table, summary(c, block_ret).returns, free_var_bindings(c, block_ret))
@@ -3049,10 +3220,14 @@ module ClearLS::Types
       declared
     end
 
-    # A def whose body a summary can read: written in a file, or a compiler
-    # fact that carries the materialised body.
+    # A def whose body a summary can read: written in a file, expanded by the
+    # declaration macro evaluator (exact source, expansion text, or attached
+    # compiler fact), or a compiler fact that carries the materialised body.
     private def body_source?(item : Items::Item) : Bool
-      item.origin.source? || (item.origin.compiler? && !item.fact_body.nil?)
+      return true if item.origin.source?
+      return !item.fact_body.nil? if item.origin.compiler?
+      return true if item.origin.macro? && (item.exact_source? || !item.expansion.nil? || map.attached_facts.has_key?(item.object_id))
+      false
     end
 
     # `:pointer_malloc` of `@[Primitive(:pointer_malloc)]`.
@@ -3276,7 +3451,9 @@ module ClearLS::Types
         n = sig.try(&.params.size) || 0
         inner.param_args = positional_param_args(sig, eff_args.size > n ? eff_args[0, n] : eff_args)
         inner.yield_value = eff_args[n]? if eff_args.size > n
-        inner.with_source(node.tree.text).run
+        inner.macro_expander = @macro_expander
+        inner.file = m.site.file
+        inner.with_tree(node.tree).run
         yields = inner.yield_types.map { |ts| union_or_unknown(ts.uniq) }
         Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, yields, inner.with_self)
       end
@@ -3377,7 +3554,7 @@ module ClearLS::Types
     # with `x` unknown is Int32, not the union of every overload's
     # return).
     private def builtin_return(res : CallResolution, recv : TyId, name : String, args : Array(TyId)) : TyId?
-      return nil unless res.candidates.all?(&.match.site.item.origin.compiler?)
+      return nil unless res.candidates.all? { |c| c.match.site.item.origin.compiler? || c.match.site.item.origin.macro? }
       primitive_op(recv, name, args) || generated_method(recv, name, args)
     end
 
@@ -3386,8 +3563,22 @@ module ClearLS::Types
       ty.kind.named? && ty.args.size == 1 ? ty.args[0] : @table.unknown
     end
 
-    private def parse_type(text : String) : TyId
-      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params, @ctx.self_type)
+    private def parse_type(text : String, e : HIR::Expr? = nil) : TyId
+      TypeExprParser.parse(text, @table, lookup_ns, @ctx.type_params, @ctx.self_type, typeofs: typeof_map(e))
+    end
+
+    # `typeof(...)` slices of *e*'s type text to their instance types
+    # (`typeof` value exprs are metaclasses), keyed by source text.
+    private def typeof_map(e : HIR::Expr?) : Hash(String, TyId)?
+      src = @source || return nil
+      ofs = e.try(&.type_ofs) || return nil
+      return nil if ofs.empty?
+      map = {} of String => TyId
+      ofs.each do |t|
+        r = @body.expr(t).range
+        map[src.byte_slice(r.start, r.size)] = instance_of(operand(t))
+      end
+      map
     end
   end
 end

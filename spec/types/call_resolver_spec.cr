@@ -213,4 +213,52 @@ describe Types::CallResolver do
     bind.call(forwarded, no_block).should be_nil
     bind.call(forwarded, with_block).should_not be_nil
   end
+
+  it "treats &block as optional on macros while requiring it on defs" do
+    r = resolutions(<<-CR, "m6")
+      module Q
+        macro m6(*deps, &block)
+          {{deps.size}}
+        end
+      end
+      def m
+        Q.m6(1, 2)
+        Q.m6(1, 2) { }
+        Q.m6
+      end
+      CR
+    got = r.to_h { |(t, k, c)| {t, {k, c.size}} }
+    got["Q.m6(1, 2)"].should eq({Types::ResolutionKind::Unique, 1})
+    got["Q.m6(1, 2) { }"].should eq({Types::ResolutionKind::Unique, 1})
+    got["Q.m6"].should eq({Types::ResolutionKind::Unique, 1})
+
+    r_plain = resolutions(<<-CR, "m_plain")
+      module Q
+        macro m_plain(x)
+          {{x}}
+        end
+      end
+      def m
+        Q.m_plain(1)
+        Q.m_plain(1) { }
+      end
+      CR
+    got_plain = r_plain.to_h { |(t, k, c)| {t, {k, c.size}} }
+    got_plain["Q.m_plain(1)"].should eq({Types::ResolutionKind::Unique, 1})
+    got_plain["Q.m_plain(1) { }"].should eq({Types::ResolutionKind::Unique, 1})
+
+    r_def = resolutions(<<-CR, "f")
+      class R
+        def f(*deps, &block)
+        end
+      end
+      def m(r : R)
+        r.f(1, 2)
+        r.f(1, 2) { }
+      end
+      CR
+    got_def = r_def.to_h { |(t, k, c)| {t, {k, c.size}} }
+    got_def["r.f(1, 2)"].should eq({Types::ResolutionKind::NameOnly, 0})
+    got_def["r.f(1, 2) { }"].should eq({Types::ResolutionKind::Unique, 1})
+  end
 end

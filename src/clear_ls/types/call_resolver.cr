@@ -158,16 +158,20 @@ module ClearLS::Types
       end
       params = sig.params
       structural = Compatibility::Compatible
-      block_p = params.index(&.kind.block?)
-      # A block parameter makes the block mandatory; without one a block is
-      # an error. A compiler fact whose exported body yields, or a source
-      # def whose body yields, is the same (`delegate`'s forwarding
+      # A block parameter makes the block mandatory on a def; without one a
+      # block is an error. A compiler fact whose exported body yields, or a
+      # source def whose body yields, is the same (`delegate`'s forwarding
       # overload has the plain one's header and no `&block`): it needs a
-      # block and cannot be called without one.
-      if site.block
-        return nil unless block_p || fact_yields?(m.site.item) || source_yields?(m.site)
-      else
-        return nil if block_p || fact_yields?(m.site.item)
+      # block and cannot be called without one. Macro blocks are optional
+      # and always accepted (a macro may use `&block`, `{{ yield }}`, or
+      # ignore a passed block).
+      unless m.site.item.kind.macro?
+        block_p = params.index(&.kind.block?)
+        if site.block
+          return nil unless block_p || fact_yields?(m.site.item) || source_yields?(m.site)
+        else
+          return nil if block_p || fact_yields?(m.site.item)
+        end
       end
 
       splat_idx = params.index(&.kind.splat?)

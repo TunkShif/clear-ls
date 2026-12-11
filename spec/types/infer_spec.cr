@@ -70,6 +70,10 @@ describe Types::TypeExprParser do
     p.call("-> Nil").should eq "Proc(Nil)"
     p.call("Hash(String, Array(T))").should eq "Hash(String, Array(T))"
     p.call("Int32.class").should eq "Int32.class"
+    # Keys the parser does not read give unknown, not an exception.
+    p.call("NamedTuple(a: Int32, %[k]: String)").should eq "?"
+    p.call("NamedTuple(a: Int32, String)").should eq "?"
+    p.call("{a: Int32, String}").should eq "?"
     p.call("UInt8*").should eq "Pointer(UInt8)"
     p.call("Missing::Type").should eq "?"
     p.call("(Int32 -> Nil)?").should eq "Proc(Int32, Nil)?"
@@ -81,6 +85,17 @@ describe Types::TypeExprParser do
      t.proc([t.union([int, str])], t.named!("Nil"))].each do |ty|
       Types::TypeExprParser.parse(t.to_s(ty), t, Semantics::DefMap::PROGRAM, ["T"]).should eq ty
     end
+  end
+
+  it "resolves typeof slices through the typeofs map" do
+    map = Semantics::DefMap.new
+    map.add_file(FileId.new(0), Items::Lower.lower(Syntax::Parser.new.parse(PRELUDE)))
+    t = Types::TypeTable.new(map)
+    i32 = t.named!("Int32")
+    parse = ->(s : String, m : Hash(String, Types::TyId)?) { t.to_s(Types::TypeExprParser.parse(s, t, Semantics::DefMap::PROGRAM, typeofs: m)) }
+    parse.call("Array(typeof(foo(1)))", {"typeof(foo(1))" => i32}).should eq "Array(Int32)"
+    # Without a map `typeof` is unknown, but the balanced close is found.
+    parse.call("Hash(typeof(a(1)), Int32)", nil).should eq "Hash(?, Int32)"
   end
 end
 
@@ -1448,6 +1463,31 @@ describe "Types::Infer typeof and constants" do
     type_of_local(r, "t").should eq "String.class"
     type_of_local(r, "x").should eq "Array(Int32)"
     type_of_local(r, "n").should eq "Array(String)"
+  end
+
+  it "types typeof inside type expressions" do
+    r = infer(<<-CR, 0)
+      def m
+        x = [1]
+        s = "a"
+        a = Array(typeof(x.first)).new
+        b = Array(typeof(x.first, s)).new
+        h = Hash(String, typeof(x)).new
+        p = ::Pointer(typeof(1, 2)).malloc(2)
+        n = Array(typeof([s].first)).new
+        w = x.as(typeof(x))
+        c = [] of Array(typeof(s))
+        v : typeof(s) = s
+      end
+      CR
+    type_of_local(r, "a").should eq "Array(Int32)"
+    type_of_local(r, "b").should eq "Array(Int32 | String)"
+    type_of_local(r, "h").should eq "Hash(String, Array(Int32))"
+    type_of_local(r, "p").should eq "Pointer(Int32)"
+    type_of_local(r, "n").should eq "Array(String)"
+    type_of_local(r, "w").should eq "Array(Int32)"
+    type_of_local(r, "c").should eq "Array(Array(String))"
+    type_of_local(r, "v").should eq "String"
   end
 end
 

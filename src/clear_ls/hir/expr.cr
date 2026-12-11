@@ -142,10 +142,15 @@ module ClearLS::HIR
     # A `MacroIf` branch: when the compiler expands it (earlier branches'
     # conditions false, its own true).
     getter cond : Items::Cond?
+    # `typeof(...)` value expressions inside the type text (`type_text`,
+    # a `Const`/`generic_instance_type` name): lowered so their locals are
+    # read and their types feed the type-expression parser.
+    getter type_ofs : Array(ExprId)
 
     def initialize(@id, @kind, @range, @scope, *, @syntax = Syntax::Kind::Unknown, @name = nil, @name_range = nil,
                    @binding = nil, @receiver = nil, @children = [] of ExprId, @named_args = [] of {String, ExprId},
-                   @block = nil, @text = nil, @type_text = nil, @type_text2 = nil, @cond = nil)
+                   @block = nil, @text = nil, @type_text = nil, @type_text2 = nil, @cond = nil,
+                   @type_ofs = [] of ExprId)
     end
 
     # Call with no receiver, arguments, or block: `foo`. Ambiguous between a

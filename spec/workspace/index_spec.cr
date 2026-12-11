@@ -136,6 +136,143 @@ describe Index do
       idx.def_map_for(state.id).lookup_path("FromB").should_not be_nil
     end
   end
+
+  it "sorts spec view roots by path when FileIds were assigned in another order" do
+    with_project({
+      "shard.yml"           => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr"          => "class App\nend\n",
+      "spec/spec_helper.cr" => "module SpecHelper\nend\n",
+      "spec/z_spec.cr"      => "require \"./spec_helper\"\n",
+      "spec/a_spec.cr"      => "require \"./spec_helper\"\n",
+    }) do |root|
+      vfs = VFS.new
+      z_id = vfs.id_for(VFS.uri_for(File.join(root, "spec/z_spec.cr")))
+      a_id = vfs.id_for(VFS.uri_for(File.join(root, "spec/a_spec.cr")))
+      z_id.value.should be < a_id.value
+      idx = Index.new(project(root), vfs)
+      idx.load(workers: 1)
+      roots = idx.view_for(a_id).roots
+      names = roots.map { |id| File.basename(idx.entry?(id).not_nil!.path) }
+      names.should eq ["a_spec.cr", "z_spec.cr"]
+    end
+  end
+
+  it "drops a file required only inside a false reflection branch and keeps a macro require" do
+    with_project({
+      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr" => <<-CR,
+        {% if @top_level.class? %}
+          require "./ghost"
+        {% end %}
+        require "./kept"
+        macro pull
+          require "./dyn"
+        end
+        pull
+        CR
+      "src/ghost.cr" => "class Ghost\nend\n",
+      "src/kept.cr"  => "class Kept\nend\n",
+      "src/dyn.cr"   => "class Dyn\nend\n",
+    }) do |root|
+      vfs = VFS.new
+      idx = Index.new(project(root), vfs)
+      idx.load(workers: 1)
+      app = vfs.id_for(VFS.uri_for(File.join(root, "src/app.cr")))
+      idx.entry_for_path?(File.join(root, "src/ghost.cr")).should_not be_nil
+      map = idx.def_map_for(app)
+      map.lookup_path("Ghost").should be_nil
+      map.lookup_path("Kept").should_not be_nil
+      map.lookup_path("Dyn").should_not be_nil
+      names = idx.visible_files(app).map { |id| File.basename(idx.entry?(id).not_nil!.path) }
+      names.includes?("app.cr").should be_true
+      names.includes?("kept.cr").should be_true
+      names.includes?("dyn.cr").should be_true
+      names.includes?("ghost.cr").should be_false
+    end
+  end
+
+  it "resolves false-branch and macro-only files on their first lookup" do
+    with_project({
+      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr" => <<-CR,
+        class App; end
+        {% if @top_level.class? %}
+          require "./ghost"
+        {% end %}
+        macro pull
+          require "./dyn"
+        end
+        pull
+        CR
+      "src/ghost.cr" => "class Ghost; end",
+      "src/dyn.cr"   => "class Dyn; end",
+    }) do |root|
+      vfs = VFS.new
+      ghost = vfs.id_for(VFS.uri_for(File.join(root, "src/ghost.cr")))
+      dyn = vfs.id_for(VFS.uri_for(File.join(root, "src/dyn.cr")))
+      app = vfs.id_for(VFS.uri_for(File.join(root, "src/app.cr")))
+
+      idx = Index.new(project(root), vfs).tap(&.load(workers: 1))
+      idx.rebuilds.should eq 0
+      first = idx.def_map_for(ghost)
+      first.lookup_path("Ghost").should_not be_nil
+      first.lookup_path("App").should be_nil
+      idx.def_map_for(ghost).should be first
+      idx.visible_files(ghost).should eq Set{ghost}
+
+      cold = Index.new(project(root), vfs).tap(&.load(workers: 1))
+      cold.visible_files(dyn).should eq Set{app, dyn}
+      cold.def_map_for(dyn).should be cold.def_map
+      cold.rebuilds.should eq 1
+
+      cold = Index.new(project(root), vfs).tap(&.load(workers: 1))
+      cold.visible_files(ghost).should eq Set{ghost}
+      cold.rebuilds.should eq 1 # Resolving project membership does not build the standalone map.
+    end
+  end
+
+  it "refreshes cross-file macro spans in live maps and across cache hits" do
+    definition = "macro gen\n  def emitted; end\nend\n"
+    caller = "require \"./macros\"\ngen\n"
+    with_project({
+      "shard.yml"     => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr"    => caller,
+      "src/macros.cr" => definition,
+    }) do |root|
+      vfs = VFS.new
+      idx = Index.new(project(root), vfs).tap(&.load(workers: 1))
+      macro_uri = VFS.uri_for(File.join(root, "src/macros.cr"))
+      macro_file = vfs.id_for(macro_uri)
+      call_uri = VFS.uri_for(File.join(root, "src/app.cr"))
+      call_file = vfs.id_for(call_uri)
+      segments = ->(map : Semantics::DefMap) do
+        map.expansions.for_file(call_file).find! { |exp| exp.macro_name == "gen" }.span_map.segments
+          .select(&.kind.macro_def?).map do |seg|
+          seg.file.should eq macro_file
+          TextRange.new(seg.src_start, seg.src_end)
+        end
+      end
+
+      map = idx.def_map
+      map.expansions.for_file(macro_file).should be_empty
+      original = segments.call(map)
+      original.should_not be_empty
+      padding = "# moved\n\n"
+      idx.update(vfs.open(macro_uri, padding + definition, 1)).should be_false
+      idx.def_map.should be map
+      shifted = original.map { |r| TextRange.new(r.start + padding.bytesize.to_u32, r.end + padding.bytesize.to_u32) }
+      segments.call(map).should eq shifted
+
+      # Change declarations after the call without moving its range.
+      hits = idx.expansion_cache.hits
+      idx.update(vfs.open(call_uri, caller + "class Added; end\n", 1)).should be_true
+      segments.call(idx.def_map).should eq shifted
+      idx.expansion_cache.hits.should eq hits
+      idx.update(vfs.open(call_uri, caller + "class Replaced; end\n", 2)).should be_true
+      segments.call(idx.def_map).should eq shifted
+      idx.expansion_cache.hits.should eq hits + 1
+    end
+  end
 end
 
 describe "DefIds and the word index" do

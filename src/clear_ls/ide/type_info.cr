@@ -377,13 +377,13 @@ the current instance"
           return hit
         end
         map[ns].each_member_site do |s|
-          next unless s.file == @state.id && s.item.origin.macro? && s.item.range == call.range
+          next unless s.file == @state.id && s.item.origin.macro? && !s.item.exact_source? && s.item.expansion.nil? && s.item.range == call.range
           generated << s.item if s.item.kind.def?
         end
         macro_name = node.text
       else
         map[ns].each_member_site do |s|
-          next unless s.file == @state.id && s.item.origin.macro? && s.item.kind.def? && s.item.name_range == node.range
+          next unless s.file == @state.id && s.item.origin.macro? && !s.item.exact_source? && s.item.expansion.nil? && s.item.kind.def? && s.item.name_range == node.range
           generated << s.item
         end
         call = node
@@ -734,7 +734,8 @@ class method: `self` is `" << owner << ".class`"
         info.each_member_site do |site|
           item = site.item
           next unless site.file == @state.id && (item.kind.instance_var? || item.kind.class_var?)
-          next unless item.origin.macro? || item.initializer?
+          next if item.origin.macro? && !item.exact_source? && !item.expansion.nil?
+          next unless (item.origin.macro? && !item.exact_source?) || item.initializer?
           anchor = item.name_range.end
           next unless range.touches?(anchor) && !typed_after?(anchor)
           cvar = item.kind.class_var?

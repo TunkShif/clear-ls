@@ -2,43 +2,52 @@
 
 ```text
 VFS (disk + unsaved buffers) → snapshot → Tree-sitter CST (incremental)
-   ├── declarations → ItemTree → DefMap (+ compiler facts) → Index
+   ├── declarations → ItemTree → DefMapBuilder (program-order macro expansion) → DefMap (+ residual compiler facts) → Index
    └── bodies (on demand) → HIR → CFG → flow-sensitive inference → overload resolution
-                                              ↑ per-call return summaries
-crystal build / tool (background) → diagnostics, macro facts, expansions, formatting
+                                              ↑ per-call return summaries & value-macro evaluation
+crystal build / tool (background) → diagnostics, residual compiler facts, expandMacro, formatting
 ```
 
 - **Two trees.** Declarations (classes, methods, constants) and method bodies
-  are separate representations. Declarations are merged across reopened types
+  are separate representations. `DefMapBuilder` walks each program in Crystal
+  program order (`prelude` → roots → `require` at statement order), merging
+  reopened types and expanding declaration macros, inline declaration macros,
+  and hooks (`inherited`, `included`, `extended`, `method_added`, `finished`)
   into a `DefMap` that does lookups the way the compiler does. Bodies are
-  lowered on demand and cached per file revision. Editing a method body
-  doesn't rebuild the declaration index.
+  lowered on demand and cached per file revision. Editing a method body —
+  including inside a pure DSL macro block whose structural declarations did
+  not change — does not rebuild the declaration index.
 - **Inference.** Each body becomes a control-flow graph. A dataflow solver
   computes the type of every local at every point, narrowing at each branch.
   Calls are resolved against all overloads with three-valued matching
   (yes / no / maybe), so unknown arguments never rule out an overload.
   Return types of unannotated methods are computed per call shape, with
-  budgets that keep requests responsive.
+  budgets that keep requests responsive. Macro calls used as values are
+  evaluated lazily on demand during inference.
 - **Program views.** Each program (a shard target, a spec suite, a script)
   gets its own `DefMap` built from its own `require` closure, so a file sees
-  the same declarations the compiler would see.
-- **Compiler facts fill gaps.** After each background check, an exporter
-  collects methods and instance variables that macros generated. These are
-  added only where the source has no declaration, labeled as coming from the
-  compiler, and dropped for files saved since the check. A method fact also
-  carries the body the compiler materialised (`m.body` after
-  `macro finished`), so inference types a generated method from the code the
-  compiler typed instead of guessing. The stdlib's macro-generated methods
-  come from one stdlib-only export, cached globally.
+  the same declarations the compiler would see. Depth-0 declaration
+  expansions are cached in memory across rebuilds and persisted in global
+  stdlib and shard expansion packs across restarts.
+- **Residual compiler facts fill gaps.** After each background check, an
+  exporter collects what owned macro expansion cannot determine: undeclared
+  instance variable types (`@x = expr`, `out @x`), macro-generated def bodies
+  that still contain type-dependent macro syntax (`@def`,
+  `@type.instance_vars`, `typeof`, e.g. `JSON::Serializable`), external/`run`/
+  ECR or fail-closed declaration macros, and unemitted overloads. These are
+  added only where source and expanded declarations lack them, labeled as
+  coming from the compiler, and dropped for files saved since the check.
+  Remaining stdlib gap methods (`Int32#+`, `Enum#to_i8`, etc.) come from one
+  stdlib-only export, cached globally.
 - **Static Tree-sitter.** The Tree-sitter runtime and Crystal grammar are
   compiled from pinned sources and linked into the binary. There's no
   dynamic dependency to install.
 
-The code is organized in layers under `src/clear_ls/`: `syntax`, `vfs`,
-`items`, `cache`, `semantics`, `workspace`, `hir`, `flow`, `types`,
-`compiler`, `ide` and `lsp`. Each layer depends only on the layers below it,
-and only `syntax/` uses Tree-sitter directly. The `ide` layer has no protocol
-types, and `lsp` maps it to JSON-RPC.
+The code is organized in layers under `src/clear_ls/`: `base`, `syntax`,
+`macros`, `vfs`, `items`, `cache`, `semantics`, `workspace`, `hir`, `flow`,
+`types`, `compiler`, `ide` and `lsp`. Each layer depends only on the layers
+below it, and only `syntax/` uses Tree-sitter directly. The `ide` layer has
+no protocol types, and `lsp` maps it to JSON-RPC.
 
 ## Further reading
 

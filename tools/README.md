@@ -20,6 +20,7 @@ usage comment.
 | `refs_probe ROOT PREFIX` | call-resolution kinds over every body (what a reference index would contain), full-inference time, and name-filtered lookup cost (`NAMES=a,b`); `SHOW=Kind` samples |
 | `startup ROOT [RUNS]` | startup split: detect, `Index#load` (walk / parse rounds / require resolution / word sets / trim), DefMap build. `WORKERS=n` |
 | `type_marks ROOT FILE...` | clear-ls type of every `__t(expr)` marker, spelled like the compiler; used by `book_diff.py` |
+| `macro_sites ROOT < sites.jsonl` | macro evaluator expansion and inferred type of each macro call site; used by `macro_diff/run.py` |
 
 Example: `bin/probes/coverage $PWD $PWD/src`, or with the stdlib as PREFIX
 (`crystal env CRYSTAL_PATH`).
@@ -86,3 +87,37 @@ stdlib (`make grammar-check`) and in `lib/` + `tools/external`
 (`make grammar-check-ext`: Marten, Athena); `check` compares and exits 1
 when a file that parsed before fails now. Used for every grammar change
 (Phase 19).
+
+## Macro survey (`tools/macro_survey/`)
+
+Measures which macro-language features real Crystal code uses, for the
+macro evaluation research (issue #25, section 4). Uses the compiler's own
+parser, not tree-sitter.
+
+| Script | Use |
+|---|---|
+| `fetch.sh [CORPUS_DIR]` | clones the 27 pinned shards into `tools/macro_survey/corpus/` (gitignored), from the shards cache when it has them (`SHARDS_CACHE_PATH`, default `~/.cache/shards`), else GitHub |
+| `run.sh [CORPUS_DIR [OUT_DIR]]` | builds `extract.cr`, extracts the stdlib, compiler and corpus into `records.jsonl`, writes `report.txt` (default `tools/macro_survey/out/`, gitignored); ~45 s |
+| `extract.cr` | `group<TAB>path` lines on stdin → one JSON record per macro definition, inline macro code and call |
+| `aggregate.py RECORDS [CRYSTAL_SRC CORPUS_DIR]` | the report tables: tiers T0–T3 per macro, inline code, call sites, most-used methods and macros, examples. The tier rules are at the top of the file |
+
+## Macro evaluator vs compiler (`tools/macro_diff/`)
+
+Issue #25: for every macro call in value position found by the
+macro survey, compares the clear-ls expansion and the call's type with
+the compiler's. The compiler side links the compiler as a library and
+type-checks each program once (the compiler itself for stdlib/compiler
+calls; each shard's specs for the shard's calls).
+
+| Script | Use |
+|---|---|
+| `setup.sh [CORPUS_DIR]` | `shards install` in each corpus shard (one at a time) plus `athena-spec` for the Athena components |
+| `build.sh [OUT]` | builds `compiler_sites.cr` (installs the compiler's shards into `tools/macro_diff/lib/` first); release ~10 min, `RELEASE=0` ~1 min |
+| `compiler_sites.cr` | `sites ENTRY.cr... < sites.jsonl`: expansions and types of the macro calls at the sites; `normalize`: parse and print texts with the compiler's parser |
+| `run.py [--only P,...] [--show N]` | runs both sides per program and writes `out/report.txt` (per program, tier, macro; failure kinds; examples) and `out/results.jsonl`; ~5 min |
+
+Results and findings: `docs/dev/macro-diff.md`.
+
+Order: `macro_survey/fetch.sh`, `macro_survey/run.sh`, `macro_diff/setup.sh`,
+`macro_diff/build.sh`, `make bin/probes/macro_sites`, `macro_diff/run.py`.
+

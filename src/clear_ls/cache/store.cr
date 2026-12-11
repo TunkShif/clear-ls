@@ -27,6 +27,10 @@ module ClearLS::Cache
     # Days without use after which a pack is deleted by `#flush`.
     EVICT_AFTER = 30.days
 
+    MAX_EXPANSION_ENTRIES  = 4096
+    MAX_EXPANSION_BYTES    = 16 * 1024 * 1024
+    MAX_EXPANSION_VARIANTS = 4
+
     getter dir : String
     getter hits = 0
     getter misses = 0
@@ -43,6 +47,13 @@ module ClearLS::Cache
     @hit_count = Atomic(Int32).new(0)
     @miss_count = Atomic(Int32).new(0)
     @unchanged_count = Atomic(Int32).new(0)
+    # Lazily loaded persistent expansion packs per area key.
+    @expansion_packs = {} of String => Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))
+    @expansion_packs_loaded = Set(String).new
+    @expansion_pack_counts = Hash(String, Int32).new(0)
+    @expansion_pack_bytes = Hash(String, Int64).new(0_i64)
+    @expansions_dirty = Set(String).new
+    @expansions_touched = Set(String).new
 
     def initialize(@dir : String, stdlib_dir : String?, crystal_version : String?, project_root : String)
       if stdlib_dir && Dir.exists?(stdlib_dir)
@@ -212,9 +223,215 @@ module ClearLS::Cache
         Log.warn { "cache: cannot write #{key}: #{ex.message}" }
       end
       @added.clear
+      flush_expansions
       now = Time.utc
       @packs.each { |key, pack| File.touch(pack_path(key), now) if pack rescue nil }
       evict(now)
+    end
+
+    # Looks up persisted depth-0 expansion variants when both *macro_path*
+    # and *call_path* belong to the same stdlib or shard pack root. Returns
+    # `{area_prefix, variants}` on hit, or `nil` on miss.
+    def lookup_expansions(
+      macro_path : String,
+      macro_range : TextRange,
+      macro_fingerprint : UInt64,
+      call_path : String,
+      call_range : TextRange,
+      call_text_hash : UInt64,
+      scope_full_name : String,
+      owner_kind : UInt8,
+    ) : {String, Array(PersistedExpansionEntry)}?
+      macro_area = area_of(macro_path) || return nil
+      call_area = area_of(call_path) || return nil
+      return nil unless macro_area.key == call_area.key
+
+      prefix = macro_area.prefix
+      table = expansion_pack_for(macro_area.key)
+      pkey = PersistedExpansionKey.new(
+        macro_path: macro_path[prefix.size..],
+        macro_range: macro_range,
+        macro_fingerprint: macro_fingerprint,
+        call_path: call_path[prefix.size..],
+        call_range: call_range,
+        call_text_hash: call_text_hash,
+        scope_full_name: scope_full_name,
+        owner_kind: owner_kind,
+      )
+      variants = table[pkey]? || return nil
+      return nil if variants.empty?
+      {prefix, variants}
+    end
+
+    # Records a freshly produced eligible depth-0 expansion for `#flush_expansions`.
+    # All non-virtual paths (*macro_path*, *call_path*, *span_map_call_path*,
+    # and every segment path) must lie inside the same stdlib or shard pack root.
+    def record_expansion(
+      macro_path : String,
+      macro_range : TextRange,
+      macro_fingerprint : UInt64,
+      call_path : String,
+      call_range : TextRange,
+      call_text_hash : UInt64,
+      scope_full_name : String,
+      owner_kind : UInt8,
+      text : String,
+      span_map_call_path : String?,
+      span_map_call_range : TextRange,
+      span_map_segments : Array(PersistedSpanSegment),
+      raw_fingerprint : UInt64,
+      skipped_file : Bool,
+      reads : Array(PersistedRead),
+      raw_tree : Items::ItemTree?,
+    ) : Bool
+      macro_area = area_of(macro_path) || return false
+      call_area = area_of(call_path) || return false
+      return false unless macro_area.key == call_area.key
+      prefix = macro_area.prefix
+
+      rel_sm_call_path = if p = span_map_call_path
+                           return false unless p.starts_with?(prefix)
+                           p[prefix.size..]
+                         end
+      rel_segments = Array(PersistedSpanSegment).new(span_map_segments.size)
+      span_map_segments.each do |seg|
+        rel_p = if p = seg.path
+                  return false unless p.starts_with?(prefix)
+                  p[prefix.size..]
+                end
+        rel_segments << PersistedSpanSegment.new(
+          seg.out_start, seg.out_end, rel_p, seg.src_start, seg.src_end, seg.kind, seg.from_yield
+        )
+      end
+
+      pkey = PersistedExpansionKey.new(
+        macro_path: macro_path[prefix.size..],
+        macro_range: macro_range,
+        macro_fingerprint: macro_fingerprint,
+        call_path: call_path[prefix.size..],
+        call_range: call_range,
+        call_text_hash: call_text_hash,
+        scope_full_name: scope_full_name,
+        owner_kind: owner_kind,
+      )
+      pentry = PersistedExpansionEntry.new(
+        text: text,
+        span_map: PersistedSpanMap.new(rel_sm_call_path, span_map_call_range, rel_segments),
+        raw_fingerprint: raw_fingerprint,
+        skipped_file: skipped_file,
+        reads: reads.uniq,
+        raw_tree: raw_tree,
+      )
+
+      entry_size = persisted_entry_bytes(pentry)
+      return false if entry_size > MAX_EXPANSION_BYTES.to_i64
+
+      key = macro_area.key
+      table = expansion_pack_for(key)
+      if variants = table[pkey]?
+        if idx = variants.index { |existing| existing.reads == pentry.reads }
+          existing = variants[idx]
+          if same_persisted_entry?(existing, pentry)
+            return false
+          end
+          old_size = persisted_entry_bytes(existing)
+          return false if @expansion_pack_bytes[key] - old_size + entry_size > MAX_EXPANSION_BYTES.to_i64
+          variants[idx] = pentry
+          @expansion_pack_bytes[key] += entry_size - old_size
+          @expansions_dirty << key
+          return true
+        end
+        if variants.size >= MAX_EXPANSION_VARIANTS
+          removed = variants.shift
+          @expansion_pack_bytes[key] -= persisted_entry_bytes(removed)
+          @expansion_pack_counts[key] -= 1
+        end
+      end
+
+      if @expansion_pack_counts[key] >= MAX_EXPANSION_ENTRIES ||
+         @expansion_pack_bytes[key] + entry_size > MAX_EXPANSION_BYTES.to_i64
+        return false
+      end
+
+      (table[pkey] ||= [] of PersistedExpansionEntry) << pentry
+      @expansion_pack_counts[key] += 1
+      @expansion_pack_bytes[key] += entry_size
+      @expansions_dirty << key
+      true
+    end
+
+    # Writes expansion packs that gained entries (atomically) and touches
+    # expansion packs that were used. Errors are logged, never raised.
+    def flush_expansions : Nil
+      now = Time.utc
+      @expansions_dirty.each do |key|
+        entries = @expansion_packs[key]? || next
+        next if entries.empty?
+        path = expansions_pack_path(key)
+        Pack.write_expansions(path, key, entries)
+        @expansions_touched << key
+      rescue ex
+        Log.warn { "cache: cannot write #{key} expansions: #{ex.message}" }
+      end
+      @expansions_dirty.clear
+      @expansions_touched.each do |key|
+        path = expansions_pack_path(key)
+        File.touch(path, now) if File.file?(path) rescue nil
+      end
+      @expansions_touched.clear
+    end
+
+    private def expansion_pack_for(key : String) : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))
+      return @expansion_packs[key] if @expansion_packs_loaded.includes?(key)
+      @expansion_packs_loaded << key
+      path = expansions_pack_path(key)
+      entries = if File.file?(path)
+                  begin
+                    loaded = Pack.read_expansions(path, expected_key: key)
+                    @expansions_touched << key
+                    loaded
+                  rescue ex : FormatError
+                    Log.warn { "cache: #{path}: #{ex.message}, ignored" }
+                    {} of PersistedExpansionKey => Array(PersistedExpansionEntry)
+                  end
+                else
+                  {} of PersistedExpansionKey => Array(PersistedExpansionEntry)
+                end
+      count = 0
+      bytes = 0_i64
+      entries.each_value do |variants|
+        variants.each do |e|
+          count += 1
+          bytes += persisted_entry_bytes(e)
+        end
+      end
+      @expansion_pack_counts[key] = count
+      @expansion_pack_bytes[key] = bytes
+      @expansion_packs[key] = entries
+    end
+
+    private def same_persisted_entry?(a : PersistedExpansionEntry, b : PersistedExpansionEntry) : Bool
+      a.text == b.text &&
+        a.span_map == b.span_map &&
+        a.raw_fingerprint == b.raw_fingerprint &&
+        a.skipped_file == b.skipped_file &&
+        a.reads == b.reads &&
+        a.raw_tree.nil? == b.raw_tree.nil?
+    end
+
+    private def persisted_entry_bytes(entry : PersistedExpansionEntry) : Int64
+      bytes = entry.text.bytesize.to_i64
+      bytes += entry.span_map.segments.size.to_i64 * 32
+      bytes += entry.reads.size.to_i64 * 32
+      if tree = entry.raw_tree
+        bytes += tree.requires.size.to_i64 * 64 + tree.mixins.size.to_i64 * 64
+        bytes += tree.macro_calls.size.to_i64 * 128 + tree.inline_macros.size.to_i64 * 96
+        tree.each_item do |item|
+          bytes += 256 + item.mixins.size.to_i64 * 64
+          bytes += item.macro_calls.size.to_i64 * 128 + item.inline_macros.size.to_i64 * 96
+        end
+      end
+      bytes
     end
 
     private def evict(now : Time) : Nil
@@ -231,6 +448,10 @@ module ClearLS::Cache
 
     def pack_path(key : String) : String
       File.join(@dir, "packs", key.gsub(/[^A-Za-z0-9._+-]/, '_') + ".pack")
+    end
+
+    def expansions_pack_path(key : String) : String
+      File.join(@dir, "packs", key.gsub(/[^A-Za-z0-9._+-]/, '_') + ".expansions.pack")
     end
 
     private def read_pack(area : Area) : Pack?

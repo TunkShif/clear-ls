@@ -1,6 +1,7 @@
 require "./clear_ls/version"
 require "./clear_ls/base/line_index"
 require "./clear_ls/syntax"
+require "./clear_ls/macros"
 require "./clear_ls/items"
 require "./clear_ls/hir"
 require "./clear_ls/flow"

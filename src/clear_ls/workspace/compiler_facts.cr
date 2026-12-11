@@ -32,6 +32,77 @@ module ClearLS::Workspace
       new(methods, ivars, digests)
     end
 
+    private record SourceFilterFile,
+      index : LineIndex,
+      blocked : Array(TextRange),
+      source_defs : Hash(String, Array(Items::Item))
+
+    # Drops method facts that unambiguously refer to plain `Origin::Source`
+    # `def`s (or `initialize` for a compiler-generated `new`, or `lib` `fun`s)
+    # outside any `MacroCall` or `InlineMacro` in the file's `ItemTree`.
+    #
+    # Conservative for project facts: if *file_info* returns nil, the tree had
+    # parse recovery, or the fact's byte offset falls inside any `MacroCall`
+    # (including `block_range`) or `InlineMacro`, the fact is kept for full
+    # `declared?` / `attached_facts` matching during `#apply`.
+    def self.filter_source_defs(
+      methods : Array(ClearLS::Compiler::Exporter::MethodFact),
+      file_info : String -> {String, Items::ItemTree}?,
+    ) : Array(ClearLS::Compiler::Exporter::MethodFact)
+      return methods if methods.empty?
+      files = {} of String => SourceFilterFile?
+      methods.select do |f|
+        info = files.fetch(f.file) { files[f.file] = build_source_filter_file(f.file, file_info) }
+        next true unless info
+        next true if f.line < 1 || f.column < 1
+        name = f.header[/\A[^(\s]+/]? || next true
+        offset = info.index.offset(LineCol.new((f.line - 1).to_u32, (f.column - 1).to_u32), PositionEncoding::UTF32)
+        next true if info.blocked.any? { |r| range_contains?(r, offset) }
+        !covered_by_source_def?(info.source_defs, name, f.class_level, offset)
+      end
+    end
+
+    private def self.build_source_filter_file(path : String, file_info : String -> {String, Items::ItemTree}?) : SourceFilterFile?
+      pair = file_info.call(path) || return nil
+      text, tree = pair
+      return nil if tree.recovered
+      blocked = [] of TextRange
+      tree.macro_calls.each do |mc|
+        blocked << mc.range
+        mc.block_range.try { |br| blocked << br }
+      end
+      tree.inline_macros.each { |im| blocked << im.range }
+      source_defs = Hash(String, Array(Items::Item)).new { |h, k| h[k] = [] of Items::Item }
+      tree.each_item do |it|
+        it.macro_calls.each do |mc|
+          blocked << mc.range
+          mc.block_range.try { |br| blocked << br }
+        end
+        it.inline_macros.each { |im| blocked << im.range }
+        next unless it.origin.source? && it.conditions.empty?
+        next unless it.kind.def? || it.kind.fun?
+        source_defs[it.name] << it
+      end
+      SourceFilterFile.new(LineIndex.new(text), blocked, source_defs)
+    end
+
+    private def self.covered_by_source_def?(source_defs : Hash(String, Array(Items::Item)), name : String, class_level : Bool, offset : UInt32) : Bool
+      if class_level && name == "new"
+        if inits = source_defs["initialize"]?
+          return true if inits.any? { |it| it.kind.def? && it.signature.try(&.receiver).nil? && range_contains?(it.range, offset) }
+        end
+      end
+      defs = source_defs[name]? || return false
+      defs.any? do |it|
+        next false unless range_contains?(it.range, offset)
+        it.kind.fun? || (it.kind.def? && (it.signature.try(&.receiver).nil? != class_level))
+      end
+    end
+
+    private def self.range_contains?(range : TextRange, offset : UInt32) : Bool
+      range.start <= offset < Math.max(range.end, range.start + 1)
+    end
+
     # The method facts that source items don't already give: the
     # `declared?` rule, applied to the item tree of each fact's own file
     # (no DefMap: the stdlib export covers files no project loads), plus
@@ -132,7 +203,7 @@ module ClearLS::Workspace
         # `lib` structs and unions are also `struct?` in macros; their
         # fields are indexed from source.
         next unless map[owner].kind.class? || map[owner].kind.struct?
-        next if map.ancestors(owner).any? { |a| a != owner && ivar_owners[f.name].includes?(a) }
+        next if map.ancestors(owner).any? { |a| a != owner && (ivar_owners[f.name].includes?(a) || has_compiler_ivar?(map, a, f.name)) }
         # Declared ivars win (`@x : T`, accessor macros, a restricted
         # `initialize(@x : T)` param); ivars typed only from `@x = v`
         # assignments (in defs, `Origin::Assigned`, or in the type body)
@@ -140,6 +211,11 @@ module ClearLS::Workspace
         next if map.ancestors(owner).any? { |a| map[a].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && typed_in_source?(s.item) } }
         # `&@block : T -> U` makes no ivar item.
         next if map.ancestors(owner).any? { |a| map[a].members["initialize"]?.try &.any? { |s| s.item.signature.try &.params.any? { |p| p.name == f.name && p.restriction } } }
+        # Already added by an earlier `apply` (e.g. stdlib facts before
+        # project facts) with the same type. A different type (e.g. a
+        # reopened stdlib type gaining a union branch) is still added so
+        # `Infer.ivar_type` can union them.
+        next if map[owner].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && s.item.origin.compiler? && s.item.detail == f.type }
         info = map[owner]
         site = info.sites.first? || next
         next if visible && !visible.includes?(site.file)
@@ -149,6 +225,10 @@ module ClearLS::Workspace
         added += 1
       end
       added
+    end
+
+    private def has_compiler_ivar?(map : Semantics::DefMap, owner : Semantics::TypeId, name : String) : Bool
+      map[owner].members[name]?.try &.any? { |s| s.item.kind.instance_var? && s.item.origin.compiler? } || false
     end
 
     private def typed_in_source?(item : Items::Item) : Bool
@@ -188,13 +268,18 @@ module ClearLS::Workspace
     end
 
     # Parses the headers now (~150 ms for the stdlib's 7.5k): call it off
-    # the request thread before handing the facts to an index.
+    # the request thread before handing the facts to an index. Idempotent.
     def prepare : self
       parse_headers
       self
     end
 
+    def prepared? : Bool
+      !@headers.nil?
+    end
+
     private def parse_headers_uncached : Array(Items::Item?)
+      return [] of Items::Item? if @methods.empty?
       starts = [] of Int32
       src = String.build do |io|
         @methods.each do |f|
@@ -227,20 +312,82 @@ module ClearLS::Workspace
     end
 
     # Already known from source: a member of the same name declared around
-    # the location (a source def, or a known macro's synthesised def), or
-    # the `initialize` a generated `new` comes from. Compiler sites don't
-    # count: overloads from one `{% for %}` share a location (exact
-    # duplicate facts are removed before `apply`).
+    # the location, or the `initialize` a generated `new` comes from.
+    # Compiler sites don't count: overloads from one `{% for %}` share a
+    # location (exact duplicate facts are removed before `apply`).
+    #
+    # A source def, and `new` matched to `initialize`, suppress the fact
+    # whatever the signature. A macro-expanded def suppresses only a fact
+    # with a matching parameter signature; other overloads at the same
+    # location are kept. Only an unambiguous match can supply a body.
     private def declared?(map : Semantics::DefMap, owner : Semantics::TypeId, file : FileId, item : Items::Item, offset : UInt32, path : String, index : LineIndex) : Bool
       class_level = !item.signature.try(&.receiver).nil?
-      names = [Semantics::DefMap.member_key(item.name, class_level)]
-      names << "initialize" if class_level && item.name == "new"
+      primary = Semantics::DefMap.member_key(item.name, class_level)
       cached = @block_ends[path]?
       ends = cached && cached[0].same?(index) ? cached[1] : (@block_ends[path] = {index, {} of UInt32 => UInt32?})[1]
       block_end = ends.fetch(offset) { ends[offset] = CompilerFacts.macro_block_end(index.text, offset) }
-      names.any? do |key|
-        map[owner].members[key]?.try &.any? { |s| !s.item.origin.compiler? && s.file == file && CompilerFacts.at?(s.item, offset, block_end) }
+      if class_level && item.name == "new" && sites_at(map, owner, "initialize", file, offset, block_end).any?
+        return true
       end
+
+      sites = sites_at(map, owner, primary, file, offset, block_end)
+      return false if sites.empty?
+      return true unless sites.all? { |s| s.item.origin.macro? && s.item.kind.def? }
+
+      signature = parameter_signature(item.signature)
+      matched = sites.select { |s| parameter_signature(s.item.signature) == signature }
+      return false if matched.empty?
+      if matched.size == 1 && (body = item.fact_body) && !body.strip.empty?
+        target = matched.first.item
+        if macro_body_needs_fact?(map, target, index.text)
+          map.attached_facts[target.object_id] = {body, item.fact_header}
+        end
+      end
+      true
+    end
+
+    private def sites_at(map : Semantics::DefMap, owner : Semantics::TypeId, key : String, file : FileId, offset : UInt32, block_end : UInt32?) : Array(Semantics::Site)
+      found = [] of Semantics::Site
+      map[owner].members[key]?.try &.each do |s|
+        next if s.item.origin.compiler?
+        next unless s.file == file && CompilerFacts.at?(s.item, offset, block_end)
+        found << s
+      end
+      found
+    end
+
+    # Order encodes the positional count and splat index. Only the names
+    # after the splat distinguish overloads; defaults do not.
+    private def parameter_signature(sig : Items::Signature?)
+      return unless sig
+      named_only = false
+      sig.params.map do |p|
+        name = named_only && p.kind.positional? ? p.call_name : nil
+        named_only = true if p.kind.splat?
+        restriction = p.restriction.try(&.gsub(/\s+/, "").lchop("::"))
+        {p.kind, name, restriction, p.kind.splat? && p.name.nil?}
+      end
+    end
+
+    # The expanded def cannot be typed from its own body: the expansion
+    # node is missing, the body is empty, or it still contains `{%` / `{{`.
+    private def macro_body_needs_fact?(map : Semantics::DefMap, item : Items::Item, text : String) : Bool
+      if item.exact_source?
+        # Typing will check the actual body of the real-file def.
+        source = text.byte_slice?(item.range.start, item.range.size)
+        return !!(source && unexpanded_macro?(source))
+      end
+      exp_ref = item.expansion || return true
+      node = map.expansions.node_at(exp_ref[0], exp_ref[1]) || return true
+      return true unless node.kind.method_def? || node.kind.abstract_method_def?
+      body = node.field(Syntax::Field::Body)
+      return true unless body
+      text = body.text
+      text.strip.empty? || unexpanded_macro?(text)
+    end
+
+    private def unexpanded_macro?(text : String) : Bool
+      text.includes?("{%") || text.includes?("{{")
     end
 
     private def word_range(text : String, offset : UInt32) : TextRange

@@ -131,11 +131,70 @@ module ClearLS::Items
     is_abstract : Bool,
     base_type : String? # enum base type (`enum E : UInt8`)
 
+  # A declaration-level call (top level or directly inside a namespace body)
+  # that may invoke a macro.
+  record MacroCall,
+    receiver : String?,       # nil, "Foo", "::Bar::Baz"
+    name : String,            # method name or "[]"
+    range : TextRange,        # whole call including block
+    name_range : TextRange,   # method name range (or identifier range)
+    block_range : TextRange?, # byte range of block (`do ... end` / `{ ... }`) if present
+    has_block : Bool,
+    pos_count : Int32,
+    named_keys : Array(String),
+    has_splat : Bool,
+    has_double_splat : Bool,
+    visibility : Visibility,
+    doc : String?,
+    annotations : Array(String),
+    conditions : Array(Cond),
+    text_hash : UInt64,
+    order : UInt32 = 0_u32,
+    builtin : Bool = false do # true when built-in hardcoded fast-path also emitted items for this call
+    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+      io << receiver << '\0' << name << '\0' << has_block << '\0' << pos_count << '\0'
+      io << named_keys.join(',') << '\0' << has_splat << '\0' << has_double_splat << '\0'
+      io << visibility << '\0' << doc << '\0' << annotations.join(',') << '\0'
+      io << conditions.join(',') << '\0' << order << '\0' << builtin << '\0'
+      io << text_hash << '\0' if include_text_hash
+    end
+  end
+
+  # A declaration-position macro construct whose output is not known from
+  # flags alone (`{% for %}`, `{{ }}`, `{% %}`, an `{% if %}` with an unknown
+  # condition, or a `{% begin %}` that contains one of those).
+  enum InlineKind : UInt8
+    For        # {% for ... %} ... {% end %}
+    Expression # {{ ... }}
+    Statement  # {% ... %} (e.g. {% x = 1 %}, {% skip_file if ... %})
+    CondIf     # {% if/unless ... %} where condition (or any elsif condition) has Unknown
+    Begin      # {% begin %} ... {% end %} containing dynamic macro constructs
+  end
+
+  record InlineMacro,
+    kind : InlineKind,
+    range : TextRange,
+    visibility : Visibility,
+    doc : String?,
+    annotations : Array(String),
+    conditions : Array(Cond),
+    text_hash : UInt64,
+    order : UInt32 = 0_u32 do
+    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+      io << kind << '\0' << visibility << '\0' << doc << '\0'
+      io << annotations.join(',') << '\0' << conditions.join(',') << '\0' << order << '\0'
+      io << text_hash << '\0' if include_text_hash
+    end
+  end
+
   # One declaration in one file.
   #
   # Items form a tree mirroring lexical nesting. Identity is the item's index
   # within its file's `ItemTree`; cross-file identity is built in `DefMap`.
   class Item
+    # A fallback in an expansion's raw tree that was not installed.
+    property? suppressed = false
+
     getter kind : ItemKind
     # Simple name: `Inner` for `module Outer::Inner`, `foo` for `def self.foo`.
     getter name : String
@@ -167,22 +226,121 @@ module ClearLS::Items
     # generated at one location (`{% for %}`, the two `delegate` overloads)
     # share a range, so caches keyed by a site use this to tell them apart.
     getter fact_index : UInt32
+    # Statement order within the enclosing scope.
+    getter order : UInt32
+    # Digest of a `macro` body's source. `0` for every other kind, so an
+    # edit that touches only the macro (or hook) body changes the fingerprint.
+    getter body_hash : UInt64
     getter children = [] of Item
-    # `include`/`extend` directives directly in this namespace, as written.
-    getter includes = [] of String
-    getter extends = [] of String
+    # `include` / `extend` directives directly in this namespace.
+    getter mixins = [] of Mixin
+    # Declaration-level macro calls directly inside this namespace body.
+    getter macro_calls = [] of MacroCall
+    # `{% for %}` / `{{ }}` / `{% %}` / unknown `{% if %}` / dynamic `{% begin %}`
+    # directly inside this namespace body.
+    getter inline_macros = [] of InlineMacro
+    # Runtime-only: expansion ID + raw byte range inside expansion text for
+    # synthesized macro items (not persisted, not fingerprinted).
+    property expansion : {UInt32, TextRange}? = nil
+    # Runtime-only: true when a macro-expanded item mapped 1-to-1 from an
+    # `Exact` SpanMap segment in a real file (not persisted, not fingerprinted).
+    property? exact_source : Bool = false
 
     def initialize(@kind, @name, @range, @name_range, *, @visibility = Visibility::Public,
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
                    @conditions = [] of Cond, @header = nil, @signature = nil, @detail = nil,
-                   @initializer = false, @fact_body = nil, @fact_header = nil, @fact_index = 0_u32)
+                   @initializer = false, @fact_body = nil, @fact_header = nil, @fact_index = 0_u32,
+                   @order = 0_u32, @body_hash = 0_u64)
     end
 
-    # Discriminator for caches keyed by a site. Facts are numbered, other
-    # items (source, macro) have no number: storing the index + 1 keeps the
-    # first fact (index 0) apart from them.
+    # Paths of `include` directives, in source order. Readers that do not
+    # care about guards (`dump`, specs) keep using these.
+    def includes : Array(String)
+      @mixins.compact_map { |m| m.path unless m.extend }
+    end
+
+    def extends : Array(String)
+      @mixins.compact_map { |m| m.path if m.extend }
+    end
+
+    def include_orders : Array(UInt32)
+      @mixins.compact_map { |m| m.order unless m.extend }
+    end
+
+    def extend_orders : Array(UInt32)
+      @mixins.compact_map { |m| m.order if m.extend }
+    end
+
+    # Updates spans and runtime expansion metadata after mapping a macro
+    # expansion back to source ranges.
+    def apply_mapped_spans(@range : TextRange, @name_range : TextRange, *,
+                           @origin : Origin = Origin::Macro,
+                           @expansion : {UInt32, TextRange}? = nil,
+                           @exact_source : Bool = false,
+                           param_ranges : Array(TextRange)? = nil) : Nil
+      if param_ranges && (s = @signature)
+        @signature = s.copy_with(params: s.params.map_with_index { |p, i|
+          param_ranges[i]?.try { |r| p.copy_with(range: r) } || p
+        })
+      end
+    end
+
+    # Narrows a public item and adds any still-pending call-site metadata.
+    # Annotations are prepended; a call doc fills a missing doc.
+    def apply_call_metadata(call_visibility : Visibility, call_doc : String?, call_annotations : Array(String)) : Nil
+      if !call_visibility.public? && @visibility.public?
+        @visibility = call_visibility
+      end
+      if (d = call_doc) && @doc.nil?
+        @doc = d
+      end
+      return if call_annotations.empty?
+      fresh = call_annotations.reject { |a| @annotations.includes?(a) }
+      @annotations = fresh + @annotations unless fresh.empty?
+    end
+
+    # Discriminator for caches keyed by a site. Facts are numbered,
+    # macro-expanded items use their expansion id and raw range, and
+    # other items (source, built-in macro) use 0.
     def fact_key : UInt32
-      origin.compiler? ? fact_index + 1 : 0_u32
+      return fact_index + 1 if origin.compiler?
+      if exp = @expansion
+        h = StableHash.hash("#{exp[0]}:#{exp[1].start}:#{exp[1].end}").to_u32!
+        h | 0x8000_0000_u32
+      else
+        0_u32
+      end
+    end
+
+    # A fresh item tree. `map_item_spans` and `apply_call_metadata` mutate
+    # ranges, origin, annotations, and children, so a cached raw tree must
+    # not share `Item` instances with the tree that gets installed.
+    def deep_clone : Item
+      copy = Item.new(
+        @kind, @name, @range, @name_range,
+        visibility: @visibility,
+        origin: @origin,
+        doc: @doc,
+        annotations: @annotations.dup,
+        conditions: @conditions.dup,
+        header: @header,
+        signature: @signature,
+        detail: @detail,
+        initializer: @initializer,
+        fact_body: @fact_body,
+        fact_header: @fact_header,
+        fact_index: @fact_index,
+        order: @order,
+        body_hash: @body_hash,
+      )
+      copy.expansion = @expansion
+      copy.exact_source = @exact_source
+      copy.suppressed = @suppressed
+      @children.each { |child| copy.children << child.deep_clone }
+      copy.mixins.concat(@mixins)
+      copy.macro_calls.concat(@macro_calls)
+      copy.inline_macros.concat(@inline_macros)
+      copy
     end
 
     # Pre-order traversal of all nested items (iterative: yielding blocks
@@ -205,13 +363,17 @@ module ClearLS::Items
       if (s = @signature) && (o = other.signature)
         @signature = s.copy_with(params: s.params.map_with_index { |p, i| o.params[i]?.try { |op| p.copy_with(range: op.range) } || p })
       end
+      @macro_calls.replace(other.macro_calls)
+      @inline_macros.replace(other.inline_macros)
+      @mixins.replace(other.mixins)
       @children.each_with_index { |c, i| other.children[i]?.try { |oc| c.move_to(oc) } }
     end
 
     # Stable digest of everything except source positions, used to detect
     # whether an edit changed declarations.
-    def fingerprint(io : IO) : Nil
-      io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0'
+    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+      io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0' << order << '\0'
+      io << body_hash << '\0'
       io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
       if h = header
         io << h.path.join("::") << h.global << h.type_params.join(',') << h.splat_index
@@ -221,19 +383,34 @@ module ClearLS::Items
       if s = signature
         io << s.receiver << s.is_abstract << s.real_name
       end
-      io << '\0' << detail << '\0' << initializer? << '\0' << includes.join(',') << '\0' << extends.join(',') << '\0'
+      io << '\0' << detail << '\0' << initializer? << '\0'
+      @mixins.each do |m|
+        io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0'
+        io << m.conditions.join(',') << '\0'
+      end
+      io << '{'
+      macro_calls.each(&.fingerprint(io, include_text_hash: include_text_hash))
+      io << '}'
+      io << '<'
+      inline_macros.each(&.fingerprint(io, include_text_hash: include_text_hash))
+      io << '>'
       io << '['
-      children.each(&.fingerprint(io))
+      children.each(&.fingerprint(io, include_text_hash: include_text_hash))
       io << ']'
     end
   end
 
   # A `require` statement.
-  record Require, path : String, range : TextRange, conditions : Array(Cond)
+  record Require, path : String, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
 
   # `include M` / `extend M` at the top level: the program includes `M`
   # (its types, constants and instance methods are visible everywhere).
-  record TopLevelMixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond)
+  record TopLevelMixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
+
+  # `include` / `extend` directly inside a namespace body. `conditions`
+  # are the `{% if %}` guards in force at the directive; `range` is the
+  # directive itself (hooks and inline suppression key off it).
+  record Mixin, path : String, extend : Bool, range : TextRange, conditions : Array(Cond), order : UInt32 = 0_u32
 
   # All declarations of one file. Bodies of defs are not represented.
   class ItemTree
@@ -242,8 +419,21 @@ module ClearLS::Items
     # True when declarations were recovered from parse errors.
     getter recovered : Bool
     getter mixins : Array(TopLevelMixin)
+    getter macro_calls : Array(MacroCall)
+    getter inline_macros : Array(InlineMacro)
 
-    def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin)
+    def initialize(@items, @requires, @recovered, @mixins = [] of TopLevelMixin, @macro_calls = [] of MacroCall, @inline_macros = [] of InlineMacro)
+    end
+
+    def deep_clone : ItemTree
+      ItemTree.new(
+        @items.map(&.deep_clone),
+        @requires.dup,
+        @recovered,
+        @mixins.dup,
+        @macro_calls.dup,
+        @inline_macros.dup,
+      )
     end
 
     def each_item(& : Item ->) : Nil
@@ -260,15 +450,38 @@ module ClearLS::Items
       @items.each_with_index { |item, i| other.items[i]?.try { |o| item.move_to(o) } }
       @requires = other.requires
       @mixins = other.mixins
+      @macro_calls = other.macro_calls
+      @inline_macros = other.inline_macros
     end
 
     # Changes only when declarations change, not when def bodies or
     # whitespace do. Stable across processes (persisted in the cache).
     def fingerprint : UInt64
+      compute_fingerprint(include_text_hash: true)
+    end
+
+    # Identical to `#fingerprint`, except ignores `MacroCall#text_hash` so
+    # edits inside a DSL macro block keep the structural fingerprint equal
+    # while changing `#fingerprint`.
+    def structural_fingerprint : UInt64
+      compute_fingerprint(include_text_hash: false)
+    end
+
+    private def compute_fingerprint(*, include_text_hash : Bool) : UInt64
       digest = String.build do |io|
-        @items.each(&.fingerprint(io))
-        @requires.each { |r| io << "require " << r.path << r.conditions.join(',') << '\n' }
-        @mixins.each { |m| io << (m.extend ? "extend " : "include ") << m.path << m.conditions.join(',') << '\n' }
+        @items.each(&.fingerprint(io, include_text_hash: include_text_hash))
+        @requires.each { |r| io << "require " << r.path << '\0' << r.order << '\0' << r.conditions.join(',') << '\n' }
+        @mixins.each { |m| io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0' << m.conditions.join(',') << '\n' }
+        @macro_calls.each do |mc|
+          io << "macro_call "
+          mc.fingerprint(io, include_text_hash: include_text_hash)
+          io << '\n'
+        end
+        @inline_macros.each do |im|
+          io << "inline_macro "
+          im.fingerprint(io, include_text_hash: include_text_hash)
+          io << '\n'
+        end
       end
       StableHash.hash(digest)
     end

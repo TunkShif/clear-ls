@@ -1,4 +1,7 @@
 require "../items"
+require "../syntax"
+require "./build_stats"
+require "./expansion_store"
 
 module ClearLS::Semantics
   # Identity of a merged type/namespace in a `DefMap`.
@@ -80,8 +83,20 @@ module ClearLS::Semantics
   # then the enclosing namespace for the first segment only. Conditional
   # items whose flags evaluate to false for the target are skipped.
   class DefMap
+    # Totals from the `DefMapBuilder#build` that produced this map. Zero for
+    # a map assembled without expansion.
+    property stats : BuildStats = BuildStats::ZERO
     getter types = [] of TypeInfo
     getter flags : Set(String)
+    getter expansions = ExpansionStore.new
+    # Materialized compiler body and header for a macro def in this view.
+    # Items may be shared across views, so do not mutate them to attach facts.
+    getter attached_facts = {} of UInt64 => {String, String?}
+    # Source `def` bodies a macro actually read (`@type.methods`,
+    # `method_added`, …). Empty unless something reflected a body, so a
+    # normal def-body edit still skips a rebuild. Keyed by the def item's
+    # range; the value is `StableHash` of that def's source text.
+    getter reflected_def_bodies = Hash(FileId, Hash(TextRange, UInt64)).new
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
 
@@ -123,30 +138,101 @@ module ClearLS::Semantics
       @namespace_sites = nil
     end
 
+    # Remember a real-file `def` whose source text a macro reflected.
+    # Expansion output and compiler facts are not file text, so a later
+    # body edit there is not tracked here.
+    def record_reflected_def(site : Site, node : Syntax::Node) : Nil
+      return if site.item.expansion
+      return if site.item.origin.compiler?
+      return unless site.item.kind.def?
+      return unless node.kind.method_def? || node.kind.abstract_method_def?
+      bucket = (@reflected_def_bodies[site.file] ||= {} of TextRange => UInt64)
+      bucket[site.item.range] = StableHash.hash(node.text)
+    end
+
+    # Clears all derived lookup and hierarchy caches.
+    def invalidate_caches : Nil
+      @ancestors_cache.clear
+      @path_cache.clear
+      @subtypes_index = nil
+      @namespace_sites = nil
+    end
+
+    # Declares or reopens a single namespace/alias/typedef item without
+    # recursing into its includes, extends, or children. Used by
+    # program-order builders that walk statements incrementally.
+    def declare_namespace(file : FileId, item : Items::Item, ns : TypeId = PROGRAM) : TypeId
+      prev_types = @types.size
+      target = register_namespace(file, item, ns)
+      @namespace_sites = nil
+      new_type = @types.size != prev_types
+      has_super = !!(item.header.try(&.superclass) || item.kind.type_def?)
+      if new_type || has_super || item.kind.alias?
+        @ancestors_cache.clear
+        @path_cache.clear
+        @subtypes_index = nil
+      end
+      target
+    end
+
+    # Appends an `include` reference on *ns* and clears affected caches.
+    def add_include(ns : TypeId, path : String, site : Site) : Nil
+      self[ns].include_refs << {path, site}
+      @ancestors_cache.clear
+      @path_cache.clear
+      @subtypes_index = nil
+    end
+
+    # Appends an `extend` reference on *ns* and clears affected caches.
+    def add_extend(ns : TypeId, path : String, site : Site) : Nil
+      self[ns].extend_refs << {path, site}
+      @ancestors_cache.clear
+      @path_cache.clear
+      @subtypes_index = nil
+    end
+
+    # Adds a single non-type member item to *ns*.
+    def add_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
+      self[ns].members[member_key(item)] << Site.new(file, item)
+    end
+
+    private def register_namespace(file : FileId, item : Items::Item, ns : TypeId) : TypeId
+      site = Site.new(file, item)
+      target = declare_type(item, ns)
+      info = self[target]
+      info.sites << site
+      info.private_type = true if item.visibility.private?
+      if h = item.header
+        info.type_params.concat(h.type_params) if info.type_params.empty?
+        h.superclass.try { |s| info.superclass_refs << {s, site} }
+      end
+      # A `lib` typedef acts as a subtype of its target: calls find the
+      # target's methods (with `self` = the typedef), and it matches
+      # the target's restrictions.
+      if item.kind.type_def? && (d = item.detail)
+        info.superclass_refs << {DefMap.typedef_target(d), site}
+      end
+      target
+    end
+
     private def add_item(file : FileId, item : Items::Item, ns : TypeId) : Nil
       return if Items::Cond.all(item.conditions, @flags) == false
-      site = Site.new(file, item)
 
       if item.kind.namespace? || item.kind.alias? || item.kind.type_def?
-        target = declare_type(item, ns)
+        target = register_namespace(file, item, ns)
         info = self[target]
-        info.sites << site
-        info.private_type = true if item.visibility.private?
-        if h = item.header
-          info.type_params.concat(h.type_params) if info.type_params.empty?
-          h.superclass.try { |s| info.superclass_refs << {s, site} }
+        site = info.sites.last
+        item.mixins.each do |m|
+          next if Items::Cond.all(m.conditions, @flags) == false
+          if m.extend
+            info.extend_refs << {m.path, site}
+          else
+            info.include_refs << {m.path, site}
+          end
         end
-        # A `lib` typedef acts as a subtype of its target: calls find the
-        # target's methods (with `self` = the typedef), and it matches
-        # the target's restrictions.
-        if item.kind.type_def? && (d = item.detail)
-          info.superclass_refs << {DefMap.typedef_target(d), site}
-        end
-        item.includes.each { |i| info.include_refs << {i, site} }
-        item.extends.each { |e| info.extend_refs << {e, site} }
         item.children.each { |child| add_item(file, child, target) }
       else
-        self[ns].members[member_key(item)] << site
+        self[ns].members[member_key(item)] << Site.new(file, item)
       end
     end
 
@@ -250,6 +336,23 @@ module ClearLS::Semantics
       end
       if lookup_in_namespace && (ns = info.namespace)
         return lookup_path_item(name, ns, lookup_self: false, lookup_in_namespace: true)
+      end
+      nil
+    end
+
+    # The namespace whose constant *name* a bare reference (`Log` in an
+    # expression) means, when it is found before any same-named type in the
+    # scope walk from *from* outward (like the compiler: `Steam::Log = ...`
+    # shadows `::Log` inside `Steam`). Nil for paths, or when a type wins.
+    def shadowing_constant_owner(name : String, from : TypeId) : TypeId?
+      return nil if name.includes?("::") || name.includes?('(')
+      cur = from.as(TypeId?)
+      first = true
+      while c = cur
+        return nil if lookup_path_item(name, c, lookup_self: first, lookup_in_namespace: false)
+        return c if lookup_member(c, name).any?(&.item.kind.constant?)
+        first = false
+        cur = self[c].namespace
       end
       nil
     end
@@ -419,6 +522,11 @@ module ClearLS::Semantics
         @types.each do |t|
           next if t.kind.alias? || t.kind.type_def?
           t.sites.each { |site| h[site.file] << {site.item.range, t.id} }
+        end
+        @expansions.expansions.each do |exp|
+          exp.mapped_namespaces.each do |(f, r, tid)|
+            h[f] << {r, tid}
+          end
         end
         h
       end
