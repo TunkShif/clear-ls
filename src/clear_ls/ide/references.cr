@@ -122,7 +122,7 @@ module ClearLS::IDE
       accessor_target(ctx, offset, t) || t
     end
 
-    # Level 2 hardcoded accessor/record macro items (`getter`, `property`,
+    # built-in hardcoded accessor/record macro items (`getter`, `property`,
     # `record`): excludes declaration-expanded macros and exact-source
     # (`{{ yield }}`) items.
     private def accessor_macro_item?(item : Items::Item) : Bool

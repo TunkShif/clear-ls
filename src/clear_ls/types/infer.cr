@@ -3152,7 +3152,7 @@ module ClearLS::Types
       return self_t if item.name == "initialize" && sig.receiver.nil?
       if text.nil?
         # `getter x = [] of T`: the type of the ivar the macro declares
-        # (Level 2 hardcoded accessors only; general macro-expanded defs and
+        # (built-in hardcoded accessors only; general macro-expanded defs and
         # yielded defs have real bodies to summarise).
         if item.origin.macro? && !item.exact_source? && item.expansion.nil? && sig.params.empty? && item.name[0].letter?
           ivar = (sig.receiver ? "@@" : "@") + item.name.rstrip("?!")

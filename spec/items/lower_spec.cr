@@ -334,7 +334,7 @@ describe Lower do
     a.children.find! { |i| i.name == "x?" }.signature.not_nil!.return_type.should eq "Int32?"
   end
 
-  it "keeps level2: true and emits items for plain no-block accessors and forward_missing_to" do
+  it "marks plain no-block accessors and forward_missing_to as built-in" do
     t = items_of(<<-CR)
       class A
         getter a : Int32
@@ -352,7 +352,7 @@ describe Lower do
       CR
     a = find(t, "A")
     a.macro_calls.size.should eq 11
-    a.macro_calls.all?(&.level2).should be_true
+    a.macro_calls.all?(&.builtin).should be_true
     a.macro_calls.none?(&.has_block).should be_true
     find(t, "a").origin.should eq Origin::Macro
     find(t, "b=").origin.should eq Origin::Macro
@@ -622,7 +622,7 @@ describe Lower do
     node_mc.doc.should eq "Builds a node class."
     node_mc.annotations.should eq ["CustomAnn"]
     node_mc.conditions.should be_empty
-    node_mc.level2.should be_false
+    node_mc.builtin.should be_false
 
     dsl_mc = t.macro_calls[1]
     dsl_mc.receiver.should eq "DSL"
@@ -633,7 +633,7 @@ describe Lower do
     dsl_mc.named_keys.should eq ["key", "quoted"]
     dsl_mc.has_splat.should be_true
     dsl_mc.has_double_splat.should be_true
-    dsl_mc.level2.should be_false
+    dsl_mc.builtin.should be_false
 
     gen_mc = t.macro_calls[2]
     gen_mc.receiver.should eq "::Bar::Baz(Int32)"
@@ -656,22 +656,22 @@ describe Lower do
     bare_mc.block_range.should be_nil
     bare_mc.has_block.should be_false
     bare_mc.pos_count.should eq 0
-    bare_mc.level2.should be_false
+    bare_mc.builtin.should be_false
 
     holder = find(t, "Holder")
     holder.macro_calls.map(&.name).should eq ["getter", "record", "setup_linux"]
 
     getter_mc = holder.macro_calls[0]
-    getter_mc.level2.should be_true
+    getter_mc.builtin.should be_true
     getter_mc.visibility.should eq Visibility::Protected
     getter_mc.doc.should eq "Holder doc"
     getter_mc.annotations.should eq ["FieldAnn"]
 
     record_mc = holder.macro_calls[1]
-    record_mc.level2.should be_true
+    record_mc.builtin.should be_true
 
     linux_mc = holder.macro_calls[2]
-    linux_mc.level2.should be_false
+    linux_mc.builtin.should be_false
     Cond.all(linux_mc.conditions, Set{"linux"}).should be_true
     Cond.all(linux_mc.conditions, Set{"win32"}).should be_false
   end

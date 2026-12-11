@@ -103,7 +103,7 @@ parser, not tree-sitter.
 
 ## Macro evaluator vs compiler (`tools/macro_diff/`)
 
-Issue #25 stage 4: for every macro call in value position found by the
+Issue #25: for every macro call in value position found by the
 macro survey, compares the clear-ls expansion and the call's type with
 the compiler's. The compiler side links the compiler as a library and
 type-checks each program once (the compiler itself for stdlib/compiler

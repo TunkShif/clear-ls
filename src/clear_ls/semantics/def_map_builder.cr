@@ -191,7 +191,7 @@ module ClearLS::Semantics
     @def_map : DefMap
     @parser = Syntax::Parser.new
     @text_cache = {} of FileId => String?
-    private LEVEL2_NAMES = Set{
+    private BUILTIN_NAMES = Set{
       "getter", "getter?", "getter!", "setter", "property", "property?", "property!",
       "class_getter", "class_getter?", "class_getter!", "class_setter",
       "class_property", "class_property?", "class_property!",
@@ -204,7 +204,7 @@ module ClearLS::Semantics
     @line_index_cache = {} of FileId => LineIndex
     @node_cache = {} of {FileId, TextRange} => Syntax::Node?
     @known_macro_names = Set(String).new
-    @shadowed_level2 = Set(String).new
+    @shadowed_builtins = Set(String).new
     @node_loader : Site -> Syntax::Node?
     @types_with_inherited = Set(TypeId).new
     @types_with_included = Set(TypeId).new
@@ -252,7 +252,7 @@ module ClearLS::Semantics
       @expansions_capped = false
       @hooks_capped = false
       @known_macro_names.clear
-      @shadowed_level2.clear
+      @shadowed_builtins.clear
       @types_with_inherited.clear
       @types_with_included.clear
       @types_with_extended.clear
@@ -346,7 +346,7 @@ module ClearLS::Semantics
         return false unless old_call.name == new_call.name &&
                             old_call.receiver == new_call.receiver &&
                             old_call.order == new_call.order &&
-                            old_call.level2 == new_call.level2
+                            old_call.builtin == new_call.builtin
 
         if old_call.text_hash != new_call.text_hash
           # A later macro can depend on the real source of a yielded def
@@ -703,7 +703,7 @@ module ClearLS::Semantics
       ci = 0
       ili = 0
       ti = 0
-      shadowed_level2 : Hash(UInt32, TextRange)? = nil
+      shadowed_builtins : Hash(UInt32, TextRange)? = nil
       # Ranges of `{% if %}` / `{% begin %}` that expanded successfully. Static
       # fallback items inside them are skipped; a failed expansion leaves them.
       evaluated_inline_ranges : Array(TextRange)? = nil
@@ -788,8 +788,8 @@ module ClearLS::Semantics
           ci += 1
           next if range_covered?(evaluated_inline_ranges, call.range)
           if shadowed_range = process_macro_call(call, file, ns, depth, parent_span_map, parent_tree, metadata)
-            (shadowed_level2 ||= {} of UInt32 => TextRange)[call.order] = shadowed_range
-            @def_map.expansions.record_shadowed_level2(file, shadowed_range) if parent_span_map.nil?
+            (shadowed_builtins ||= {} of UInt32 => TextRange)[call.order] = shadowed_range
+            @def_map.expansions.record_shadowed_builtin(file, shadowed_range) if parent_span_map.nil?
           end
         when 7
           im = inline_macros[ili]
@@ -809,7 +809,7 @@ module ClearLS::Semantics
           item = items[ti]
           ti += 1
           check_range = raw_ranges.try(&.[item.object_id]?) || item.range
-          shadowed = shadowed_level2.try(&.[item.order]?)
+          shadowed = shadowed_builtins.try(&.[item.order]?)
           if range_covered?(evaluated_inline_ranges, check_range) ||
              (shadowed && item.origin.macro? && shadowed.covers?(check_range))
             item.suppressed = true if exp
@@ -908,8 +908,8 @@ module ClearLS::Semantics
         if item.kind.macro?
           register_hook_macro(item, item_file, ns)
           @known_macro_names << item.name
-          if LEVEL2_NAMES.includes?(item.name) && shadows_level2?(item.name, Site.new(item_file, item), ns)
-            @shadowed_level2 << item.name
+          if BUILTIN_NAMES.includes?(item.name) && shadows_builtin?(item.name, Site.new(item_file, item), ns)
+            @shadowed_builtins << item.name
           end
         end
         run_method_added_hooks(item, item_file, ns, file, depth, parent_span_map, parent_tree, raw_ranges)
@@ -934,9 +934,9 @@ module ClearLS::Semantics
       end
     end
 
-    # Returns `call.range` when a `level2` call was replaced by real macro
+    # Returns `call.range` when a `builtin` call was replaced by real macro
     # expansion (either via `prefer_real_expansion?` or a user-defined
-    # shadow), signalling `walk_scope` to skip its pre-lowered Level 2 items.
+    # shadow), signalling `walk_scope` to skip its pre-lowered built-in items.
     private def process_macro_call(
       call : Items::MacroCall,
       file : FileId,
@@ -947,8 +947,8 @@ module ClearLS::Semantics
       metadata : CallMetadata?,
     ) : TextRange?
       return nil if Items::Cond.all(call.conditions, @flags) == false
-      prefer_real = call.level2 && prefer_real_expansion?(call)
-      return nil if call.level2 && !prefer_real && !@shadowed_level2.includes?(call.name)
+      prefer_real = call.builtin && prefer_real_expansion?(call)
+      return nil if call.builtin && !prefer_real && !@shadowed_builtins.includes?(call.name)
       return nil unless @known_macro_names.includes?(call.name)
 
       real_call_file = if psm = parent_span_map
@@ -960,11 +960,11 @@ module ClearLS::Semantics
       found = lookup_macro(call, ns, real_call_file) || return nil
       macro_site, macro_owner, eval_scope = found
 
-      if call.level2
+      if call.builtin
         if prefer_real
-          return nil unless non_empty_macro_body?(macro_site) || shadows_level2?(call.name, macro_site, macro_owner)
+          return nil unless non_empty_macro_body?(macro_site) || shadows_builtin?(call.name, macro_site, macro_owner)
         else
-          return nil unless shadows_level2?(call.name, macro_site, macro_owner)
+          return nil unless shadows_builtin?(call.name, macro_site, macro_owner)
         end
         return expand_macro_call(call, macro_site, ns, eval_scope, file, depth, parent_span_map, parent_tree, metadata) ? call.range : nil
       end
@@ -984,7 +984,7 @@ module ClearLS::Semantics
       !body.text.strip.empty?
     end
 
-    # -- macro lookup, visibility, arity, and Level 2 shadowing ---------------
+    # -- macro lookup, visibility, arity, and built-in shadowing ---------------
 
     # A nearer `def self.foo` or a private explicit-receiver match stops the
     # whole lookup (`Type#lookup_macro` / `DefInMacroLookup`). Distinct from
@@ -1131,7 +1131,7 @@ module ClearLS::Semantics
       ancs
     end
 
-    private def shadows_level2?(name : String, macro_site : Site, macro_owner : TypeId) : Bool
+    private def shadows_builtin?(name : String, macro_site : Site, macro_owner : TypeId) : Bool
       builtin_owner = name == "record" ? (macro_owner == DefMap::PROGRAM) : (@def_map[macro_owner].full_name == "Object")
       return true unless builtin_owner
       return false if @stdlib_file.call(macro_site.file)
@@ -1141,7 +1141,7 @@ module ClearLS::Semantics
       # or stdlib path, so a prelude-file check cannot tell them from a
       # user stub. An empty body is the only signal those fixtures give.
       # A non-empty body, and any macro that is not this Object/PROGRAM
-      # builtin, still shadows Level 2.
+      # builtin, still shadows built-in.
       non_empty_macro_body?(macro_site)
     end
 

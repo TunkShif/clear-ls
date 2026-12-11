@@ -278,7 +278,7 @@ module ClearLS::Cache
       conds(mc.conditions)
       u64(mc.text_hash)
       u32(mc.order)
-      bool(mc.level2)
+      bool(mc.builtin)
     end
 
     def inline_macro(im : Items::InlineMacro) : Nil
@@ -619,7 +619,7 @@ module ClearLS::Cache
         conditions: conds,
         text_hash: u64,
         order: u32,
-        level2: bool
+        builtin: bool
       )
     end
 

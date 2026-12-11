@@ -135,7 +135,7 @@ describe Cache do
     box = tree.items[0]
     box.include_orders.should eq [0_u32]
     box.extend_orders.should eq [2_u32]
-    box.macro_calls.map(&.level2).should eq [true, false]
+    box.macro_calls.map(&.builtin).should eq [true, false]
 
     pack = round_trip({"/x/dsl.cr" => tree})
     back = pack.payload("/x/dsl.cr").not_nil!.tree

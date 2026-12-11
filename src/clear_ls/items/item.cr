@@ -150,12 +150,12 @@ module ClearLS::Items
     conditions : Array(Cond),
     text_hash : UInt64,
     order : UInt32 = 0_u32,
-    level2 : Bool = false do # true when Level 2 hardcoded fast-path also emitted items for this call
+    builtin : Bool = false do # true when built-in hardcoded fast-path also emitted items for this call
     def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
       io << receiver << '\0' << name << '\0' << has_block << '\0' << pos_count << '\0'
       io << named_keys.join(',') << '\0' << has_splat << '\0' << has_double_splat << '\0'
       io << visibility << '\0' << doc << '\0' << annotations.join(',') << '\0'
-      io << conditions.join(',') << '\0' << order << '\0' << level2 << '\0'
+      io << conditions.join(',') << '\0' << order << '\0' << builtin << '\0'
       io << text_hash << '\0' if include_text_hash
     end
   end
@@ -301,7 +301,7 @@ module ClearLS::Items
 
     # Discriminator for caches keyed by a site. Facts are numbered,
     # macro-expanded items use their expansion id and raw range, and
-    # other items (source, Level 2 macro) use 0.
+    # other items (source, built-in macro) use 0.
     def fact_key : UInt32
       return fact_index + 1 if origin.compiler?
       if exp = @expansion

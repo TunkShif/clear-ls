@@ -3,7 +3,7 @@ require "../syntax/tree"
 module ClearLS::Semantics
   # Recorded reflection dependency captured while expanding a declaration
   # macro through `DeclHost`. Used to validate cached expansions against a
-  # subsequent (or later-stage) `DefMap`.
+  # later `DefMap`.
   abstract struct HostRead
     abstract def matches?(
       def_map : DefMap,

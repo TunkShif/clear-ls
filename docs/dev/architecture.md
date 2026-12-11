@@ -17,7 +17,7 @@ above it in this table):
 | syntax | `syntax/grammar.cr`, `kinds.cr` (generated), `node.cr`, `tree.cr` | static grammar FFI, `Kind`/`Field` enums by symbol id, `Node` wrapper, incremental `reparse`, `parse_ranges` (included ranges), plain `{% if %}` branches as code (`macro_branch`, `node_at`, `walk_code`) |
 | macros | `macros/value.cr`, `convert.cr`, `interpreter.cr`, `methods.cr`, `span_map.cr` | macro evaluator: CST → `Value` (incl. `TypeNodeV` over a host `TypeRef`), arg binding, `{% if/for/begin/verbatim %}`, `%var` fresh names, escapes, fail-closed method dispatch (`Expander` over a `Host`), `SpanMap` (`Exact`/`CallSite`/`MacroDef`) |
 | vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree) |
-| items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations, `MacroCall`, `InlineMacro`, statement `order`); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; selective Level 2 accessors/record/`forward_missing_to`; `fingerprint` / `structural_fingerprint` |
+| items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations, `MacroCall`, `InlineMacro`, statement `order`); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; selective built-in accessors/record/`forward_missing_to`; `fingerprint` / `structural_fingerprint` |
 | cache | `cache/pack.cr`, `store.cr`, `local.cr`, `facts.cr` | binary packs (`SCHEMA = 8`: string table, checksum, atomic write); global stdlib/shard item packs, stdlib facts pack, and `PackKind::Expansions` sibling packs; project-local packs with word sets and residual compiler facts |
 | semantics | `semantics/def_map.cr`, `def_map_builder.cr`, `decl_host.cr`, `expansion_store.cr`, `build_stats.cr`, `def_id.cr` | program-order `DefMapBuilder` (declaration macro & hook expansion via `DeclHost`/`DeclTypeRef` + `HostRead` log); `ExpansionStore` (lazy CST LRU, max 256) & `ExpansionCache` (16,384 entries / 64 MiB); `BuildStats` (stored expansions, bytes, failures, cap flags) on `DefMap#stats`; merged types, `lookup_path`, ancestors, `namespace_at` (`mapped_namespaces`), `attached_facts`, `add_synthetic` |
 | workspace | `workspace/project.cr`, `require_resolver.cr`, `index.cr`, `compiler_facts.cr` | `crystal env` detection, `CrystalPath`-compatible requires, parallel indexing, session `ExpansionCache`, incremental early cutoff for DSL macro blocks (reads-covered), one DefMap per program view (`Index::View`), residual `CompilerFacts` (`filter_source_defs`, ivar dedup) |
@@ -403,16 +403,17 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   synthesized macro defs from `ExpansionStore`, `Exact` yielded defs from
   the real file's CST, and falls back to `DefMap#attached_facts` when a
   macro-generated def body still contains unexpanded macro syntax.
-- **Selective Level 2 fast path (`Items::Lower` / `DefMapBuilder`):** plain
+- **Selective built-in fast path (`Items::Lower` / `DefMapBuilder`):** plain
   no-block accessors (`getter`, `setter`, `property`, `getter?`,
   `property?`, `class_getter`, `class_setter`, `class_property`,
   `class_getter?`, `class_property?`) and `forward_missing_to` stay on the
-  zero-cost Level 2 fast path, shadowed automatically when a user defines a
+  zero-cost built-in fast path (Level 2 in the design record), shadowed
+  automatically when a user defines a
   non-empty macro of the same name. `record`, bang accessors (`getter!`,
   `property!`, `class_getter!`, `class_property!`), and block-form accessors
   prefer real macro expansion whenever a non-empty macro body (including
-  stdlib) is in scope, suppressing Level 2 items on success and falling back
-  fail-closed to Level 2 items (with nilable bang ivars `@x : T?`) if stdlib
+  stdlib) is in scope, suppressing built-in items on success and falling back
+  fail-closed to built-in items (with nilable bang ivars `@x : T?`) if stdlib
   is absent or expansion fails/hits budget. `ASTNode#doc` extracts leading
   doc comments so expanded `record` fields retain docs.
 - **Expansion caching:** `Workspace::Index#expansion_cache`

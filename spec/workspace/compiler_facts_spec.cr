@@ -386,7 +386,7 @@ describe "CompilerFacts macro fallback" do
       make_fact.call("fun c_fn", "c_fn(x : Int32) : Int32", "CLib", true, clib_at, path, nil),
       # Kept: mismatched class_level at source def
       make_fact.call("def self.cls_plain", "cls_plain() : Int32", "Foo", false, foo_at, path, nil),
-      # Kept: macro calls (Level 2 getter, delegate, custom make_new)
+      # Kept: macro calls (built-in getter, delegate, custom make_new)
       make_fact.call("getter prop", "prop() : Int32", "Foo", false, foo_at, path, nil),
       make_fact.call("delegate size", "size(*args, **options)", "Foo", false, foo_at, path, "@items.size(*args, **options)"),
       make_fact.call("make_new", "new()", "Custom", true, custom_at, path, %("custom")),

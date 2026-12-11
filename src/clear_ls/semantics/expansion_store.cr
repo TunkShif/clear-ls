@@ -65,8 +65,8 @@ module ClearLS::Semantics
     # Source ranges of `{% if %}` / `{% begin %}` that expanded. Raw lowered
     # items inside them are the static fallback of both branches.
     @suppressed_inline = {} of FileId => Array(TextRange)
-    # Source ranges of Level 2 calls replaced by a user macro expansion.
-    @shadowed_level2 = {} of FileId => Array(TextRange)
+    # Source ranges of built-in calls replaced by a user macro expansion.
+    @shadowed_builtins = {} of FileId => Array(TextRange)
 
     def initialize(@max_trees : Int32 = MAX_TREES)
     end
@@ -133,26 +133,26 @@ module ClearLS::Semantics
       (@suppressed_inline[file] ||= [] of TextRange) << range
     end
 
-    def record_shadowed_level2(file : FileId, range : TextRange) : Nil
-      (@shadowed_level2[file] ||= [] of TextRange) << range
+    def record_shadowed_builtin(file : FileId, range : TextRange) : Nil
+      (@shadowed_builtins[file] ||= [] of TextRange) << range
     end
 
     def suppressed_inline_ranges(file : FileId) : Array(TextRange)
       @suppressed_inline[file]? || [] of TextRange
     end
 
-    def shadowed_level2_ranges(file : FileId) : Array(TextRange)
-      @shadowed_level2[file]? || [] of TextRange
+    def shadowed_builtin_ranges(file : FileId) : Array(TextRange)
+      @shadowed_builtins[file]? || [] of TextRange
     end
 
     def remap_suppression_ranges(file : FileId, pairs : Array({TextRange, TextRange})) : Nil
       inline = @suppressed_inline[file]?
-      level2 = @shadowed_level2[file]?
-      return unless inline || level2
+      builtin = @shadowed_builtins[file]?
+      return unless inline || builtin
 
       moved = pairs.to_h
       inline.try &.map! { |r| moved[r]? || r }
-      level2.try &.map! { |r| moved[r]? || r }
+      builtin.try &.map! { |r| moved[r]? || r }
     end
 
     def tree_cached?(id : UInt32) : Bool

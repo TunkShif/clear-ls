@@ -13,8 +13,8 @@ import sys
 
 ALL_HOOKS = ("inherited", "included", "extended", "method_added", "finished", "method_missing")
 
-# Level 2 hardcoded macros in clear-ls (Items::Lower#lower_macro_call, receiverless).
-LEVEL2_MACROS = {
+# Built-in macros in clear-ls (`Items::Lower#lower_builtin_call`, receiverless).
+BUILTIN_MACROS = {
     "getter", "getter?", "getter!",
     "setter",
     "property", "property?", "property!",
@@ -402,7 +402,7 @@ def main():
         if r:
             resolved.append((c, r[0], r[1]))
 
-    # ---------------- transitive T3 (ECR / run wrappers) & roadmap tier ----------------
+    # ---------------- transitive T3 (ECR / run wrappers) & declaration tier ----------------
     # Map each nest > 0 resolved call to its enclosing macro (nearest macro at line <= call.line in same file).
     macros_by_path = collections.defaultdict(list)
     for m in macros:
@@ -439,17 +439,17 @@ def main():
 
     for m in macros:
         m["transitive_t3"] = (key_of(m) in t3_keys) and (m["tier"] < 3)
-        # Roadmap declaration tier:
+        # Declaration tier:
         #   T3: direct or transitive run/ECR/env/read_file/system/backtick
         #   T2: hooks (inherited/included/extended/method_added/finished/method_missing) OR @def/instance_vars/typeof
         #   T1: partial-DefMap reflection / constants
         #   T0: pure AST
         if m["tier"] == 3 or m["transitive_t3"]:
-            m["roadmap_tier"] = 3
+            m["decl_tier"] = 3
         elif m["hook"] or m["tier"] == 2:
-            m["roadmap_tier"] = 2
+            m["decl_tier"] = 2
         else:
-            m["roadmap_tier"] = m["tier"]
+            m["decl_tier"] = m["tier"]
 
     # ---------------- implicit hook triggers ----------------
     hooks_by = collections.defaultdict(list)
@@ -463,14 +463,14 @@ def main():
         if m["hook"] and m["nest"] > 0:
             nested_hooks_by_ns[m["ns"]].add(m["name"])
 
-    implicit_triggers = []  # (kind, group, target_ns, body_tier, roadmap_tier, nested_hooks)
+    implicit_triggers = []  # (kind, group, target_ns, body_tier, decl_tier, nested_hooks)
     for inc in incs:
         kind = "include" if inc["k"] == "include" else "extend"
         hname = "included" if kind == "include" else "extended"
         r = lookup_type(inc["target"].lstrip(":"), inc["ns"], inc["group"])
         if r and (ms := hooks_by.get((r[1], hname))):
             bt = max(m["tier"] for m in ms)
-            rt = max(m["roadmap_tier"] for m in ms)
+            rt = max(m["decl_tier"] for m in ms)
             implicit_triggers.append((kind, inc["group"], r[1], bt, rt, nested_hooks_by_ns.get(r[1], set())))
 
     for t_ in types_:
@@ -482,7 +482,7 @@ def main():
         ms = [m for a in ancestors(r[1], t_["group"]) for m in hooks_by.get((a, "inherited"), ())]
         if ms:
             bt = max(m["tier"] for m in ms)
-            rt = max(m["roadmap_tier"] for m in ms)
+            rt = max(m["decl_tier"] for m in ms)
             implicit_triggers.append(("inherit", t_["group"], r[1], bt, rt, set()))
 
     # ---------------- output helpers ----------------
@@ -496,21 +496,21 @@ def main():
             P("| " + " | ".join(str(x) for x in row) + " |")
         P("")
 
-    def is_level2_call(c):
-        return c["recv"] is None and c["name"] in LEVEL2_MACROS
+    def is_builtin_call(c):
+        return c["recv"] is None and c["name"] in BUILTIN_MACROS
 
     # Pre-slice key populations
     direct_resolved = [(c, m, h) for c, m, h in resolved if c["nest"] == 0]
     nested_resolved = [(c, m, h) for c, m, h in resolved if c["nest"] > 0]
     decl_calls = [(c, m, h) for c, m, h in direct_resolved if not c["in_def"] and not c["expr"]]
-    decl_calls_non_l2 = [(c, m, h) for c, m, h in decl_calls if not is_level2_call(c)]
+    decl_calls_non_builtin = [(c, m, h) for c, m, h in decl_calls if not is_builtin_call(c)]
     direct_inline_decl = [i for i in inlines if not i["in_def"] and i["nest"] == 0]
     nested_inline_decl = [i for i in inlines if not i["in_def"] and i["nest"] > 0]
 
     decl_called_keys = {key_of(m) for _, m, _ in decl_calls}
 
     # ---------------- Header & Corpus Summary ----------------
-    P("# Declaration Macro Survey Baseline (Phase 0.1)")
+    P("# Declaration Macro Survey Baseline")
     P("")
     P(f"- Source dataset: `{rec_path}`")
     P(f"- Corpus: **{len(files)}** files ({sum(1 for f in files if not f['ok'])} parse failures), "
@@ -555,20 +555,20 @@ def main():
         xs = [(c, m) for c, m, _ in decl_calls if b == "ALL" or bucket(c["group"]) == b]
         top_n = sum(1 for c, _ in xs if c["ns"] == "")
         type_n = sum(1 for c, _ in xs if c["ns"] != "")
-        l2_n = sum(1 for c, _ in xs if is_level2_call(c))
-        non_l2 = len(xs) - l2_n
+        builtin_n = sum(1 for c, _ in xs if is_builtin_call(c))
+        non_builtin = len(xs) - builtin_n
         blk_n = sum(1 for c, _ in xs if c["block"])
-        non_l2_blk = sum(1 for c, _ in xs if not is_level2_call(c) and c["block"])
+        non_builtin_blk = sum(1 for c, _ in xs if not is_builtin_call(c) and c["block"])
         defkw_n = sum(1 for _, m in xs if m["defines"])
         non_defkw_n = len(xs) - defkw_n
         d_rows.append((
             b, len(xs), top_n, type_n,
-            fmt_cnt(l2_n, len(xs)), fmt_cnt(non_l2, len(xs)),
-            f"{blk_n} ({non_l2_blk} non-L2)",
+            fmt_cnt(builtin_n, len(xs)), fmt_cnt(non_builtin, len(xs)),
+            f"{blk_n} ({non_builtin_blk} non-built-in)",
             defkw_n, non_defkw_n,
         ))
     table(
-        ["caller group", "decl calls", "top-level", "type-body", "Level 2 hardcoded", "non-Level 2", "with block", "target has defkw", "target defkw=[]"],
+        ["caller group", "decl calls", "top-level", "type-body", "built-in hardcoded", "non-built-in", "with block", "target has defkw", "target defkw=[]"],
         d_rows,
     )
 
@@ -594,14 +594,14 @@ def main():
             kw_macro_b[kw][bucket(m["group"])] += 1
 
     kw_decl_calls = collections.Counter()
-    kw_decl_calls_non_l2 = collections.Counter()
+    kw_decl_calls_non_builtin = collections.Counter()
     for c, m, _ in decl_calls:
         for kw in m["defkw"]:
             if kw == "nested_macro":
                 continue
             kw_decl_calls[kw] += 1
-            if not is_level2_call(c):
-                kw_decl_calls_non_l2[kw] += 1
+            if not is_builtin_call(c):
+                kw_decl_calls_non_builtin[kw] += 1
 
     kw_inline_decl = collections.Counter()
     for i in direct_inline_decl:
@@ -626,11 +626,11 @@ def main():
             kw_macro_b[kw]["compiler"],
             kw_macro_b[kw]["shards"],
             kw_decl_calls[kw],
-            kw_decl_calls_non_l2[kw],
+            kw_decl_calls_non_builtin[kw],
             kw_inline_decl[kw],
         ))
     table(
-        ["defkw", "macro defs", "non-hook", "hook", "stdlib", "compiler", "shards", "decl calls", "non-L2 decl calls", "inline decls"],
+        ["defkw", "macro defs", "non-hook", "hook", "stdlib", "compiler", "shards", "decl calls", "non-built-in decl calls", "inline decls"],
         kw_rows,
     )
 
@@ -806,7 +806,7 @@ def main():
     P(f"- Total unique constant-mutating macros (direct + indirect): **{len(any_mut_macros)}** ({pct(len(any_mut_macros), len(macros))} of all macros)")
     P(f"- Constant-as-storage **read-only** macros (consumers, e.g. `finished` / `_finish_*` helpers): **{len(const_read_only_macros)}**")
     P(f"- Inline declaration macros (`in_def: false, nest: 0`) with direct constant mutation: **{len(inline_direct_mut)}**")
-    P(f"- Resolved **declaration-position calls** hitting constant-mutating macros: **{len(decl_calls_any_mut)}** total ({len(decl_calls_direct_mut)} direct + {len(decl_calls_indirect_mut)} indirect) — **{pct(len(decl_calls_any_mut), len(decl_calls))}** of all decl calls, **{pct(len(decl_calls_any_mut), len(decl_calls_non_l2))}** of non-Level-2 decl calls.")
+    P(f"- Resolved **declaration-position calls** hitting constant-mutating macros: **{len(decl_calls_any_mut)}** total ({len(decl_calls_direct_mut)} direct + {len(decl_calls_indirect_mut)} indirect) — **{pct(len(decl_calls_any_mut), len(decl_calls))}** of all decl calls, **{pct(len(decl_calls_any_mut), len(decl_calls_non_builtin))}** of non-Level-2 decl calls.")
     P("")
 
     cm_by_group = collections.defaultdict(lambda: [0, 0, 0, 0, 0])  # direct_m, indirect_m, hooks_mut, decl_calls_dir, decl_calls_ind
@@ -844,9 +844,9 @@ def main():
     # ---------------- Section 6: Unified Tier Breakdown ----------------
     P("## 6. Tier Breakdown (T0 / T1 / T2 / T3)")
     P("")
-    P("Two complementary tier views are shown so numbers reconcile both with `aggregate.py` and with the Phase 1–3 roadmap:")
+    P("Two complementary tier views are shown so numbers reconcile both with `aggregate.py` and with the declaration tier view:")
     P("- **Body-analysis tier (`aggregate.py`)**: T0 pure AST; T1 partial-DefMap reflection/constants; T2 `@def` / `instance_vars` / `typeof`; T3 direct `run` / `env` / `read_file` / `system` / backtick.")
-    P("- **Roadmap declaration tier**: T0 pure AST; T1 partial-DefMap reflection/constants; T2 hooks (`inherited`/`included`/`extended`/`method_added`/`finished`/`method_missing`) + def-body/`instance_vars`; T3 `run` / ECR (including transitive wrappers like `ECR.def_to_s`, `ECR.render`, `Kemal.render`, `Ameba::Rule::Base.inherited`) / `env` / `read_file` / `system` / backtick.")
+    P("- **Declaration tier**: T0 pure AST; T1 partial-DefMap reflection/constants; T2 hooks (`inherited`/`included`/`extended`/`method_added`/`finished`/`method_missing`) + def-body/`instance_vars`; T3 `run` / ECR (including transitive wrappers like `ECR.def_to_s`, `ECR.render`, `Kemal.render`, `Ameba::Rule::Base.inherited`) / `env` / `read_file` / `system` / backtick.")
     P("")
 
     def tier_row(label, items, key_name="tier"):
@@ -867,12 +867,12 @@ def main():
     P("")
     t_rows = [
         tier_row("Declaring non-hook macros (`defkw != []`) [body]", decl_nonhook_defkw, "tier"),
-        tier_row("Declaring non-hook macros (`defkw != []`) [roadmap]", decl_nonhook_defkw, "roadmap_tier"),
+        tier_row("Declaring non-hook macros (`defkw != []`) [declaration]", decl_nonhook_defkw, "decl_tier"),
         tier_row("Hook macros (`hook == true`) [body]", all_hooks, "tier"),
-        tier_row("Hook macros (`hook == true`) [roadmap]", all_hooks, "roadmap_tier"),
-        tier_row("Non-`defkw` macros called at decl-pos [roadmap]", decl_nonhook_called_only, "roadmap_tier"),
+        tier_row("Hook macros (`hook == true`) [declaration]", all_hooks, "decl_tier"),
+        tier_row("Non-`defkw` macros called at decl-pos [declaration]", decl_nonhook_called_only, "decl_tier"),
         tier_row("**All declaration-relevant macros** [body]", all_decl_macros, "tier"),
-        tier_row("**All declaration-relevant macros** [roadmap]", all_decl_macros, "roadmap_tier"),
+        tier_row("**All declaration-relevant macros** [declaration]", all_decl_macros, "decl_tier"),
     ]
     table(["population", "n", "T0", "T1", "T2", "T3"], t_rows)
 
@@ -880,27 +880,27 @@ def main():
     P("")
     ti_rows = [
         tier_row("All inline decl macros (`in_def: false, nest: 0`)", direct_inline_decl, "tier"),
-        tier_row("  - `flag?`/`compare_versions`-only `MacroIf` (Level 1)", [i for i in direct_inline_decl if i["onlyflag"]], "tier"),
-        tier_row("  - Non-trivial inline decl macros (Phase 2 target)", nt_inlines, "tier"),
+        tier_row("  - `flag?`/`compare_versions`-only `MacroIf` (flag-only)", [i for i in direct_inline_decl if i["onlyflag"]], "tier"),
+        tier_row("  - Non-trivial inline decl macros (reflection-dependent)", nt_inlines, "tier"),
     ]
     table(["population", "n", "T0", "T1", "T2", "T3"], ti_rows)
 
     P("### 6.3 Declaration-Position Calls (`in_def: false, expr: false, nest: 0`) & Implicit Hook Triggers")
     P("")
     dc_pairs = [(c, m) for c, m, _ in decl_calls]
-    dc_non_l2_pairs = [(c, m) for c, m, _ in decl_calls_non_l2]
-    trig_as_body = [{"tier": tr[3], "roadmap_tier": tr[4]} for tr in implicit_triggers]
+    dc_non_builtin_pairs = [(c, m) for c, m, _ in decl_calls_non_builtin]
+    trig_as_body = [{"tier": tr[3], "decl_tier": tr[4]} for tr in implicit_triggers]
     tc_rows = [
         call_tier_row("All declaration-position calls [body]", dc_pairs, "tier"),
-        call_tier_row("All declaration-position calls [roadmap]", dc_pairs, "roadmap_tier"),
-        call_tier_row("Non-Level-2 declaration calls [body]", dc_non_l2_pairs, "tier"),
-        call_tier_row("Non-Level-2 declaration calls [roadmap]", dc_non_l2_pairs, "roadmap_tier"),
+        call_tier_row("All declaration-position calls [declaration]", dc_pairs, "decl_tier"),
+        call_tier_row("Non-built-in declaration calls [body]", dc_non_builtin_pairs, "tier"),
+        call_tier_row("Non-built-in declaration calls [declaration]", dc_non_builtin_pairs, "decl_tier"),
         tier_row("Implicit hook triggers (`include`/`extend`/`inherit`) [body]", trig_as_body, "tier"),
-        tier_row("Implicit hook triggers (`include`/`extend`/`inherit`) [roadmap]", trig_as_body, "roadmap_tier"),
+        tier_row("Implicit hook triggers (`include`/`extend`/`inherit`) [declaration]", trig_as_body, "decl_tier"),
     ]
-    # Combined non-L2 decl calls + implicit hook triggers (roadmap tier)
-    comb_items = [{"roadmap_tier": m["roadmap_tier"]} for _, m in dc_non_l2_pairs] + trig_as_body
-    tc_rows.append(tier_row("**Combined non-L2 decl calls + implicit hooks [roadmap]**", comb_items, "roadmap_tier"))
+    # Combined non-built-in decl calls + implicit hook triggers (declaration tier)
+    comb_items = [{"decl_tier": m["decl_tier"]} for _, m in dc_non_builtin_pairs] + trig_as_body
+    tc_rows.append(tier_row("**Combined non-built-in decl calls + implicit hooks [declaration]**", comb_items, "decl_tier"))
     table(["population", "n", "T0", "T1", "T2", "T3"], tc_rows)
 
     # ---------------- Section 7: Key Shards ----------------
@@ -916,18 +916,18 @@ def main():
         s_inline = [i for i in direct_inline_decl if i["group"] in gset]
         s_inline_nt = [i for i in s_inline if not i["onlyflag"]]
         s_dcalls = [(c, m) for c, m, _ in decl_calls if c["group"] in gset]
-        s_dcalls_nl2 = [(c, m) for c, m in s_dcalls if not is_level2_call(c)]
+        s_dcalls_non_builtin = [(c, m) for c, m in s_dcalls if not is_builtin_call(c)]
         s_trigs = [tr for tr in implicit_triggers if tr[1] in gset]
         s_cmut_m = [m for m in s_macros if m["cmut"]["direct_ops"] or m["cmut"]["indirect"]]
         s_cmut_c = [(c, m) for c, m in s_dcalls if key_of(m) in any_mut_keys]
         shard_summary.append((
             label, n_files, len(s_macros), len(s_decl_m), len(s_hooks),
             f"{len(s_inline)} ({len(s_inline_nt)} non-flag)",
-            len(s_dcalls), len(s_dcalls_nl2), len(s_trigs),
+            len(s_dcalls), len(s_dcalls_non_builtin), len(s_trigs),
             f"{len(s_cmut_m)} ({len(s_cmut_c)} calls)",
         ))
     table(
-        ["shard", "files", "macros", "decl non-hook", "hooks", "inline decl", "decl calls", "non-L2 decl calls", "hook triggers", "const-mut macros (calls)"],
+        ["shard", "files", "macros", "decl non-hook", "hooks", "inline decl", "decl calls", "non-built-in decl calls", "hook triggers", "const-mut macros (calls)"],
         shard_summary,
     )
 
@@ -957,7 +957,7 @@ def main():
                 why = "; ".join(sorted(set(m["reasons"][m["tier"]])))[:60] if m["tier"] else "-"
                 if cm_tag and cm_tag not in why:
                     why = f"{cm_tag}; {why}" if why != "-" else cm_tag
-                rows.append((f"`{macro_label(m)}`", f"{sp(m['path'])}:{m['line']}", cnt, f"T{m['roadmap_tier']}", dkw, why))
+                rows.append((f"`{macro_label(m)}`", f"{sp(m['path'])}:{m['line']}", cnt, f"T{m['decl_tier']}", dkw, why))
             table([f"top {label}-defined decl calls", "defined at", "decl calls", "tier", "defkw", "notes"], rows)
         else:
             P(f"- No direct declaration-position calls resolved via unaliased paths to {label}-defined non-hook macros.")

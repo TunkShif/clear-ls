@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""clear-ls macro expansions vs the compiler (issue #25, stage 4).
+"""clear-ls macro expansions vs the compiler (issue #25).
 
     tools/macro_diff/run.py [--only PROGRAM,...] [--show N] [OUT_DIR]
 

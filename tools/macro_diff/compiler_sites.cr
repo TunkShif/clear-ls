@@ -1,4 +1,4 @@
-# Compiler side of tools/macro_diff (issue #25, stage 4). Linked with the
+# Compiler side of tools/macro_diff (issue #25). Linked with the
 # compiler itself; build with `tools/macro_diff/build.sh`.
 #
 #   compiler_sites sites ENTRY.cr... < sites.jsonl

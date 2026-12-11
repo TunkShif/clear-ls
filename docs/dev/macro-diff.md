@@ -1,6 +1,6 @@
 # Macro evaluator vs compiler
 
-Results of issue #25 stage 4: the clear-ls macro evaluator compared
+Results of issue #25: the clear-ls macro evaluator compared
 with the Crystal compiler on real code. Run on 2026-11-25, Crystal
 1.22.2, clear-ls `dev/next` at `a614ea9` plus the changes committed
 with this file.

@@ -54,7 +54,7 @@ BUCKETS = [
     "def-body / @type.instance_vars",
     "hook / finished",
     "inline macro ({% for %} / {% if %} / {{ }})",
-    "accessor / level2 / delegate / forward_missing_to",
+    "accessor / built-in / delegate / forward_missing_to",
     "other macro / unresolved",
 ]
 
@@ -676,7 +676,7 @@ def bucket_text(text, *, nearby=False):
     if re.search(r"\b(JSON|YAML|DB)::Serializable\b|\bmacro\s+(included|inherited|extended|finished|method_added)\b", text):
         return "hook / finished"
     if re.search(r"\b(class_)?(getter|setter|property)[?!]?\b|\brecord\b|\bdelegate\b|\bforward_missing_to\b", text):
-        return "accessor / level2 / delegate / forward_missing_to"
+        return "accessor / built-in / delegate / forward_missing_to"
     if re.search(r"\{%\s*(for|if|unless)\b|\{\{", text) or "{%" in text:
         return "inline macro ({% for %} / {% if %} / {{ }})"
     return None

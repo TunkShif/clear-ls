@@ -523,7 +523,7 @@ module ClearLS::Items
       return unless valid_macro_call_name?(method_name)
 
       ord = next_order
-      level2 = recv.nil? && lower_macro_call(node, dest, owner, vis, ord)
+      builtin = recv.nil? && lower_builtin_call(node, dest, owner, vis, ord)
       block = node.field(Syntax::Field::Block)
       pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
 
@@ -545,7 +545,7 @@ module ClearLS::Items
         conditions: @conds.dup,
         text_hash: StableHash.hash(node.text),
         order: ord,
-        level2: level2
+        builtin: builtin
       )
     end
 
@@ -578,7 +578,7 @@ module ClearLS::Items
         conditions: @conds.dup,
         text_hash: StableHash.hash(node.text),
         order: next_order,
-        level2: false
+        builtin: false
       )
     end
 
@@ -603,7 +603,7 @@ module ClearLS::Items
         conditions: @conds.dup,
         text_hash: StableHash.hash(node.text),
         order: next_order,
-        level2: false
+        builtin: false
       )
     end
 
@@ -645,9 +645,9 @@ module ClearLS::Items
       {pos_count, named_keys, has_splat, has_double_splat, has_block_arg}
     end
 
-    # -- known macro calls (Level 2 fast-path) --------------------------------
+    # -- built-in accessor calls (fast path) --------------------------------
 
-    private def lower_macro_call(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility, order : UInt32) : Bool
+    private def lower_builtin_call(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility, order : UInt32) : Bool
       return false if node.field(Syntax::Field::Receiver)
       method = node.field_text(Syntax::Field::Method) || return false
       args = node.field(Syntax::Field::Arguments).try(&.named_children) || [] of Syntax::Node
