@@ -1,5 +1,6 @@
 require "../items"
 require "../syntax"
+require "./build_stats"
 require "./expansion_store"
 
 module ClearLS::Semantics
@@ -82,6 +83,9 @@ module ClearLS::Semantics
   # then the enclosing namespace for the first segment only. Conditional
   # items whose flags evaluate to false for the target are skipped.
   class DefMap
+    # Totals from the `DefMapBuilder#build` that produced this map. Zero for
+    # a map assembled without expansion.
+    property stats : BuildStats = BuildStats::ZERO
     getter types = [] of TypeInfo
     getter flags : Set(String)
     getter expansions = ExpansionStore.new

@@ -307,9 +307,68 @@ describe Lower do
         classvar @@count : 0 @3:15 [macro]
         def z() : String @4:10 [macro]
         def z?() : String? @4:10 [macro]
-        instancevar @z : String @4:10 [macro]
+        instancevar @z : String? @4:10 [macro]
 
       OUT
+  end
+
+  it "makes bang accessor fallback ivar and cvar details nilable without duplicating ?" do
+    t = items_of(<<-CR)
+      class A
+        getter! x : Int32
+        property! y : String
+        class_getter! z : Int32
+        class_property! w : Bool?
+        getter! already : Int32?
+        getter! untyped
+      end
+      CR
+    a = find(t, "A")
+    find(t, "@x").detail.should eq "Int32?"
+    find(t, "@y").detail.should eq "String?"
+    find(t, "@@z").detail.should eq "Int32?"
+    find(t, "@@w").detail.should eq "Bool?"
+    find(t, "@already").detail.should eq "Int32?"
+    find(t, "@untyped").detail.should be_nil
+    a.children.find! { |i| i.name == "already?" }.signature.not_nil!.return_type.should eq "Int32?"
+    a.children.find! { |i| i.name == "x?" }.signature.not_nil!.return_type.should eq "Int32?"
+  end
+
+  it "keeps level2: true and emits items for plain no-block accessors and forward_missing_to" do
+    t = items_of(<<-CR)
+      class A
+        getter a : Int32
+        setter b : Int32
+        property c : Int32
+        getter? d : Bool
+        property? e : Bool
+        class_getter f : Int32
+        class_setter g : Int32
+        class_property h : Int32
+        class_getter? i : Bool
+        class_property? j : Bool
+        forward_missing_to @inner
+      end
+      CR
+    a = find(t, "A")
+    a.macro_calls.size.should eq 11
+    a.macro_calls.all?(&.level2).should be_true
+    a.macro_calls.none?(&.has_block).should be_true
+    find(t, "a").origin.should eq Origin::Macro
+    find(t, "b=").origin.should eq Origin::Macro
+    find(t, "c").origin.should eq Origin::Macro
+    find(t, "c=").origin.should eq Origin::Macro
+    find(t, "d?").origin.should eq Origin::Macro
+    find(t, "e?").origin.should eq Origin::Macro
+    find(t, "e=").origin.should eq Origin::Macro
+    find(t, "f").signature.not_nil!.receiver.should eq "self"
+    find(t, "g=").signature.not_nil!.receiver.should eq "self"
+    find(t, "h").signature.not_nil!.receiver.should eq "self"
+    find(t, "i?").signature.not_nil!.receiver.should eq "self"
+    find(t, "j?").signature.not_nil!.receiver.should eq "self"
+    mm = find(t, "method_missing")
+    mm.kind.should eq ItemKind::Macro
+    mm.detail.should eq "@inner"
   end
 
   it "synthesises record structs" do

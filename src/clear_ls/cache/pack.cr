@@ -1,5 +1,6 @@
 require "../items/item"
 require "../items/cond"
+require "../macros/span_map"
 require "../base/stable_hash"
 require "log"
 require "../version"
@@ -9,7 +10,7 @@ module ClearLS::Cache
 
   # Bumped when the pack layout or any payload encoding changes (bump the
   # patch version too: an old pack must never be read by a new binary).
-  SCHEMA = 7_u32
+  SCHEMA = 8_u32
 
   MAGIC = "CLSC".to_slice
 
@@ -33,11 +34,73 @@ module ClearLS::Cache
     Stdlib
     Shard
     Local
-    Facts # the stdlib's compiler facts (global layer)
+    Facts      # the stdlib's compiler facts (global layer)
+    Expansions # depth-0 macro expansions for a stdlib or shard pack
   end
 
   # One file in a pack: how to validate it and its payload.
   record FileMeta, path : String, size : Int64, mtime : Int64, hash : UInt64
+
+  enum PersistedReadKind : UInt8
+    Flag    = 0
+    Version = 1
+  end
+
+  # Process-independent reflection dependency persisted with an expansion.
+  # Only `FlagRead` and `VersionRead` are allowed; entries with `PathRead` or
+  # `TypeMetaRead` are never persisted.
+  record PersistedRead,
+    kind : PersistedReadKind,
+    text : String? = nil,
+    flag_value : Bool = false do
+    def self.flag(name : String, value : Bool) : self
+      new(PersistedReadKind::Flag, name, value)
+    end
+
+    def self.version(version : String?) : self
+      new(PersistedReadKind::Version, version, false)
+    end
+  end
+
+  # Path-based mirror of `Macros::SpanSegment`. `path == nil` represents
+  # `VIRTUAL_FILE_ID` (`UInt32::MAX`); otherwise `path` is relative to the
+  # pack root.
+  record PersistedSpanSegment,
+    out_start : UInt32,
+    out_end : UInt32,
+    path : String?,
+    src_start : UInt32,
+    src_end : UInt32,
+    kind : Macros::SpanKind,
+    from_yield : Bool = false
+
+  # Path-based mirror of `Macros::SpanMap`. `call_path == nil` represents
+  # `VIRTUAL_FILE_ID`.
+  record PersistedSpanMap,
+    call_path : String?,
+    call_range : TextRange,
+    segments : Array(PersistedSpanSegment)
+
+  # Process-independent expansion cache key (relative paths within the pack
+  # root, no `FileId`s, `TypeId`s, or `ExpansionStore` IDs).
+  record PersistedExpansionKey,
+    macro_path : String,
+    macro_range : TextRange,
+    macro_fingerprint : UInt64,
+    call_path : String,
+    call_range : TextRange,
+    call_text_hash : UInt64,
+    scope_full_name : String,
+    owner_kind : UInt8
+
+  # One persisted depth-0 expansion variant.
+  record PersistedExpansionEntry,
+    text : String,
+    span_map : PersistedSpanMap,
+    raw_fingerprint : UInt64,
+    skipped_file : Bool,
+    reads : Array(PersistedRead),
+    raw_tree : Items::ItemTree? = nil
 
   # Encodes item trees (and the local layer's extras) with a string
   # table: every string is written once and referenced by index.
@@ -291,6 +354,67 @@ module ClearLS::Cache
       u32(i.children.size.to_u32)
       i.children.each { |c| item(c) }
     end
+
+    def expansions(entries : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))) : Nil
+      u32(entries.size.to_u32)
+      entries.each do |key, variants|
+        expansion_key(key)
+        u32(variants.size.to_u32)
+        variants.each { |entry| expansion_entry(entry) }
+      end
+    end
+
+    private def expansion_key(key : PersistedExpansionKey) : Nil
+      str(key.macro_path)
+      range(key.macro_range)
+      u64(key.macro_fingerprint)
+      str(key.call_path)
+      range(key.call_range)
+      u64(key.call_text_hash)
+      str(key.scope_full_name)
+      u8(key.owner_kind)
+    end
+
+    private def expansion_entry(entry : PersistedExpansionEntry) : Nil
+      str(entry.text)
+      span_map(entry.span_map)
+      u64(entry.raw_fingerprint)
+      bool(entry.skipped_file)
+      u32(entry.reads.size.to_u32)
+      entry.reads.each { |r| persisted_read(r) }
+      if t = entry.raw_tree
+        bool(true)
+        tree(t)
+      else
+        bool(false)
+      end
+    end
+
+    private def span_map(sm : PersistedSpanMap) : Nil
+      str(sm.call_path)
+      range(sm.call_range)
+      u32(sm.segments.size.to_u32)
+      sm.segments.each do |seg|
+        u32(seg.out_start)
+        u32(seg.out_end)
+        str(seg.path)
+        u32(seg.src_start)
+        u32(seg.src_end)
+        u8(seg.kind.value)
+        bool(seg.from_yield)
+      end
+    end
+
+    private def persisted_read(r : PersistedRead) : Nil
+      u8(r.kind.value)
+      case r.kind
+      in .flag?
+        str(r.text)
+        bool(r.flag_value)
+      in .version?
+        str(r.text)
+      end
+    end
   end
 
   # A pack read into memory. Payloads are decoded on demand (`#tree`).
@@ -308,6 +432,51 @@ module ClearLS::Cache
       new(File.open(path, &.getb_to_end))
     rescue ex : File::Error | IO::Error
       raise FormatError.new("cannot read #{path}: #{ex.message}")
+    end
+
+    def self.write_expansions(
+      path : String,
+      key : String,
+      entries : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry)),
+    ) : Nil
+      w = Writer.new(PackKind::Expansions, key)
+      w.add(FileMeta.new("expansions", 0_i64, 0_i64, 0_u64)) { |p| p.expansions(entries) }
+      w.write(path)
+    end
+
+    def self.read_expansions(
+      path : String,
+      expected_key : String? = nil,
+    ) : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))
+      decode_expansions(read(path), expected_key)
+    end
+
+    def self.read_expansions_bytes(
+      bytes : Bytes,
+      expected_key : String? = nil,
+    ) : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))
+      decode_expansions(new(bytes), expected_key)
+    end
+
+    private def self.decode_expansions(
+      pack : Pack,
+      expected_key : String?,
+    ) : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))
+      unless pack.build_key == Cache.build_key
+        raise FormatError.new("build key #{pack.build_key}, expected #{Cache.build_key}")
+      end
+      unless pack.kind.expansions?
+        raise FormatError.new("pack kind #{pack.kind}, expected Expansions")
+      end
+      if expected_key && pack.key != expected_key
+        raise FormatError.new("pack key #{pack.key}, expected #{expected_key}")
+      end
+      reader = pack.payload("expansions") || raise FormatError.new("missing expansions payload")
+      begin
+        reader.expansions
+      rescue ex : IO::EOFError | ArgumentError | IndexError | OverflowError
+        raise FormatError.new("truncated or corrupt expansions: #{ex.message}")
+      end
     end
 
     def initialize(@bytes : Bytes)
@@ -511,6 +680,68 @@ module ClearLS::Cache
       u32.times { item.inline_macros << inline_macro }
       u32.times { item.children << self.item }
       item
+    end
+
+    def expansions : Hash(PersistedExpansionKey, Array(PersistedExpansionEntry))
+      count = u32
+      result = Hash(PersistedExpansionKey, Array(PersistedExpansionEntry)).new(initial_capacity: count.to_i)
+      count.times do
+        key = expansion_key
+        variants = Array(PersistedExpansionEntry).new(u32) { expansion_entry }
+        result[key] = variants
+      end
+      result
+    end
+
+    private def expansion_key : PersistedExpansionKey
+      PersistedExpansionKey.new(
+        macro_path: str!,
+        macro_range: range,
+        macro_fingerprint: u64,
+        call_path: str!,
+        call_range: range,
+        call_text_hash: u64,
+        scope_full_name: str!,
+        owner_kind: u8,
+      )
+    end
+
+    private def expansion_entry : PersistedExpansionEntry
+      text = str!
+      sm = span_map
+      raw_fingerprint = u64
+      skipped_file = bool
+      reads = Array(PersistedRead).new(u32) { persisted_read }
+      raw_tree = bool ? tree : nil
+      PersistedExpansionEntry.new(text, sm, raw_fingerprint, skipped_file, reads, raw_tree)
+    end
+
+    private def span_map : PersistedSpanMap
+      call_path = str
+      call_range = range
+      segments = Array(PersistedSpanSegment).new(u32) do
+        PersistedSpanSegment.new(
+          out_start: u32,
+          out_end: u32,
+          path: str,
+          src_start: u32,
+          src_end: u32,
+          kind: Macros::SpanKind.from_value(u8),
+          from_yield: bool,
+        )
+      end
+      PersistedSpanMap.new(call_path, call_range, segments)
+    end
+
+    private def persisted_read : PersistedRead
+      case tag = u8
+      when PersistedReadKind::Flag.value
+        PersistedRead.flag(str!, bool)
+      when PersistedReadKind::Version.value
+        PersistedRead.version(str)
+      else
+        raise FormatError.new("bad persisted read kind #{tag}")
+      end
     end
   end
 end

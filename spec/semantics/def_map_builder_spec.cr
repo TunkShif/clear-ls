@@ -34,6 +34,8 @@ private def build_in_memory(
   crystal_version : String? = "1.22.2",
   cache : ExpansionCache? = nil,
   stdlib_paths : Set(String) = Set(String).new,
+  max_expansions : Int32 = DefMapBuilder::MAX_EXPANSIONS,
+  max_finished_hooks : Int32 = DefMapBuilder::MAX_FINISHED_HOOKS,
 ) : {DefMap, DefMapBuilder, Hash(String, FileId)}
   parser = Syntax::Parser.new
   path_to_id = {} of String => FileId
@@ -71,6 +73,8 @@ private def build_in_memory(
     file_text: ->(id : FileId) { id_to_text[id]? },
     resolve_require: resolve,
     stdlib_file: ->(id : FileId) { (p = id_to_path[id]?) ? stdlib_paths.includes?(p) : false },
+    max_expansions: max_expansions,
+    max_finished_hooks: max_finished_hooks,
   )
   map = builder.build(roots.map { |r| path_to_id[r] })
   {map, builder, path_to_id}
@@ -678,6 +682,599 @@ describe DefMapBuilder do
 
       map.lookup_path("CustomRecord_Entry").should_not be_nil
       map.lookup_path("Entry").should be_nil
+    end
+
+    it "expands stdlib record (plain and block) with single expansion and no Level 2 duplicates" do
+      stdlib_record = <<-CR
+        class Object
+          macro getter(*names, &block)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                {% if block %}
+                  @{{var_name}} : {{type}}?
+                {% else %}
+                  @{{name}}
+                {% end %}
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def {{var_name}}{% if type %} : {{type}}{% end %}
+                @{{var_name}}
+              end
+            {% end %}
+          end
+        end
+        class Reference < Object; end
+        struct Value < Object; end
+        struct Struct < Value; end
+
+        macro record(__name name, *properties, **kwargs)
+          struct {{name.id}}
+            {% for property in properties %}
+              {% if property.is_a?(Assign) %}
+                getter {{property.target.id}}
+              {% elsif property.is_a?(TypeDeclaration) %}
+                getter {{property.var.id}} : {{property.type}}{% if !property.value.nil? || property.value.stringify == "nil" %} = {{property.value}}{% end %}
+              {% else %}
+                getter :{{property.id}}
+              {% end %}
+            {% end %}
+
+            def initialize({{properties.map { |field| "@\#{field.id}".id }.splat}})
+            end
+
+            {{yield}}
+
+            def copy_with({{
+              properties.map do |property|
+                if property.is_a?(Assign)
+                  "\#{property.target.id} _\#{property.target.id} = @\#{property.target.id}".id
+                elsif property.is_a?(TypeDeclaration)
+                  "\#{property.var.id} _\#{property.var.id} = @\#{property.var.id}".id
+                else
+                  "\#{property.id} _\#{property.id} = @\#{property.id}".id
+                end
+              end.splat
+            }})
+              self.class.new({{
+                properties.map do |property|
+                  if property.is_a?(Assign)
+                    "_\#{property.target.id}".id
+                  elsif property.is_a?(TypeDeclaration)
+                    "_\#{property.var.id}".id
+                  else
+                    "_\#{property.id}".id
+                  end
+                end.splat
+              }})
+            end
+
+            def clone
+              self.class.new({{
+                properties.map do |property|
+                  if property.is_a?(Assign)
+                    "@\#{property.target.id}.clone".id
+                  elsif property.is_a?(TypeDeclaration)
+                    "@\#{property.var.id}.clone".id
+                  else
+                    "@\#{property.id}.clone".id
+                  end
+                end.splat
+              }})
+            end
+          end
+        end
+        CR
+
+      main_src = <<-CR
+        require "/stdlib/macros"
+
+        record PlainPoint, x : Int32, y : Int32
+
+        record BlockPoint, a : Int32 do
+          def extra : Int32
+            a + 1
+          end
+        end
+        CR
+
+      map, builder, ids = build_in_memory(
+        {"/stdlib/macros.cr" => stdlib_record, "/proj/main.cr" => main_src},
+        ["/proj/main.cr"],
+        stdlib_paths: Set{"/stdlib/macros.cr"},
+      )
+
+      # Only 1 expansion per record (inner `getter` lines stay on the Level 2 fast path).
+      builder.expansion_count.should eq 2
+
+      plain = map.lookup_path("PlainPoint").not_nil!
+      map[plain].sites.size.should eq 1
+      map.lookup_member(plain, "initialize").size.should eq 1
+      map.lookup_member(plain, "x").size.should eq 1
+      map.lookup_member(plain, "y").size.should eq 1
+      map.lookup_member(plain, "copy_with").size.should eq 1
+      map.lookup_member(plain, "clone").size.should eq 1
+      x_site = map.lookup_member(plain, "x").first
+      main_src.byte_slice(x_site.item.name_range.start, x_site.item.name_range.size).should eq "x"
+
+      blk = map.lookup_path("BlockPoint").not_nil!
+      map[blk].sites.size.should eq 1
+      map.lookup_member(blk, "initialize").size.should eq 1
+      map.lookup_member(blk, "a").size.should eq 1
+      map.lookup_member(blk, "copy_with").size.should eq 1
+      map.lookup_member(blk, "clone").size.should eq 1
+      extra_site = map.lookup_member(blk, "extra").first
+      extra_site.item.exact_source?.should be_true
+      inside_offset = main_src.byte_index("a + 1").not_nil!.to_u32
+      map.namespace_at(ids["/proj/main.cr"], inside_offset).should eq blk
+    end
+
+    it "expands stdlib block-form accessors and suppresses Level 2 duplicates" do
+      stdlib_props = <<-CR
+        class Object
+          macro getter(*names, &block)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                {% if block %}
+                  @{{var_name}} : {{type}}?
+                {% else %}
+                  @{{name}}
+                {% end %}
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def {{var_name}}{% if type %} : {{type}}{% end %}
+                {% if block %}
+                  if (%value = @{{var_name}}).nil?
+                    @{{var_name}} = {{yield}}
+                  else
+                    %value
+                  end
+                {% else %}
+                  @{{var_name}}
+                {% end %}
+              end
+            {% end %}
+          end
+
+          macro property(*names, &block)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                {% if block %}
+                  @{{var_name}} : {{type}}?
+                {% else %}
+                  @{{name}}
+                {% end %}
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def {{var_name}}{% if type %} : {{type}}{% end %}
+                {% if block %}
+                  if (%value = @{{var_name}}).nil?
+                    @{{var_name}} = {{yield}}
+                  else
+                    %value
+                  end
+                {% else %}
+                  @{{var_name}}
+                {% end %}
+              end
+              def {{var_name}}=(@{{var_name}}{% if type %} : {{type}}{% end %})
+              end
+            {% end %}
+          end
+
+          macro class_getter(*names, &block)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                {% if block %}
+                  @@{{var_name}} : {{type}}?
+                {% else %}
+                  @@{{name}}
+                {% end %}
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def self.{{var_name}}{% if type %} : {{type}}{% end %}
+                {% if block %}
+                  if (%value = @@{{var_name}}).nil?
+                    @@{{var_name}} = {{yield}}
+                  else
+                    %value
+                  end
+                {% else %}
+                  @@{{var_name}}
+                {% end %}
+              end
+            {% end %}
+          end
+        end
+        class Reference < Object; end
+        CR
+
+      main_src = <<-CR
+        require "/stdlib/props"
+        class Lazy
+          getter x : Int32 { 1 }
+          property y : String do
+            "hi"
+          end
+          class_getter count : Int32 { 0 }
+          getter plain : Int32
+        end
+        CR
+
+      map, builder, ids = build_in_memory(
+        {"/stdlib/props.cr" => stdlib_props, "/proj/main.cr" => main_src},
+        ["/proj/main.cr"],
+        stdlib_paths: Set{"/stdlib/props.cr"},
+      )
+
+      # Only the 3 block-form accessors expand; `getter plain : Int32` stays Level 2.
+      builder.expansion_count.should eq 3
+      lazy = map.lookup_path("Lazy").not_nil!
+
+      x_ivars = map.lookup_member(lazy, "@x").reject(&.item.origin.assigned_or_param?)
+      x_ivars.size.should eq 1
+      x_ivars.first.item.detail.should eq "Int32?"
+      x_defs = map.lookup_member(lazy, "x")
+      x_defs.size.should eq 1
+      x_defs.first.item.expansion.should_not be_nil
+
+      y_ivars = map.lookup_member(lazy, "@y").reject(&.item.origin.assigned_or_param?)
+      y_ivars.size.should eq 1
+      y_ivars.first.item.detail.should eq "String?"
+      map.lookup_member(lazy, "y").size.should eq 1
+      map.lookup_member(lazy, "y=").size.should eq 1
+
+      c_cvars = map.lookup_member(lazy, "@@count").reject(&.item.origin.assigned_or_param?)
+      c_cvars.size.should eq 1
+      c_cvars.first.item.detail.should eq "Int32?"
+      map.lookup_member(lazy, "self.count").size.should eq 1
+
+      plain_def = map.lookup_member(lazy, "plain").first
+      plain_def.item.expansion.should be_nil
+      map.expansions.for_file(ids["/proj/main.cr"]).size.should eq 3
+    end
+
+    it "expands stdlib bang accessors with nilable ivar/cvar and no duplicates" do
+      stdlib_bang = <<-CR
+        class Object
+          macro getter!(*names)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                @{{name}}?
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def {{var_name}}?{% if type %} : {{type}}?{% end %}
+                @{{var_name}}
+              end
+              def {{var_name}}{% if type %} : {{type}}{% end %}
+                @{{var_name}}.not_nil!
+              end
+            {% end %}
+          end
+
+          macro property!(*names)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                @{{name}}?
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def {{var_name}}?{% if type %} : {{type}}?{% end %}
+                @{{var_name}}
+              end
+              def {{var_name}}{% if type %} : {{type}}{% end %}
+                @{{var_name}}.not_nil!
+              end
+              def {{var_name}}=(@{{var_name}}{% if type %} : {{type}}{% end %})
+              end
+            {% end %}
+          end
+
+          macro class_getter!(*names)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                @@{{name}}?
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def self.{{var_name}}?{% if type %} : {{type}}?{% end %}
+                @@{{var_name}}
+              end
+              def self.{{var_name}}{% if type %} : {{type}}{% end %}
+                @@{{var_name}}.not_nil!
+              end
+            {% end %}
+          end
+
+          macro class_property!(*names)
+            {% for name in names %}
+              {% if name.is_a?(TypeDeclaration) %}
+                {% var_name = name.var.id %}
+                {% type = name.type %}
+                @@{{name}}?
+              {% else %}
+                {% var_name = name.id %}
+                {% type = nil %}
+              {% end %}
+              def self.{{var_name}}?{% if type %} : {{type}}?{% end %}
+                @@{{var_name}}
+              end
+              def self.{{var_name}}{% if type %} : {{type}}{% end %}
+                @@{{var_name}}.not_nil!
+              end
+              def self.{{var_name}}=(@@{{var_name}}{% if type %} : {{type}}{% end %})
+              end
+            {% end %}
+          end
+        end
+        class Reference < Object; end
+        CR
+
+      main_src = <<-CR
+        require "/stdlib/bang"
+        class Holder
+          getter! x : Int32
+          property! y : String
+          class_getter! cfg : Int32
+          class_property! flag : Bool
+        end
+        CR
+
+      map, builder, _ = build_in_memory(
+        {"/stdlib/bang.cr" => stdlib_bang, "/proj/main.cr" => main_src},
+        ["/proj/main.cr"],
+        stdlib_paths: Set{"/stdlib/bang.cr"},
+      )
+
+      builder.expansion_count.should eq 4
+      holder = map.lookup_path("Holder").not_nil!
+
+      x_ivars = map.lookup_member(holder, "@x").reject(&.item.origin.assigned_or_param?)
+      x_ivars.size.should eq 1
+      x_ivars.first.item.detail.should eq "Int32?"
+      map.lookup_member(holder, "x").size.should eq 1
+      map.lookup_member(holder, "x?").size.should eq 1
+      map.lookup_member(holder, "x").first.item.expansion.should_not be_nil
+
+      y_ivars = map.lookup_member(holder, "@y").reject(&.item.origin.assigned_or_param?)
+      y_ivars.size.should eq 1
+      y_ivars.first.item.detail.should eq "String?"
+      map.lookup_member(holder, "y").size.should eq 1
+      map.lookup_member(holder, "y?").size.should eq 1
+      map.lookup_member(holder, "y=").size.should eq 1
+
+      cfg_cvars = map.lookup_member(holder, "@@cfg").reject(&.item.origin.assigned_or_param?)
+      cfg_cvars.size.should eq 1
+      cfg_cvars.first.item.detail.should eq "Int32?"
+      map.lookup_member(holder, "self.cfg").size.should eq 1
+      map.lookup_member(holder, "self.cfg?").size.should eq 1
+
+      flag_cvars = map.lookup_member(holder, "@@flag").reject(&.item.origin.assigned_or_param?)
+      flag_cvars.size.should eq 1
+      flag_cvars.first.item.detail.should eq "Bool?"
+      map.lookup_member(holder, "self.flag").size.should eq 1
+      map.lookup_member(holder, "self.flag?").size.should eq 1
+      map.lookup_member(holder, "self.flag=").size.should eq 1
+    end
+
+    it "fails closed to Level 2 fallback when record, bang, or block accessors have no macro, empty stubs, or raising macros" do
+      usage = <<-CR
+        record FallbackRec, x : Int32
+        class Box
+          getter! a : Int32
+          getter b : String { "hi" }
+        end
+        CR
+
+      # 1. No macro definitions at all.
+      map1, builder1, _ = build_in_memory({"/proj/main.cr" => usage}, ["/proj/main.cr"])
+      builder1.expansion_count.should eq 0
+      rec1 = map1.lookup_path("FallbackRec").not_nil!
+      map1.lookup_member(rec1, "x").size.should eq 1
+      map1.lookup_member(rec1, "initialize").size.should eq 1
+      box1 = map1.lookup_path("Box").not_nil!
+      map1.lookup_member(box1, "a").size.should eq 1
+      map1.lookup_member(box1, "a?").size.should eq 1
+      map1.lookup_member(box1, "@a").first.item.detail.should eq "Int32?"
+      map1.lookup_member(box1, "b").size.should eq 1
+
+      # 2. Empty stdlib prelude stubs must NOT suppress Level 2 fallback.
+      empty_stdlib = <<-CR
+        class Object
+          macro getter(*names, &block)
+          end
+          macro getter!(*names)
+          end
+        end
+        class Reference < Object; end
+        macro record(name, *props)
+        end
+        CR
+      map2, builder2, _ = build_in_memory(
+        {"/stdlib/stubs.cr" => empty_stdlib, "/proj/main.cr" => "require \"/stdlib/stubs\"\n#{usage}"},
+        ["/proj/main.cr"],
+        stdlib_paths: Set{"/stdlib/stubs.cr"},
+      )
+      builder2.expansion_count.should eq 0
+      rec2 = map2.lookup_path("FallbackRec").not_nil!
+      map2.lookup_member(rec2, "x").size.should eq 1
+      box2 = map2.lookup_path("Box").not_nil!
+      map2.lookup_member(box2, "a").size.should eq 1
+      map2.lookup_member(box2, "a?").size.should eq 1
+      map2.lookup_member(box2, "@a").first.item.detail.should eq "Int32?"
+      map2.lookup_member(box2, "b").size.should eq 1
+
+      # 3. Failing/raising macros must fail closed and keep Level 2 fallback items.
+      failing_stdlib = <<-CR
+        class Object
+          macro getter(*names, &block)
+            {% raise "boom getter" %}
+          end
+          macro getter!(*names)
+            {% raise "boom getter!" %}
+          end
+        end
+        class Reference < Object; end
+        macro record(name, *props)
+          {% raise "boom record" %}
+        end
+        CR
+      map3, _, _ = build_in_memory(
+        {"/stdlib/fail.cr" => failing_stdlib, "/proj/main.cr" => "require \"/stdlib/fail\"\n#{usage}"},
+        ["/proj/main.cr"],
+        stdlib_paths: Set{"/stdlib/fail.cr"},
+      )
+      rec3 = map3.lookup_path("FallbackRec").not_nil!
+      map3.lookup_member(rec3, "x").size.should eq 1
+      box3 = map3.lookup_path("Box").not_nil!
+      map3.lookup_member(box3, "a").size.should eq 1
+      map3.lookup_member(box3, "a?").size.should eq 1
+      map3.lookup_member(box3, "@a").first.item.detail.should eq "Int32?"
+      map3.lookup_member(box3, "b").size.should eq 1
+    end
+
+    it "keeps Level 2 fast-path for all plain no-block accessors and forward_missing_to even with stdlib macros" do
+      stdlib = <<-CR
+        class Object
+          macro getter(*names, &block); def bad_g; end; end
+          macro setter(*names); def bad_s; end; end
+          macro property(*names, &block); def bad_p; end; end
+          macro getter?(*names, &block); def bad_gq; end; end
+          macro property?(*names, &block); def bad_pq; end; end
+          macro class_getter(*names, &block); def bad_cg; end; end
+          macro class_setter(*names); def bad_cs; end; end
+          macro class_property(*names, &block); def bad_cp; end; end
+          macro class_getter?(*names, &block); def bad_cgq; end; end
+          macro class_property?(*names, &block); def bad_cpq; end; end
+          macro forward_missing_to(target); def bad_fmt; end; end
+        end
+        class Reference < Object; end
+        CR
+
+      main_src = <<-CR
+        require "/stdlib/all"
+        class Fast
+          getter a : Int32
+          setter b : Int32
+          property c : Int32
+          getter? d : Bool
+          property? e : Bool
+          class_getter f : Int32
+          class_setter g : Int32
+          class_property h : Int32
+          class_getter? i : Bool
+          class_property? j : Bool
+          forward_missing_to @inner
+        end
+        CR
+
+      map, builder, _ = build_in_memory(
+        {"/stdlib/all.cr" => stdlib, "/proj/main.cr" => main_src},
+        ["/proj/main.cr"],
+        stdlib_paths: Set{"/stdlib/all.cr"},
+      )
+      builder.expansion_count.should eq 0
+      fast = map.lookup_path("Fast").not_nil!
+      map.lookup_member(fast, "a").size.should eq 1
+      map.lookup_member(fast, "c=").size.should eq 1
+      map.lookup_member(fast, "d?").size.should eq 1
+      map.lookup_member(fast, "self.f").size.should eq 1
+      map.lookup_member(fast, "method_missing").first.item.detail.should eq "@inner"
+      map.lookup_member(fast, "bad_fmt").should be_empty
+    end
+  end
+
+  describe "ASTNode#doc" do
+    it "reads leading doc comments on Def and TypeDeclaration nodes without leaking inline or detached comments" do
+      src = <<-CR
+        annotation Mark
+        end
+
+        class DocHost
+          macro method_added(method)
+            {% if method.doc != "" %}
+              # {{method.doc.gsub(/\\n/, "\\n# ").id}}
+              def copy_{{method.name}}; end
+            {% else %}
+              def nodoc_{{method.name}}; end
+            {% end %}
+          end
+
+          # First line.
+          # Second line.
+          @[Mark]
+          private def documented; end
+
+          # Detached comment.
+
+          def detached; end
+        end
+
+        macro doc_fields(*fields)
+          {% for f in fields %}
+            {% if f.is_a?(TypeDeclaration) %}
+              {% if f.doc != "" %}
+                # {{f.doc.gsub(/\\n/, "\\n# ").id}}
+                def {{f.var.id}} : {{f.type}}; end
+              {% else %}
+                def nodoc_{{f.var.id}} : {{f.type}}; end
+              {% end %}
+            {% end %}
+          {% end %}
+        end
+
+        class FieldDocs
+          doc_fields(
+            # X coord.
+            # Must be >= 0.
+            x : Int32,
+            y : String,
+          )
+
+          # Outer call doc must not leak to inline arguments.
+          doc_fields a : Int32, b : Int32
+        end
+        CR
+
+      map, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+      host = map.lookup_path("DocHost").not_nil!
+      copy_doc = map.lookup_member(host, "copy_documented").first.item
+      copy_doc.doc.should eq "First line.\nSecond line."
+      map.lookup_member(host, "nodoc_detached").size.should eq 1
+      map.lookup_member(host, "copy_detached").should be_empty
+
+      fdocs = map.lookup_path("FieldDocs").not_nil!
+      x_def = map.lookup_member(fdocs, "x").first.item
+      x_def.doc.should eq "X coord.\nMust be >= 0."
+      map.lookup_member(fdocs, "nodoc_y").size.should eq 1
+      map.lookup_member(fdocs, "nodoc_a").size.should eq 1
+      map.lookup_member(fdocs, "nodoc_b").size.should eq 1
+      map.lookup_member(fdocs, "a").should be_empty
     end
   end
 
@@ -1669,6 +2266,193 @@ describe "reflected def range remap" do
       host2 = map2.lookup_path("Host").not_nil!
       map2.lookup_member(host2, "saw_marker").size.should eq 1
       map2.lookup_member(host2, "saw_plain").should be_empty
+    end
+  end
+
+  describe "early cutoff for reflecting DSL macros" do
+    reflect_src = <<-CR
+      class Foo; end
+      class Bar; end
+
+      macro defined_if(t, &block)
+        {% if t.resolve? %}
+          class {{@type.name == "main" ? "Gen".id : "Other".id}}
+            {{yield}}
+          end
+        {% end %}
+      end
+
+      defined_if(::Foo) do
+        def work
+          1
+        end
+      end
+      CR
+
+    it "edits a def body inside a reflecting macro block in place" do
+      with_temp_project({
+        "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+        "src/app.cr" => reflect_src,
+      }) do |root|
+        vfs = VFS.new
+        proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+        idx = Workspace::Index.new(proj, vfs)
+        idx.load(workers: 1)
+        map = idx.def_map
+        uri = VFS.uri_for(File.join(root, "src/app.cr"))
+        state = vfs.open(uri, reflect_src, 1)
+        idx.update(state).should be_false
+
+        exp = map.expansions.for_file(state.id).find! { |e| e.macro_name == "defined_if" }
+        exp.pure?.should be_false
+        exp.reads.any?(PathRead).should be_true
+        exp.reads.any?(TypeMetaRead).should be_true
+
+        edited = reflect_src.sub("    1\n", "    100 + 200\n")
+        edited.should_not eq reflect_src
+        idx.update(vfs.open(uri, edited, 2)).should be_false
+        idx.rebuilds.should eq 1
+        idx.def_map.should be map
+
+        gen = map.lookup_path("Gen").not_nil!
+        work = map.lookup_member(gen, "work").first
+        work.item.exact_source?.should be_true
+        edited.byte_slice(work.item.range.start, work.item.range.size).should contain("100 + 200")
+        offset = edited.byte_index("100 + 200").not_nil!.to_u32
+        map.namespace_at(state.id, offset).should eq gen
+      end
+    end
+
+    it "rebuilds when the edit makes the macro ask a new question" do
+      with_temp_project({
+        "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+        "src/app.cr" => reflect_src,
+      }) do |root|
+        vfs = VFS.new
+        proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+        idx = Workspace::Index.new(proj, vfs)
+        idx.load(workers: 1)
+        idx.def_map
+        uri = VFS.uri_for(File.join(root, "src/app.cr"))
+        idx.update(vfs.open(uri, reflect_src, 1)).should be_false
+
+        # `::Bar` also resolves, so the declarations are the same; only the
+        # path the macro asks about is new.
+        bar_src = reflect_src.sub("defined_if(::Foo)", "defined_if(::Bar)")
+        bar_src.should_not eq reflect_src
+        idx.update(vfs.open(uri, bar_src, 2)).should be_true
+        map2 = idx.def_map
+        idx.rebuilds.should eq 2
+        map2.lookup_member(map2.lookup_path("Gen").not_nil!, "work").size.should eq 1
+      end
+    end
+
+    it "rebuilds when a read answer differs only because a later declaration exists" do
+      src = <<-CR
+        macro either(&block)
+          {% if ::Later.resolve? %}
+            class Gen
+              {{yield}}
+            end
+          {% else %}
+            class Gen
+              {{yield}}
+            end
+          {% end %}
+        end
+
+        either do
+          def work
+            1
+          end
+        end
+
+        class Later; end
+        CR
+      with_temp_project({
+        "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+        "src/app.cr" => src,
+      }) do |root|
+        vfs = VFS.new
+        proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+        idx = Workspace::Index.new(proj, vfs)
+        idx.load(workers: 1)
+        idx.def_map
+        uri = VFS.uri_for(File.join(root, "src/app.cr"))
+        idx.update(vfs.open(uri, src, 1)).should be_false
+
+        # At the call, `::Later` does not exist yet; in the finished map it
+        # does. Same declarations either way, but the answer changed.
+        edited = src.sub("    1\n", "    2\n")
+        edited.should_not eq src
+        idx.update(vfs.open(uri, edited, 2)).should be_true
+        idx.def_map
+        idx.rebuilds.should eq 2
+      end
+    end
+  end
+
+  describe "build stats" do
+    it "counts expansions, expansion bytes, and failures" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+
+        macro broken
+          {% raise "no" %}
+        end
+
+        make A
+        make B
+        broken
+        CR
+      map, builder, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+      stats = map.stats
+      stats.expansions.should eq 2
+      stats.failed.should eq 1
+      stats.capped?.should be_false
+      stats.hooks_capped?.should be_false
+      stats.expansion_bytes.should be > 0
+      stats.expansion_bytes.should eq map.expansions.expansions.sum(&.text.bytesize)
+      builder.stats.should eq stats
+    end
+
+    it "reports the expansion cap and stops expanding later calls" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+        make A
+        make B
+        CR
+      map, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_expansions: 1)
+      map.stats.capped?.should be_true
+      map.stats.expansions.should eq 1
+      map.lookup_path("A").should_not be_nil
+      map.lookup_path("B").should be_nil
+    end
+
+    it "reports the finished-hook cap" do
+      src = <<-CR
+        class A
+          macro finished
+            def a_done; end
+          end
+        end
+
+        class B
+          macro finished
+            def b_done; end
+          end
+        end
+        CR
+      map, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_finished_hooks: 1)
+      map.stats.hooks_capped?.should be_true
+      a = map.lookup_path("A").not_nil!
+      b = map.lookup_path("B").not_nil!
+      map.lookup_member(a, "a_done").size.should eq 1
+      map.lookup_member(b, "b_done").should be_empty
     end
   end
 end

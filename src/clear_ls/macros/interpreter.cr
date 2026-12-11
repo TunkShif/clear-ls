@@ -425,16 +425,19 @@ module ClearLS::Macros
         # bare `m` call: no args
       elsif @call.kind.index_call?
         index_call_args(@call).each do |c|
+          next if c.kind.comment?
           c.kind.named_expr? ? named << {Converter.named_key(c), Converter.named_value(c)} : positional << c
         end
       else
         if args_node = @call.field(Syntax::Field::Arguments)
           args_node.named_children.each do |c|
+            next if c.kind.comment?
             c.kind.named_expr? ? named << {Converter.named_key(c), Converter.named_value(c)} : positional << c
           end
         else
           # `m x, y` command-style call: non-method named children are args
-          @call.named_children.each_with_index do |c, i|
+          @call.named_children.each do |c|
+            next if c.kind.comment?
             next if c == @call.field(Syntax::Field::Method) || c == @call.field(Syntax::Field::Receiver) || c == @call.field(Syntax::Field::Block)
             c.kind.named_expr? ? named << {Converter.named_key(c), Converter.named_value(c)} : positional << c
           end
@@ -584,7 +587,8 @@ module ClearLS::Macros
         when .block_param?
           params << (c.field_text(Syntax::Field::Name) || c.text.lchop('|'))
         when .param_list?
-          c.named_children.each_with_index do |p, i|
+          c.named_children.each do |p|
+            next if p.kind.comment?
             if p.kind.splat_param?
               splat_index = params.size
               params << (p.named_children.find(&.kind.identifier?).try(&.text) || "*")
@@ -638,14 +642,32 @@ module ClearLS::Macros
         end
       end
 
-      children.each_with_index do |c, i|
+      i = 0
+      while i < children.size
+        c = children[i]
         step!(c)
         if c.has_error?
           fail!("cannot expand macro (parse error in body)", c)
         end
         case c.kind
         when .macro_content?
-          emit_content(c, strip_backslash: strip_backslash.includes?(i))
+          # Coalesce adjacent contiguous `macro_content` siblings: tree-sitter
+          # splits a string literal containing quoted inline macro tags (e.g.
+          # `"{{"#".id}}"`) across multiple `macro_content` nodes at the inner `"`.
+          run_end = i
+          while run_end + 1 < children.size
+            nxt = children[run_end + 1]
+            break unless nxt.kind.macro_content? && !nxt.has_error? && nxt.start_byte == children[run_end].end_byte
+            run_end += 1
+            step!(nxt)
+          end
+          if run_end == i
+            emit_content(c, strip_backslash: strip_backslash.includes?(i))
+          else
+            emit_content_run(children[i..run_end], strip_backslash: strip_backslash.includes?(run_end))
+          end
+          i = run_end + 1
+          next
         when .macro_expression?
           if escaped.includes?(i)
             write_verbatim_escaped(c.text, c.range)
@@ -692,6 +714,7 @@ module ClearLS::Macros
             fail!("unsupported macro body node #{c.type}", c)
           end
         end
+        i += 1
       end
     end
 
@@ -715,8 +738,29 @@ module ClearLS::Macros
 
     private def emit_content(node : Syntax::Node, strip_backslash : Bool = false) : Nil
       text = node.text
-      text = text[0...-1]? || "" if strip_backslash && text.ends_with?('\\')
+      text = text.byte_slice(0, text.bytesize - 1) if strip_backslash && text.ends_with?('\\')
       emit_spliced(node, text)
+    end
+
+    private def emit_content_run(nodes : Array(Syntax::Node), strip_backslash : Bool = false) : Nil
+      first = nodes.first
+      last = nodes.last
+      range = TextRange.new(first.start_byte, last.end_byte)
+      text = first.tree.text.byte_slice(range.start, range.size)
+      text = text.byte_slice(0, text.bytesize - 1) if strip_backslash && text.ends_with?('\\')
+      splices = [] of Syntax::Node
+      nodes.each do |node|
+        node.walk do |c|
+          next true if c == node
+          if c.kind.interpolation? || MACRO_NODES.includes?(c.kind)
+            splices << c
+            false
+          else
+            true
+          end
+        end
+      end
+      emit_spliced_range(range, text, splices, first)
     end
 
     # Emits *node*'s source text, splicing out the outermost macro
@@ -738,20 +782,64 @@ module ClearLS::Macros
           true
         end
       end
-      base = node.start_byte
-      limit = text.bytesize
-      pos = 0
-      splices.each do |c|
-        rel = clamp_byte((c.start_byte - base).to_i, limit)
-        if rel > pos
-          emit_text_with_inline_macros(text.byte_slice(pos, rel - pos), node)
+      emit_spliced_range(node.range, text, splices, node)
+    end
+
+    # Emits *text* (covering *range*), splicing out outer CST *splices* and
+    # evaluating inline `{{`/`{%` escapes inside string literal content.
+    # Scans UTF-8 bytes directly so byte offsets stay aligned with CST ranges.
+    private def emit_spliced_range(range : TextRange, text : String, splices : Array(Syntax::Node), node : Syntax::Node) : Nil
+      bytes = text.to_slice
+      base = range.start
+      limit = bytes.size
+      splice_idx = 0
+      i = 0
+      start = 0
+
+      while i < limit
+        while splice_idx < splices.size && clamp_byte((splices[splice_idx].start_byte - base).to_i, limit) < i
+          splice_idx += 1
         end
-        emit_splice(c)
-        pos = clamp_byte((c.end_byte - base).to_i, limit)
+        if splice_idx < splices.size
+          s = splices[splice_idx]
+          s_start = clamp_byte((s.start_byte - base).to_i, limit)
+          if i == s_start
+            write(text.byte_slice(start, i - start), SpanKind::MacroDef, @macro_file, range) if i > start
+            emit_splice(s)
+            i = clamp_byte((s.end_byte - base).to_i, limit)
+            start = i
+            splice_idx += 1
+            next
+          end
+        end
+
+        b = bytes[i]
+        if b == '\\'.ord && i + 2 < limit && bytes[i + 1] == '{'.ord && (bytes[i + 2] == '{'.ord || bytes[i + 2] == '%'.ord)
+          write(text.byte_slice(start, i - start), SpanKind::MacroDef, @macro_file, range) if i > start
+          write(text.byte_slice(i + 1, 2), SpanKind::MacroDef, @macro_file, range)
+          i += 3
+          start = i
+          next
+        end
+        if b == '{'.ord && i + 1 < limit && (bytes[i + 1] == '{'.ord || bytes[i + 1] == '%'.ord)
+          expr = bytes[i + 1] == '{'.ord
+          write(text.byte_slice(start, i - start), SpanKind::MacroDef, @macro_file, range) if i > start
+          close = find_tag_close(bytes, i + 2, expr)
+          fail!("unterminated #{(expr ? "{{" : "{%")} in macro content", node) unless close
+          inner = text.byte_slice(i + 2, close[0] - (i + 2))
+          if expr
+            v = eval_source(inner, node)
+            emit_value(v)
+          else
+            exec_source(inner, node)
+          end
+          i = close[1]
+          start = i
+          next
+        end
+        i += 1
       end
-      if pos < limit
-        emit_text_with_inline_macros(text.byte_slice(pos, limit - pos), node)
-      end
+      write(text.byte_slice(start, limit - start), SpanKind::MacroDef, @macro_file, range) if start < limit
     end
 
     private def clamp_byte(offset : Int32, limit : Int32) : Int32
@@ -805,72 +893,237 @@ module ClearLS::Macros
       end
     end
 
-    # `{{`/`{%` inside string literal_content of macro_content are real
-    # macro escapes (verified against the compiler); evaluate them.
-    private def emit_text_with_inline_macros(text : String, node : Syntax::Node) : Nil
-      i = 0
-      start = 0
-      size = text.size
-      while i < size
-        if text[i] == '\\' && i + 2 < size && (text[i + 1] == '{' && (text[i + 2] == '{' || text[i + 2] == '%'))
-          write(text[start...i], SpanKind::MacroDef, @macro_file, node.range)
-          write(text[(i + 1)..(i + 2)], SpanKind::MacroDef, @macro_file, node.range)
-          i += 3
-          start = i
-          next
-        end
-        if text[i] == '{' && i + 1 < size && (text[i + 1] == '{' || text[i + 1] == '%')
-          expr = text[i + 1] == '{'
-          write(text[start...i], SpanKind::MacroDef, @macro_file, node.range)
-          close = find_tag_close(text, i + 2, expr)
-          fail!("unterminated #{(expr ? "{{" : "{%")} in macro content", node) unless close
-          inner = text[(i + 2)...close[0]]
-          if expr
-            v = eval_source(inner, node)
-            emit_value(v)
-          else
-            exec_source(inner, node)
-          end
-          i = close[1]
-          start = i
-          next
-        end
-        i += 1
-      end
-      write(text[start..], SpanKind::MacroDef, @macro_file, node.range) if start < size
-    end
-
-    # Finds matching `}}`/`%}` tracking `{}` nesting. Returns {inner_end, after}.
-    private def find_tag_close(text : String, from : Int32, expr : Bool) : {Int32, Int32}?
-      depth = 1
+    # Finds matching `}}`/`%}` tracking `{}` nesting while skipping string,
+    # char, percent, and regex literals as well as `# ...` line comments.
+    # Operates on UTF-8 bytes; returns {inner_end_byte, after_byte}.
+    private def find_tag_close(bytes : Bytes, from : Int32, expr : Bool) : {Int32, Int32}?
+      depth = 0
       i = from
-      size = text.size
+      size = bytes.size
+      prev_non_ws : UInt8? = nil
       while i < size
-        c = text[i]
-        if expr && c == '}' && i + 1 < size && text[i + 1] == '}'
-          if depth == 1
+        b = bytes[i]
+        if b == '"'.ord
+          i = skip_double_quoted(bytes, i + 1)
+          prev_non_ws = '"'.ord.to_u8
+          next
+        elsif b == '\''.ord
+          i = skip_single_quoted(bytes, i + 1)
+          prev_non_ws = '\''.ord.to_u8
+          next
+        elsif b == '#'.ord
+          i = skip_line_comment(bytes, i + 1)
+          prev_non_ws = '\n'.ord.to_u8
+          next
+        elsif b == '%'.ord
+          if !expr && depth == 0 && i + 1 < size && bytes[i + 1] == '}'.ord
             return {i, i + 2}
-          else
-            depth -= 2
-            i += 1
           end
-        elsif c == '{'
+          if next_i = skip_percent_literal(bytes, i)
+            i = next_i
+            prev_non_ws = '"'.ord.to_u8
+            next
+          end
+        elsif b == '/'.ord && regex_start?(bytes, i, prev_non_ws)
+          i = skip_regex_literal(bytes, i + 1)
+          prev_non_ws = '/'.ord.to_u8
+          next
+        elsif b == '{'.ord
           depth += 1
-        elsif c == '}'
-          depth -= 1
-        elsif c == '%' && !expr && i + 1 < size && text[i + 1] == '}'
-          return {i, i + 2}
+        elsif b == '}'.ord
+          if depth == 0
+            if expr && i + 1 < size && bytes[i + 1] == '}'.ord
+              return {i, i + 2}
+            end
+          else
+            depth -= 1
+          end
         end
+        prev_non_ws = b unless b == ' '.ord || b == '\t'.ord || b == '\r'.ord
         i += 1
       end
       nil
+    end
+
+    private def skip_double_quoted(bytes : Bytes, from : Int32) : Int32
+      i = from
+      size = bytes.size
+      while i < size
+        b = bytes[i]
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif b == '#'.ord && i + 1 < size && bytes[i + 1] == '{'.ord
+          i = skip_interpolation(bytes, i + 2)
+          next
+        elsif b == '"'.ord
+          return i + 1
+        end
+        i += 1
+      end
+      size
+    end
+
+    private def skip_single_quoted(bytes : Bytes, from : Int32) : Int32
+      i = from
+      size = bytes.size
+      while i < size
+        b = bytes[i]
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif b == '\''.ord
+          return i + 1
+        end
+        i += 1
+      end
+      size
+    end
+
+    private def skip_line_comment(bytes : Bytes, from : Int32) : Int32
+      i = from
+      size = bytes.size
+      while i < size
+        return i + 1 if bytes[i] == '\n'.ord
+        i += 1
+      end
+      size
+    end
+
+    private def skip_percent_literal(bytes : Bytes, from : Int32) : Int32?
+      size = bytes.size
+      return nil unless from + 1 < size
+      b1 = bytes[from + 1]
+      interpolate = true
+      open_idx = from + 1
+      if b1 == 'q'.ord || b1 == 'Q'.ord || b1 == 'r'.ord || b1 == 'w'.ord || b1 == 'i'.ord || b1 == 'x'.ord
+        return nil unless from + 2 < size
+        open_b = bytes[from + 2]
+        return nil unless percent_delimiter?(open_b)
+        interpolate = b1 == 'Q'.ord || b1 == 'r'.ord || b1 == 'x'.ord
+        open_idx = from + 2
+      elsif percent_delimiter?(b1)
+        open_b = b1
+      else
+        return nil
+      end
+
+      close_b = case open_b
+                when '('.ord then ')'.ord.to_u8
+                when '['.ord then ']'.ord.to_u8
+                when '<'.ord then '>'.ord.to_u8
+                when '{'.ord then '}'.ord.to_u8
+                else              '|'.ord.to_u8
+                end
+
+      nest = 1
+      i = open_idx + 1
+      while i < size
+        b = bytes[i]
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif interpolate && b == '#'.ord && i + 1 < size && bytes[i + 1] == '{'.ord
+          i = skip_interpolation(bytes, i + 2)
+          next
+        elsif open_b != close_b && b == open_b
+          nest += 1
+        elsif b == close_b
+          nest -= 1
+          return i + 1 if nest == 0
+        end
+        i += 1
+      end
+      size
+    end
+
+    private def percent_delimiter?(b : UInt8) : Bool
+      b == '('.ord || b == '['.ord || b == '<'.ord || b == '{'.ord || b == '|'.ord
+    end
+
+    private def regex_start?(bytes : Bytes, i : Int32, prev_non_ws : UInt8?) : Bool
+      return false unless i + 1 < bytes.size
+      nxt = bytes[i + 1]
+      return false if nxt == '/'.ord || nxt == '='.ord
+      return true if prev_non_ws.nil?
+      case prev_non_ws
+      when '('.ord, '['.ord, '{'.ord, ','.ord, ';'.ord, '='.ord, '~'.ord, '!'.ord,
+           '?'.ord, ':'.ord, '&'.ord, '|'.ord, '+'.ord, '-'.ord, '*'.ord, '<'.ord,
+           '>'.ord, '^'.ord, '%'.ord, '\n'.ord
+        true
+      else
+        false
+      end
+    end
+
+    private def skip_regex_literal(bytes : Bytes, from : Int32) : Int32
+      i = from
+      size = bytes.size
+      while i < size
+        b = bytes[i]
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif b == '#'.ord && i + 1 < size && bytes[i + 1] == '{'.ord
+          i = skip_interpolation(bytes, i + 2)
+          next
+        elsif b == '/'.ord
+          return i + 1
+        end
+        i += 1
+      end
+      size
+    end
+
+    private def skip_interpolation(bytes : Bytes, from : Int32) : Int32
+      depth = 1
+      i = from
+      size = bytes.size
+      prev_non_ws : UInt8? = nil
+      while i < size
+        b = bytes[i]
+        if b == '"'.ord
+          i = skip_double_quoted(bytes, i + 1)
+          prev_non_ws = '"'.ord.to_u8
+          next
+        elsif b == '\''.ord
+          i = skip_single_quoted(bytes, i + 1)
+          prev_non_ws = '\''.ord.to_u8
+          next
+        elsif b == '#'.ord
+          i = skip_line_comment(bytes, i + 1)
+          prev_non_ws = '\n'.ord.to_u8
+          next
+        elsif b == '%'.ord
+          if next_i = skip_percent_literal(bytes, i)
+            i = next_i
+            prev_non_ws = '"'.ord.to_u8
+            next
+          end
+        elsif b == '/'.ord && regex_start?(bytes, i, prev_non_ws)
+          i = skip_regex_literal(bytes, i + 1)
+          prev_non_ws = '/'.ord.to_u8
+          next
+        elsif b == '{'.ord
+          depth += 1
+        elsif b == '}'.ord
+          depth -= 1
+          return i + 1 if depth == 0
+        end
+        prev_non_ws = b unless b == ' '.ord || b == '\t'.ord || b == '\r'.ord
+        i += 1
+      end
+      size
     end
 
     private def eval_source(src : String, node : Syntax::Node) : Value
       tree = @parser.parse(src)
       fail!("can't parse {{ #{src} }}", node) if tree.has_error?
       last : Value = NopV.new
-      tree.root.named_children.each { |c| last = eval(c) }
+      tree.root.named_children.each do |c|
+        next if c.kind.comment?
+        last = eval(c)
+      end
       last
     end
 
@@ -907,6 +1160,7 @@ module ClearLS::Macros
 
     private def emit_expression(node : Syntax::Node) : Nil
       node.named_children.each do |inner|
+        next if inner.kind.comment?
         if inner.kind.yield?
           emit_yield(inner)
         else
@@ -1011,6 +1265,7 @@ module ClearLS::Macros
     # ------------------------------------------------------------------
 
     private def exec_stmt(node : Syntax::Node) : Nil
+      return if node.kind.comment?
       case node.kind
       when .expressions?
         node.named_children.each { |c| exec_stmt(c) }
@@ -1045,13 +1300,13 @@ module ClearLS::Macros
       when .array_node?
         eval_collection(node)
       when .tuple_node?
-        TupV.new(node.named_children.map { |c| eval(c) })
+        TupV.new(node.named_children.reject(&.kind.comment?).map { |c| eval(c) })
       when .hash_node?
         entries = [] of PairV
         of_key = node.field(Syntax::Field::OfKey)
         of_value = node.field(Syntax::Field::OfValue)
         node.named_children.each do |entry|
-          next if entry == of_key || entry == of_value
+          next if entry == of_key || entry == of_value || entry.kind.comment?
           if entry.kind.hash_entry?
             entries << PairV.new(eval(entry.named_child(0).not_nil!), eval(entry.named_child(1).not_nil!))
           else
@@ -1128,11 +1383,17 @@ module ClearLS::Macros
         end
       when .begin?
         last : Value = NopV.new
-        node.named_children.each { |c| last = eval(c) }
+        node.named_children.each do |c|
+          next if c.kind.comment?
+          last = eval(c)
+        end
         last
       when .expressions?, .then?, .else?, .in?, .when?
         last = NopV.new.as(Value)
-        node.named_children.each { |c| last = eval(c) }
+        node.named_children.each do |c|
+          next if c.kind.comment?
+          last = eval(c)
+        end
         last
       when .underscore?
         NodeV.new(node, "Underscore")
@@ -1198,7 +1459,7 @@ module ClearLS::Macros
       elems = [] of Value
       of_node = node.field(Syntax::Field::Of)
       node.named_children.each do |c|
-        next if c == of_node
+        next if c == of_node || c.kind.comment?
         if c.kind.splat?
           inner = c.named_children.first?
           v = inner ? eval(inner) : NilV.new
@@ -1258,7 +1519,10 @@ module ClearLS::Macros
         if branch.kind.elsif?
           return eval(branch)
         end
-        branch.named_children.each { |c| last = eval(c) }
+        branch.named_children.each do |c|
+          next if c.kind.comment?
+          last = eval(c)
+        end
       else
         last = eval(branch)
       end
@@ -1278,9 +1542,9 @@ module ClearLS::Macros
 
     private def eval_children(node : Syntax::Node, & : Syntax::Node ->) : Nil
       if node.kind.expressions?
-        node.named_children.each { |c| yield c }
+        node.named_children.each { |c| yield c unless c.kind.comment? }
       else
-        yield node
+        yield node unless node.kind.comment?
       end
     end
 
@@ -1338,8 +1602,8 @@ module ClearLS::Macros
       args = [] of Syntax::Node
       (node.named_children[1..]? || [] of Syntax::Node).each do |ch|
         if ch.kind.argument_list?
-          args.concat(ch.named_children)
-        elsif !ch.kind.operator?
+          ch.named_children.each { |c| args << c unless c.kind.comment? }
+        elsif !ch.kind.operator? && !ch.kind.comment?
           args << ch
         end
       end
@@ -1355,7 +1619,7 @@ module ClearLS::Macros
       positional_nodes = [] of Syntax::Node
       named_nodes = [] of {String, Syntax::Node}
       (args_node.try(&.named_children) || [] of Syntax::Node).each do |c|
-        next if c.kind.block_argument?
+        next if c.kind.block_argument? || c.kind.comment?
         c.kind.named_expr? ? named_nodes << {Converter.named_key(c), Converter.named_value(c)} : positional_nodes << c
       end
 

@@ -1,5 +1,7 @@
+require "log"
 require "./def_map"
 require "./decl_host"
+require "./build_stats"
 require "../base/stable_hash"
 require "../base/line_index"
 require "../syntax"
@@ -41,6 +43,7 @@ module ClearLS::Semantics
 
     getter hits = 0
     getter misses = 0
+    getter persistent_hits = 0
     getter total_bytes : Int64 = 0_i64
 
     @entries = {} of Key => Entry
@@ -58,6 +61,7 @@ module ClearLS::Semantics
       @entries.clear
       @hits = 0
       @misses = 0
+      @persistent_hits = 0
       @total_bytes = 0_i64
     end
 
@@ -68,6 +72,17 @@ module ClearLS::Semantics
       crystal_version : String?,
       node_loader : Site -> Syntax::Node?,
     ) : Entry?
+      lookup(key, def_map, flags, crystal_version, node_loader) { nil }
+    end
+
+    def lookup(
+      key : Key,
+      def_map : DefMap,
+      flags : Set(String),
+      crystal_version : String?,
+      node_loader : Site -> Syntax::Node?,
+      &persistent_probe : -> Entry?
+    ) : Entry?
       if entry = @entries.delete(key)
         if DeclHost.validate_reads?(entry.reads, def_map, flags, crystal_version, node_loader)
           @entries[key] = entry
@@ -75,6 +90,11 @@ module ClearLS::Semantics
           return entry
         end
         release_bytes(entry)
+      end
+      if persisted = yield
+        store(key, persisted)
+        @persistent_hits += 1
+        return persisted
       end
       @misses += 1
       nil
@@ -131,7 +151,7 @@ module ClearLS::Semantics
     MAX_OUTPUT         = 256 * 1024
     MAX_FINISHED_HOOKS = 500
 
-    private VIRTUAL_FILE_ID = FileId.new(UInt32::MAX)
+    VIRTUAL_FILE_ID = FileId.new(UInt32::MAX)
 
     # Visibility applies to the whole expansion scope. Docs and annotations
     # travel with its first declaration or nested expansion only.
@@ -161,6 +181,12 @@ module ClearLS::Semantics
 
     getter visited = Set(FileId).new
     getter expansion_count = 0
+    # Counters for `#stats`; reset by `#build`.
+    @stored_expansions = 0
+    @failed_expansions = 0
+    @expansion_bytes = 0_i64
+    @expansions_capped = false
+    @hooks_capped = false
 
     @def_map : DefMap
     @parser = Syntax::Parser.new
@@ -170,6 +196,9 @@ module ClearLS::Semantics
       "class_getter", "class_getter?", "class_getter!", "class_setter",
       "class_property", "class_property?", "class_property!",
       "record", "forward_missing_to",
+    }
+    private BANG_ACCESSOR_NAMES = Set{
+      "getter!", "property!", "class_getter!", "class_property!",
     }
 
     @line_index_cache = {} of FileId => LineIndex
@@ -202,6 +231,10 @@ module ClearLS::Semantics
       @crystal_version : String? = nil,
       @cache : ExpansionCache? = nil,
       @stdlib_file : FileId -> Bool = ->(_f : FileId) { false },
+      @persistent_lookup : Proc(ExpansionCache::Key, Proc(Array(HostRead), Bool), ExpansionCache::Entry?)? = nil,
+      @persistent_record : Proc(ExpansionCache::Key, ExpansionCache::Entry, Nil)? = nil,
+      @max_expansions : Int32 = MAX_EXPANSIONS,
+      @max_finished_hooks : Int32 = MAX_FINISHED_HOOKS,
     )
       @def_map = DefMap.new(@flags)
       @node_loader = ->(site : Site) { load_site_node(@def_map, site) }
@@ -213,6 +246,11 @@ module ClearLS::Semantics
       @def_map = DefMap.new(@flags)
       @visited.clear
       @expansion_count = 0
+      @stored_expansions = 0
+      @failed_expansions = 0
+      @expansion_bytes = 0_i64
+      @expansions_capped = false
+      @hooks_capped = false
       @known_macro_names.clear
       @shadowed_level2.clear
       @types_with_inherited.clear
@@ -229,7 +267,22 @@ module ClearLS::Semantics
       roots.each { |f| walk_file(f) }
       extra.each { |f| walk_file(f) }
       run_finished_hooks
+      @def_map.stats = stats
+      s = @def_map.stats
+      Log.debug { "def map: #{s}" }
+      Log.warn { "def map: #{s}" } if s.capped? || s.hooks_capped?
       @def_map
+    end
+
+    # Totals for the last `#build`.
+    def stats : BuildStats
+      BuildStats.new(
+        @stored_expansions,
+        @expansion_bytes,
+        @failed_expansions,
+        @expansions_capped,
+        @hooks_capped,
+      )
     end
 
     # Local early cutoff for `Workspace::Index#update`: when an edit keeps
@@ -310,9 +363,9 @@ module ClearLS::Semantics
           exp = matching[0]
           return false unless exp.call_range == old_call.range
           return false if exp.macro_site.item.expansion
-          # Reflection (`@type`, constants, flags) and `{% skip_file %}` can
-          # change later declarations without changing the raw fingerprint.
-          return false unless exp.pure? && !exp.skipped_file?
+          # `{% skip_file %}` can drop later declarations without changing
+          # the raw fingerprint.
+          return false if exp.skipped_file?
 
           macro_def = if exp.macro_site.file == file
                         mrange = old_to_new_item[exp.macro_site.item.object_id]?.try(&.range) || exp.macro_site.item.range
@@ -335,7 +388,15 @@ module ClearLS::Semantics
           )
           res = Macros::Expander.new(host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
             .expand_with_spans(macro_def, call_node, file_str, file, exp.macro_site.file)
-          return false if !res.ok? || res.skipped_file? || !host.reads.empty?
+          return false if !res.ok? || res.skipped_file?
+          # `def_map` is the finished map, not the partial map at this call's
+          # program point. Declarations before that point are unchanged, so
+          # when every question the new expansion asks got the same answer
+          # in the original expansion, a full rebuild would see the same
+          # answers and follow the same path. A new question, or an answer
+          # that differs only because later declarations now exist (for
+          # example `@type.methods`), falls back to a rebuild.
+          return false unless DeclHost.reads_covered?(host.reads, exp.reads)
 
           new_exp_text = res.text.not_nil!
           new_span_map = res.span_map.not_nil!
@@ -873,8 +934,9 @@ module ClearLS::Semantics
       end
     end
 
-    # Returns `call.range` when a `level2` call was shadowed by a user-defined
-    # macro (signalling `walk_scope` to skip its pre-lowered Level 2 items).
+    # Returns `call.range` when a `level2` call was replaced by real macro
+    # expansion (either via `prefer_real_expansion?` or a user-defined
+    # shadow), signalling `walk_scope` to skip its pre-lowered Level 2 items.
     private def process_macro_call(
       call : Items::MacroCall,
       file : FileId,
@@ -885,7 +947,8 @@ module ClearLS::Semantics
       metadata : CallMetadata?,
     ) : TextRange?
       return nil if Items::Cond.all(call.conditions, @flags) == false
-      return nil if call.level2 && !@shadowed_level2.includes?(call.name)
+      prefer_real = call.level2 && prefer_real_expansion?(call)
+      return nil if call.level2 && !prefer_real && !@shadowed_level2.includes?(call.name)
       return nil unless @known_macro_names.includes?(call.name)
 
       real_call_file = if psm = parent_span_map
@@ -898,13 +961,27 @@ module ClearLS::Semantics
       macro_site, macro_owner, eval_scope = found
 
       if call.level2
-        return nil unless shadows_level2?(call.name, macro_site, macro_owner)
-        expand_macro_call(call, macro_site, ns, eval_scope, file, depth, parent_span_map, parent_tree, metadata)
-        return call.range
+        if prefer_real
+          return nil unless non_empty_macro_body?(macro_site) || shadows_level2?(call.name, macro_site, macro_owner)
+        else
+          return nil unless shadows_level2?(call.name, macro_site, macro_owner)
+        end
+        return expand_macro_call(call, macro_site, ns, eval_scope, file, depth, parent_span_map, parent_tree, metadata) ? call.range : nil
       end
 
       expand_macro_call(call, macro_site, ns, eval_scope, file, depth, parent_span_map, parent_tree, metadata)
       nil
+    end
+
+    private def prefer_real_expansion?(call : Items::MacroCall) : Bool
+      return false if call.name == "forward_missing_to"
+      call.name == "record" || BANG_ACCESSOR_NAMES.includes?(call.name) || call.has_block
+    end
+
+    private def non_empty_macro_body?(macro_site : Site) : Bool
+      macro_node = load_macro_def(macro_site) || return false
+      body = macro_node.field(Syntax::Field::Body) || return false
+      !body.text.strip.empty?
     end
 
     # -- macro lookup, visibility, arity, and Level 2 shadowing ---------------
@@ -1065,9 +1142,7 @@ module ClearLS::Semantics
       # user stub. An empty body is the only signal those fixtures give.
       # A non-empty body, and any macro that is not this Object/PROGRAM
       # builtin, still shadows Level 2.
-      macro_node = load_macro_def(macro_site) || return false
-      body = macro_node.field(Syntax::Field::Body) || return false
-      !body.text.strip.empty?
+      non_empty_macro_body?(macro_site)
     end
 
     # Arity pre-filter mirroring `Macros::Interpreter#bind`.
@@ -1136,6 +1211,17 @@ module ClearLS::Semantics
 
     # -- expansion execution & span mapping ----------------------------------
 
+    # True when a build cap or the nesting limit stops this expansion.
+    # `capped` is set only by the expansion-count cap; a depth stop is not
+    # a build-wide budget exhaustion.
+    private def expansion_budget_exhausted?(depth : Int32) : Bool
+      if @expansion_count >= @max_expansions
+        @expansions_capped = true
+        return true
+      end
+      depth >= MAX_DEPTH
+    end
+
     private def expand_macro_call(
       call : Items::MacroCall,
       macro_site : Site,
@@ -1146,8 +1232,8 @@ module ClearLS::Semantics
       parent_span_map : Macros::SpanMap?,
       parent_tree : Syntax::Tree?,
       metadata : CallMetadata?,
-    ) : Nil
-      return if depth >= MAX_DEPTH || @expansion_count >= MAX_EXPANSIONS
+    ) : Bool
+      return false if expansion_budget_exhausted?(depth)
 
       real_call_file, real_call_range = if psm = parent_span_map
                                           f, r, _ = psm.to_source(call.range)
@@ -1162,9 +1248,10 @@ module ClearLS::Semantics
       reads : Array(HostRead)? = nil
       cache_key : ExpansionCache::Key? = nil
       skipped_file = false
-      cached_pure : Bool? = nil
+      cached_reads : Array(HostRead)? = nil
       cached_tree : Items::ItemTree? = nil
 
+      persistable = macro_site.item.expansion.nil?
       if depth == 0 && (cache = @cache)
         if mfp = macro_body_fingerprint(macro_site)
           cache_key = ExpansionCache::Key.new(
@@ -1177,26 +1264,29 @@ module ClearLS::Semantics
             scope_full_name: @def_map[eval_scope].full_name,
             owner_kind: cache_owner_kind(ns),
           )
-          if hit = cache.lookup(cache_key, @def_map, @flags, @crystal_version, @node_loader)
-            return if hit.failed
+          if hit = lookup_cached_expansion(cache, cache_key, persistable: persistable)
+            if hit.failed
+              @failed_expansions += 1
+              return false
+            end
             text = hit.text
             composed_span_map = hit.span_map
             raw_fingerprint = hit.raw_fingerprint
             skipped_file = hit.skipped_file
-            cached_pure = hit.reads.empty?
+            cached_reads = hit.reads
             cached_tree = hit.raw_tree
           end
         end
       end
 
       if text.nil? || composed_span_map.nil?
-        macro_def = load_macro_def(macro_site) || return
+        macro_def = load_macro_def(macro_site) || return false
         call_node = if pt = parent_tree
                       node_in_tree(pt, call.range)
                     else
                       parse_node_at(call_file, call.range)
                     end
-        return unless call_node
+        return false unless call_node
 
         decl_host = DeclHost.new(
           @def_map,
@@ -1214,10 +1304,11 @@ module ClearLS::Semantics
         res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
           .expand_with_spans(macro_def, call_node, file_str, call_file_arg, macro_file_arg)
         unless res.ok?
+          @failed_expansions += 1
           if depth == 0 && cache_key && (cache = @cache)
             cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
           end
-          return
+          return false
         end
 
         text = res.text.not_nil!
@@ -1232,22 +1323,28 @@ module ClearLS::Semantics
 
       lowered = lowered_expansion(text.not_nil!, ns, cached_tree)
       unless lowered
+        @failed_expansions += 1
         if depth == 0 && cache_key && reads && (cache = @cache)
           cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
         end
-        return
+        return false
       end
       child_tree, exp_tree_cst = lowered
       raw_fingerprint = child_tree.fingerprint
 
       if depth == 0 && cache_key && reads && (cache = @cache)
-        cache.store(cache_key, ExpansionCache::Entry.new(
-          text, composed_span_map, raw_fingerprint, reads,
-          skipped_file: skipped_file, raw_tree: child_tree.deep_clone,
-        ))
+        store_cached_expansion(
+          cache,
+          cache_key,
+          ExpansionCache::Entry.new(
+            text, composed_span_map, raw_fingerprint, reads,
+            skipped_file: skipped_file, raw_tree: child_tree.deep_clone,
+          ),
+          persistable: persistable,
+        )
       end
 
-      pure = expansion_pure?(reads, cached_pure)
+      exp_reads = reads || cached_reads || [] of HostRead
       exp = @def_map.expansions.add(
         real_call_file,
         real_call_range,
@@ -1257,11 +1354,13 @@ module ClearLS::Semantics
         composed_span_map,
         [] of Items::Item,
         raw_fingerprint,
-        pure: pure,
+        reads: exp_reads,
         skipped_file: skipped_file,
         eval_scope: eval_scope,
         owner_ns: ns,
       )
+      @stored_expansions += 1
+      @expansion_bytes += text.bytesize
 
       raw_ranges = {} of UInt64 => TextRange
       item_files = {} of UInt64 => FileId
@@ -1290,6 +1389,7 @@ module ClearLS::Semantics
         metadata: metadata_for_call(metadata, call.visibility, call.doc, call.annotations),
       )
       @skip_current_scope = true if skipped_file
+      true
     end
 
     private def metadata_for_call(parent : CallMetadata?, visibility : Items::Visibility, doc : String?, annotations : Array(String)) : CallMetadata?
@@ -1298,12 +1398,39 @@ module ClearLS::Semantics
       CallMetadata.new(visibility, doc, annotations)
     end
 
-    private def expansion_pure?(reads : Array(HostRead)?, cached_pure : Bool?) : Bool
-      if r = reads
-        r.empty?
+    private def lookup_cached_expansion(
+      cache : ExpansionCache,
+      key : ExpansionCache::Key,
+      *,
+      persistable : Bool,
+    ) : ExpansionCache::Entry?
+      if persistable && (probe = @persistent_lookup)
+        validator = ->(reads : Array(HostRead)) { DeclHost.validate_reads?(reads, @def_map, @flags, @crystal_version, @node_loader) }
+        cache.lookup(key, @def_map, @flags, @crystal_version, @node_loader) do
+          probe.call(key, validator)
+        end
       else
-        cached_pure == true
+        cache.lookup(key, @def_map, @flags, @crystal_version, @node_loader)
       end
+    end
+
+    private def store_cached_expansion(
+      cache : ExpansionCache,
+      key : ExpansionCache::Key,
+      entry : ExpansionCache::Entry,
+      *,
+      persistable : Bool,
+    ) : Nil
+      cache.store(key, entry)
+      if persistable && !entry.failed && (recorder = @persistent_record)
+        if persistable_reads?(entry.reads)
+          recorder.call(key, entry)
+        end
+      end
+    end
+
+    private def persistable_reads?(reads : Array(HostRead)) : Bool
+      reads.all? { |r| r.is_a?(FlagRead) || r.is_a?(VersionRead) }
     end
 
     # `0xFF` is not an `ItemKind` value. Top-level and alias scopes lower
@@ -1479,7 +1606,7 @@ module ClearLS::Semantics
     private def run_finished_hooks : Nil
       idx = 0
       ran = 0
-      while idx < @finished_hooks.size && ran < MAX_FINISHED_HOOKS && @expansion_count < MAX_EXPANSIONS
+      while idx < @finished_hooks.size && ran < @max_finished_hooks && @expansion_count < @max_expansions
         hook_site, owner_ns = @finished_hooks[idx]
         idx += 1
         ran += 1
@@ -1487,6 +1614,8 @@ module ClearLS::Semantics
         @skip_current_scope = false
         expand_hook("finished", hook_site, nil, owner_ns, hook_site.file, hook_site.item.range, 0, nil)
       end
+      @hooks_capped = true if idx < @finished_hooks.size
+      @expansions_capped = true if @expansion_count >= @max_expansions
     end
 
     private def annotation_sibling?(node : Syntax::Node) : Bool
@@ -1522,7 +1651,7 @@ module ClearLS::Semantics
       metadata : CallMetadata?,
     ) : Bool
       return false if Items::Cond.all(im.conditions, @flags) == false
-      return false if depth >= MAX_DEPTH || @expansion_count >= MAX_EXPANSIONS
+      return false if expansion_budget_exhausted?(depth)
 
       real_file, real_range = if psm = parent_span_map
                                 f, r, _ = psm.to_source(im.range)
@@ -1536,7 +1665,7 @@ module ClearLS::Semantics
       reads : Array(HostRead)? = nil
       cache_key : ExpansionCache::Key? = nil
       skipped = false
-      cached_pure : Bool? = nil
+      cached_reads : Array(HostRead)? = nil
       cached_tree : Items::ItemTree? = nil
 
       if depth == 0 && (cache = @cache)
@@ -1550,12 +1679,12 @@ module ClearLS::Semantics
           scope_full_name: @def_map[ns].full_name,
           owner_kind: cache_owner_kind(ns),
         )
-        if hit = cache.lookup(cache_key, @def_map, @flags, @crystal_version, @node_loader)
+        if hit = lookup_cached_expansion(cache, cache_key, persistable: true)
           return false if hit.failed
           text = hit.text
           composed_span_map = hit.span_map
           skipped = hit.skipped_file
-          cached_pure = hit.reads.empty?
+          cached_reads = hit.reads
           cached_tree = hit.raw_tree
         end
       end
@@ -1585,6 +1714,7 @@ module ClearLS::Semantics
         got = res.text
         span_map = res.span_map
         unless res.ok? && got && span_map
+          @failed_expansions += 1
           if depth == 0 && cache_key && (cache = @cache)
             cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
           end
@@ -1603,7 +1733,12 @@ module ClearLS::Semantics
       if body.strip.empty?
         metadata.try &.forward(im.visibility, im.doc, im.annotations)
         if depth == 0 && cache_key && reads && (cache = @cache)
-          cache.store(cache_key, ExpansionCache::Entry.new(body, composed_span_map, 0_u64, reads, skipped_file: skipped))
+          store_cached_expansion(
+            cache,
+            cache_key,
+            ExpansionCache::Entry.new(body, composed_span_map, 0_u64, reads, skipped_file: skipped),
+            persistable: true,
+          )
         end
         @skip_current_scope = true if skipped
         return true
@@ -1611,6 +1746,7 @@ module ClearLS::Semantics
 
       lowered = lowered_expansion(body, ns, cached_tree)
       unless lowered
+        @failed_expansions += 1
         if depth == 0 && cache_key && reads && (cache = @cache)
           cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
         end
@@ -1618,10 +1754,15 @@ module ClearLS::Semantics
       end
       child_tree, exp_tree_cst = lowered
       if depth == 0 && cache_key && reads && (cache = @cache)
-        cache.store(cache_key, ExpansionCache::Entry.new(
-          body, composed_span_map, child_tree.fingerprint, reads,
-          skipped_file: skipped, raw_tree: child_tree.deep_clone,
-        ))
+        store_cached_expansion(
+          cache,
+          cache_key,
+          ExpansionCache::Entry.new(
+            body, composed_span_map, child_tree.fingerprint, reads,
+            skipped_file: skipped, raw_tree: child_tree.deep_clone,
+          ),
+          persistable: true,
+        )
       end
       macro_name = inline_label(im.kind)
       macro_site = Site.new(real_file, Items::Item.new(
@@ -1638,7 +1779,7 @@ module ClearLS::Semantics
         ns: ns,
         depth: depth,
         metadata: metadata_for_call(metadata, im.visibility, im.doc, im.annotations),
-        pure: expansion_pure?(reads, cached_pure),
+        reads: reads || cached_reads || [] of HostRead,
         skipped_file: skipped,
         eval_scope: ns,
       )
@@ -1658,7 +1799,7 @@ module ClearLS::Semantics
       *,
       args : Array(Macros::Value) = [] of Macros::Value,
     ) : Nil
-      return if depth >= MAX_DEPTH || @expansion_count >= MAX_EXPANSIONS
+      return if expansion_budget_exhausted?(depth)
 
       real_trigger_file, real_trigger_range = if psm = parent_span_map
                                                 f, r, _ = psm.to_source(trigger_range)
@@ -1672,13 +1813,14 @@ module ClearLS::Semantics
       reads : Array(HostRead)? = nil
       cache_key : ExpansionCache::Key? = nil
       skipped = false
-      cached_pure : Bool? = nil
+      cached_reads : Array(HostRead)? = nil
       cached_tree : Items::ItemTree? = nil
 
+      persistable = hook_site.item.expansion.nil?
       if depth == 0 && args.empty? && (cache = @cache)
         if mfp = macro_body_fingerprint(hook_site)
           scope_name = @def_map[ns].full_name
-          call_text_hash = StableHash.hash("hook\0#{hook_name}\0#{real_trigger_file.value}\0#{real_trigger_range.start}:#{real_trigger_range.end}\0#{scope_name}")
+          call_text_hash = StableHash.hash("hook\0#{hook_name}\0#{real_trigger_range.start}:#{real_trigger_range.end}\0#{scope_name}")
           cache_key = ExpansionCache::Key.new(
             macro_file: hook_site.file,
             macro_range: hook_site.item.range,
@@ -1689,12 +1831,15 @@ module ClearLS::Semantics
             scope_full_name: scope_name,
             owner_kind: cache_owner_kind(ns),
           )
-          if hit = cache.lookup(cache_key, @def_map, @flags, @crystal_version, @node_loader)
-            return if hit.failed
+          if hit = lookup_cached_expansion(cache, cache_key, persistable: persistable)
+            if hit.failed
+              @failed_expansions += 1
+              return
+            end
             text = hit.text
             composed_span_map = hit.span_map
             skipped = hit.skipped_file
-            cached_pure = hit.reads.empty?
+            cached_reads = hit.reads
             cached_tree = hit.raw_tree
           end
         end
@@ -1720,6 +1865,7 @@ module ClearLS::Semantics
         got = res.text
         span_map = res.span_map
         unless res.ok? && got && span_map
+          @failed_expansions += 1
           if depth == 0 && cache_key && (cache = @cache)
             cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
           end
@@ -1738,7 +1884,12 @@ module ClearLS::Semantics
       body = text.not_nil!
       if body.strip.empty?
         if depth == 0 && cache_key && reads && (cache = @cache)
-          cache.store(cache_key, ExpansionCache::Entry.new(body, composed_span_map, 0_u64, reads, skipped_file: skipped))
+          store_cached_expansion(
+            cache,
+            cache_key,
+            ExpansionCache::Entry.new(body, composed_span_map, 0_u64, reads, skipped_file: skipped),
+            persistable: persistable,
+          )
         end
         @skip_current_scope = true if skipped
         return
@@ -1753,10 +1904,15 @@ module ClearLS::Semantics
       end
       child_tree, exp_tree_cst = lowered
       if depth == 0 && cache_key && reads && (cache = @cache)
-        cache.store(cache_key, ExpansionCache::Entry.new(
-          body, composed_span_map, child_tree.fingerprint, reads,
-          skipped_file: skipped, raw_tree: child_tree.deep_clone,
-        ))
+        store_cached_expansion(
+          cache,
+          cache_key,
+          ExpansionCache::Entry.new(
+            body, composed_span_map, child_tree.fingerprint, reads,
+            skipped_file: skipped, raw_tree: child_tree.deep_clone,
+          ),
+          persistable: persistable,
+        )
       end
 
       install_expansion(
@@ -1770,7 +1926,7 @@ module ClearLS::Semantics
         exp_tree: exp_tree_cst,
         ns: ns,
         depth: depth,
-        pure: expansion_pure?(reads, cached_pure),
+        reads: reads || cached_reads || [] of HostRead,
         skipped_file: skipped,
         eval_scope: ns,
       )
@@ -1789,7 +1945,7 @@ module ClearLS::Semantics
       exp_tree : Syntax::Tree?,
       ns : TypeId,
       depth : Int32,
-      pure : Bool = false,
+      reads : Array(HostRead) = [] of HostRead,
       skipped_file : Bool = false,
       eval_scope : TypeId? = nil,
       metadata : CallMetadata? = nil,
@@ -1803,11 +1959,13 @@ module ClearLS::Semantics
         span_map,
         [] of Items::Item,
         child_tree.fingerprint,
-        pure: pure,
+        reads: reads,
         skipped_file: skipped_file,
         eval_scope: eval_scope,
         owner_ns: ns,
       )
+      @stored_expansions += 1
+      @expansion_bytes += text.bytesize
       raw_ranges = {} of UInt64 => TextRange
       item_files = {} of UInt64 => FileId
       child_tree.items.each do |it|

@@ -157,6 +157,43 @@ describe Cache::Store do
       File.exists?(stale).should be_false
     end
   end
+
+  it "shares shard expansion packs between two checkouts of the same shard version" do
+    with_setup do |base, stdlib, cache|
+      dep_src = <<-CR
+        module Dep
+          macro define_ping
+            def self.ping : String
+              "pong"
+            end
+          end
+          define_ping
+        end
+        CR
+      {"a", "b"}.each { |name| File.write(File.join(base, name, "lib/dep/src/dep.cr"), dep_src) }
+
+      a = index(File.join(base, "a"), stdlib, cache)
+      a_map = a.def_map
+      a.flush_expansion_cache
+      a.expansion_cache.misses.should eq 1
+      a.expansion_cache.persistent_hits.should eq 0
+      a_dep = a_map.lookup_path("Dep").not_nil!
+      a_map.lookup_member(a_dep, "self.ping").size.should eq 1
+
+      exp_pack = File.join(cache, "packs", "shard-dep-1.2.3.expansions.pack")
+      File.file?(exp_pack).should be_true
+
+      # Project b has a completely different checkout path for lib/dep/src/dep.cr,
+      # yet hits the shared expansion pack via relative paths.
+      b = index(File.join(base, "b"), stdlib, cache)
+      b_map = b.def_map
+      b.expansion_cache.persistent_hits.should eq 1
+      b.expansion_cache.misses.should eq 0
+      b_dep = b_map.lookup_path("Dep").not_nil!
+      b_ping = b_map.lookup_member(b_dep, "self.ping").first
+      b.entry?(b_ping.file).not_nil!.path.should eq File.join(base, "b/lib/dep/src/dep.cr")
+    end
+  end
 end
 
 describe "Cache::Store stdlib facts" do

@@ -367,15 +367,160 @@ module ClearLS::Workspace
     end
 
     private def make_builder : Semantics::DefMapBuilder
+      store = @store
+      persistent_lookup = if store
+                            ->(key : Semantics::ExpansionCache::Key, validator : Array(Semantics::HostRead) -> Bool) do
+                              persistent_lookup_expansion(store, key, validator)
+                            end
+                          end
+      persistent_record = if store
+                            ->(key : Semantics::ExpansionCache::Key, entry : Semantics::ExpansionCache::Entry) do
+                              persistent_record_expansion(store, key, entry)
+                            end
+                          end
       Semantics::DefMapBuilder.new(
         flags: @project.flags,
         crystal_version: @project.crystal_version,
         cache: @expansion_cache,
         file_tree: ->(id : FileId) { @entries[id]?.try(&.items) },
-        file_path: ->(id : FileId) { @entries[id]?.try(&.path) || VFS.path_for(@vfs.uri(id)) },
+        file_path: ->(id : FileId) { file_path_for(id) },
         file_text: ->(id : FileId) { current_text(id) },
         resolve_require: ->(req : String, from_path : String) { resolve_require_ids(req, from_path) },
         stdlib_file: ->(id : FileId) { stdlib_file?(id) },
+        persistent_lookup: persistent_lookup,
+        persistent_record: persistent_record,
+      )
+    end
+
+    private def file_path_for(id : FileId) : String?
+      return nil if id == Semantics::DefMapBuilder::VIRTUAL_FILE_ID
+      @entries[id]?.try(&.path) || VFS.path_for(@vfs.uri(id))
+    end
+
+    private def persistent_lookup_expansion(
+      store : Cache::Store,
+      key : Semantics::ExpansionCache::Key,
+      validator : Array(Semantics::HostRead) -> Bool,
+    ) : Semantics::ExpansionCache::Entry?
+      macro_path = file_path_for(key.macro_file) || return nil
+      call_path = file_path_for(key.call_file) || return nil
+      found = store.lookup_expansions(
+        macro_path,
+        key.macro_range,
+        key.macro_fingerprint,
+        call_path,
+        key.call_range,
+        key.call_text_hash,
+        key.scope_full_name,
+        key.owner_kind,
+      ) || return nil
+
+      prefix, variants = found
+      virtual = Semantics::DefMapBuilder::VIRTUAL_FILE_ID
+      variants.each do |variant|
+        host_reads = Array(Semantics::HostRead).new(variant.reads.size)
+        variant.reads.each do |r|
+          case r.kind
+          in .flag?
+            name = r.text || next
+            host_reads << Semantics::FlagRead.new(name, r.flag_value)
+          in .version?
+            host_reads << Semantics::VersionRead.new(r.text)
+          end
+        end
+        next unless validator.call(host_reads)
+
+        call_file = (cp = variant.span_map.call_path) ? id_of(prefix + cp) : virtual
+        segments = Array(Macros::SpanSegment).new(variant.span_map.segments.size)
+        variant.span_map.segments.each do |seg|
+          seg_file = (sp = seg.path) ? id_of(prefix + sp) : virtual
+          segments << Macros::SpanSegment.new(
+            seg.out_start,
+            seg.out_end,
+            seg_file,
+            seg.src_start,
+            seg.src_end,
+            seg.kind,
+            seg.from_yield,
+          )
+        end
+        span_map = Macros::SpanMap.new(call_file, variant.span_map.call_range, segments)
+        return Semantics::ExpansionCache::Entry.new(
+          variant.text,
+          span_map,
+          variant.raw_fingerprint,
+          host_reads,
+          failed: false,
+          skipped_file: variant.skipped_file,
+          raw_tree: variant.raw_tree,
+        )
+      end
+      nil
+    end
+
+    private def persistent_record_expansion(
+      store : Cache::Store,
+      key : Semantics::ExpansionCache::Key,
+      entry : Semantics::ExpansionCache::Entry,
+    ) : Nil
+      text = entry.text || return
+      span_map = entry.span_map || return
+      macro_path = file_path_for(key.macro_file) || return
+      call_path = file_path_for(key.call_file) || return
+
+      persisted_reads = Array(Cache::PersistedRead).new(entry.reads.size)
+      entry.reads.each do |r|
+        case r
+        when Semantics::FlagRead
+          persisted_reads << Cache::PersistedRead.flag(r.name, r.value)
+        when Semantics::VersionRead
+          persisted_reads << Cache::PersistedRead.version(r.value)
+        else
+          return
+        end
+      end
+
+      virtual = Semantics::DefMapBuilder::VIRTUAL_FILE_ID
+      sm_call_path = if span_map.call_file == virtual
+                       nil
+                     else
+                       file_path_for(span_map.call_file) || return
+                     end
+      segments = Array(Cache::PersistedSpanSegment).new(span_map.segments.size)
+      span_map.segments.each do |seg|
+        seg_path = if seg.file == virtual
+                     nil
+                   else
+                     file_path_for(seg.file) || return
+                   end
+        segments << Cache::PersistedSpanSegment.new(
+          seg.out_start,
+          seg.out_end,
+          seg_path,
+          seg.src_start,
+          seg.src_end,
+          seg.kind,
+          seg.from_yield,
+        )
+      end
+
+      store.record_expansion(
+        macro_path: macro_path,
+        macro_range: key.macro_range,
+        macro_fingerprint: key.macro_fingerprint,
+        call_path: call_path,
+        call_range: key.call_range,
+        call_text_hash: key.call_text_hash,
+        scope_full_name: key.scope_full_name,
+        owner_kind: key.owner_kind,
+        text: text,
+        span_map_call_path: sm_call_path,
+        span_map_call_range: span_map.call_range,
+        span_map_segments: segments,
+        raw_fingerprint: entry.raw_fingerprint,
+        skipped_file: entry.skipped_file,
+        reads: persisted_reads,
+        raw_tree: entry.raw_tree,
       )
     end
 
@@ -642,6 +787,12 @@ module ClearLS::Workspace
       @local.try(&.flush)
     end
 
+    # Writes newly persisted depth-0 macro expansion packs (after the
+    # initial `#def_map` build).
+    def flush_expansion_cache : Nil
+      @store.try(&.flush_expansions)
+    end
+
     # Re-lowers an open/changed file from its current VFS state. Returns true
     # when declarations changed (DefMap invalidated).
     def update(state : FileState) : Bool
@@ -816,6 +967,18 @@ module ClearLS::Workspace
       @spec_views.each_value { |v| h["spec"] += 1 if v.def_map }
       h["library"] += 1 if @library_view.try(&.def_map)
       h
+    end
+
+    # Sum of `BuildStats` over every view with a built DefMap. Views whose
+    # map is still lazy contribute nothing.
+    def def_map_stats : Semantics::BuildStats
+      total = Semantics::BuildStats::ZERO
+      @project_view.def_map.try { |m| total += m.stats }
+      @file_views.each_value { |v| v.def_map.try { |m| total += m.stats } }
+      @nested_views.each_value { |v| v.def_map.try { |m| total += m.stats } }
+      @spec_views.each_value { |v| v.def_map.try { |m| total += m.stats } }
+      @library_view.try(&.def_map).try { |m| total += m.stats }
+      total
     end
 
     # True while *map* is the current DefMap of some view.

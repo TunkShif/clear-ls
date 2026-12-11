@@ -241,6 +241,22 @@ def find_dsl_body_edit(idx : Workspace::Index, visible : Set(FileId), map : Sema
   fallback
 end
 
+# The visible workspace (non-library) file with the most expansions whose
+# call sits in that file: `{id, path, disk text}`.
+def find_shift_file(idx : Workspace::Index, visible : Set(FileId), map : Semantics::DefMap) : {FileId, String, String}?
+  best : {FileId, String, Int32}? = nil
+  idx.each_entry do |id, entry|
+    next unless visible.includes?(id)
+    next if idx.library_file?(id)
+    next unless File.file?(entry.path)
+    n = map.expansions.for_file(id).size
+    next if n == 0
+    best = {id, entry.path, n} if best.nil? || n > best[2]
+  end
+  b = best || return nil
+  {b[0], b[1], File.read(b[1])}
+end
+
 def line_number(vfs : VFS, cache : Hash(FileId, LineIndex?), file : FileId, offset : UInt32) : Int32
   unless cache.has_key?(file)
     cache[file] = vfs.line_index_for(file)
@@ -292,6 +308,7 @@ map = nil.as(Semantics::DefMap?)
 def_map_ms = ms(Time.measure { map = idx.def_map_for(target_id) })
 map = map.not_nil!
 expansions = map.expansions.size
+stats = map.stats
 STDERR.puts "decl_diff: def_map #{def_map_ms}ms types=#{map.types.size} expansions=#{expansions}"
 
 # Snapshot before any buffer edit. `move_to` later rewrites item ranges
@@ -337,6 +354,11 @@ rebuild_ms = -1.0
 dsl_body_edit_ms = -1.0
 dsl_body_edit_rebuilds = 0
 dsl_body_edit_decls_changed = false
+shift_calls = 0
+shift_bottom_ms = -1.0
+shift_bottom_misses = 0
+shift_top_ms = -1.0
+shift_top_misses = 0
 
 begin
   visible = idx.visible_files(target_id)
@@ -388,6 +410,38 @@ begin
   end)
   STDERR.puts "decl_diff: rebuild #{rebuild_ms}ms"
 
+  # Declaration edits at the top vs the bottom of the visible workspace
+  # file with the most depth-0 expansions. Both rebuild; the top edit also
+  # moves every macro call in that file, so range-keyed cache entries for
+  # them miss. The difference is the cost of byte ranges in the key.
+  if shift = find_shift_file(idx, visible, map)
+    sid, spath, stext = shift
+    suri = VFS.uri_for(spath)
+    base_version = (open_version[suri]? || 0_i64) + 1
+    idx.update(vfs.open(suri, stext, base_version))
+    idx.def_map_for(target_id)
+    cache = idx.expansion_cache
+    marker = "CLEAR_LS_DECL_DIFF_SHIFT = 1\n"
+    bottom = stext.ends_with?('\n') ? stext + marker : stext + "\n" + marker
+    m0 = cache.misses
+    shift_bottom_ms = ms(Time.measure do
+      idx.update(vfs.open(suri, bottom, base_version + 1))
+      idx.def_map_for(target_id)
+    end)
+    shift_bottom_misses = cache.misses - m0
+    idx.update(vfs.open(suri, stext, base_version + 2))
+    idx.def_map_for(target_id)
+    m0 = cache.misses
+    shift_top_ms = ms(Time.measure do
+      idx.update(vfs.open(suri, marker + stext, base_version + 3))
+      idx.def_map_for(target_id)
+    end)
+    shift_top_misses = cache.misses - m0
+    shift_calls = map.expansions.for_file(sid).size
+    open_version[suri] = base_version + 3
+    STDERR.puts "decl_diff: shift file=#{spath} expansions=#{shift_calls} bottom #{shift_bottom_ms}ms misses=#{shift_bottom_misses} top #{shift_top_ms}ms misses=#{shift_top_misses}"
+  end
+
   # Reset the DSL file to its disk text, then insert the comment. The
   # measurement is that edit alone, not the constant added above.
   if dsl = dsl_edit
@@ -421,6 +475,15 @@ puts({
     dsl_body_edit_rebuilds:      dsl_body_edit_rebuilds,
     dsl_body_edit_decls_changed: dsl_body_edit_decls_changed,
     expansions:                  expansions,
+    expansion_bytes:             stats.expansion_bytes,
+    failed_expansions:           stats.failed,
+    expansions_capped:           stats.capped?,
+    hooks_capped:                stats.hooks_capped?,
+    shift_expansions:            shift_calls,
+    shift_bottom_ms:             shift_bottom_ms,
+    shift_bottom_misses:         shift_bottom_misses,
+    shift_top_ms:                shift_top_ms,
+    shift_top_misses:            shift_top_misses,
   },
   types:   type_rows,
   methods: method_rows,

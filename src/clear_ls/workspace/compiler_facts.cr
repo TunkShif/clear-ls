@@ -32,6 +32,77 @@ module ClearLS::Workspace
       new(methods, ivars, digests)
     end
 
+    private record SourceFilterFile,
+      index : LineIndex,
+      blocked : Array(TextRange),
+      source_defs : Hash(String, Array(Items::Item))
+
+    # Drops method facts that unambiguously refer to plain `Origin::Source`
+    # `def`s (or `initialize` for a compiler-generated `new`, or `lib` `fun`s)
+    # outside any `MacroCall` or `InlineMacro` in the file's `ItemTree`.
+    #
+    # Conservative for project facts: if *file_info* returns nil, the tree had
+    # parse recovery, or the fact's byte offset falls inside any `MacroCall`
+    # (including `block_range`) or `InlineMacro`, the fact is kept for full
+    # `declared?` / `attached_facts` matching during `#apply`.
+    def self.filter_source_defs(
+      methods : Array(ClearLS::Compiler::Exporter::MethodFact),
+      file_info : String -> {String, Items::ItemTree}?,
+    ) : Array(ClearLS::Compiler::Exporter::MethodFact)
+      return methods if methods.empty?
+      files = {} of String => SourceFilterFile?
+      methods.select do |f|
+        info = files.fetch(f.file) { files[f.file] = build_source_filter_file(f.file, file_info) }
+        next true unless info
+        next true if f.line < 1 || f.column < 1
+        name = f.header[/\A[^(\s]+/]? || next true
+        offset = info.index.offset(LineCol.new((f.line - 1).to_u32, (f.column - 1).to_u32), PositionEncoding::UTF32)
+        next true if info.blocked.any? { |r| range_contains?(r, offset) }
+        !covered_by_source_def?(info.source_defs, name, f.class_level, offset)
+      end
+    end
+
+    private def self.build_source_filter_file(path : String, file_info : String -> {String, Items::ItemTree}?) : SourceFilterFile?
+      pair = file_info.call(path) || return nil
+      text, tree = pair
+      return nil if tree.recovered
+      blocked = [] of TextRange
+      tree.macro_calls.each do |mc|
+        blocked << mc.range
+        mc.block_range.try { |br| blocked << br }
+      end
+      tree.inline_macros.each { |im| blocked << im.range }
+      source_defs = Hash(String, Array(Items::Item)).new { |h, k| h[k] = [] of Items::Item }
+      tree.each_item do |it|
+        it.macro_calls.each do |mc|
+          blocked << mc.range
+          mc.block_range.try { |br| blocked << br }
+        end
+        it.inline_macros.each { |im| blocked << im.range }
+        next unless it.origin.source? && it.conditions.empty?
+        next unless it.kind.def? || it.kind.fun?
+        source_defs[it.name] << it
+      end
+      SourceFilterFile.new(LineIndex.new(text), blocked, source_defs)
+    end
+
+    private def self.covered_by_source_def?(source_defs : Hash(String, Array(Items::Item)), name : String, class_level : Bool, offset : UInt32) : Bool
+      if class_level && name == "new"
+        if inits = source_defs["initialize"]?
+          return true if inits.any? { |it| it.kind.def? && it.signature.try(&.receiver).nil? && range_contains?(it.range, offset) }
+        end
+      end
+      defs = source_defs[name]? || return false
+      defs.any? do |it|
+        next false unless range_contains?(it.range, offset)
+        it.kind.fun? || (it.kind.def? && (it.signature.try(&.receiver).nil? != class_level))
+      end
+    end
+
+    private def self.range_contains?(range : TextRange, offset : UInt32) : Bool
+      range.start <= offset < Math.max(range.end, range.start + 1)
+    end
+
     # The method facts that source items don't already give: the
     # `declared?` rule, applied to the item tree of each fact's own file
     # (no DefMap: the stdlib export covers files no project loads), plus
@@ -132,7 +203,7 @@ module ClearLS::Workspace
         # `lib` structs and unions are also `struct?` in macros; their
         # fields are indexed from source.
         next unless map[owner].kind.class? || map[owner].kind.struct?
-        next if map.ancestors(owner).any? { |a| a != owner && ivar_owners[f.name].includes?(a) }
+        next if map.ancestors(owner).any? { |a| a != owner && (ivar_owners[f.name].includes?(a) || has_compiler_ivar?(map, a, f.name)) }
         # Declared ivars win (`@x : T`, accessor macros, a restricted
         # `initialize(@x : T)` param); ivars typed only from `@x = v`
         # assignments (in defs, `Origin::Assigned`, or in the type body)
@@ -140,6 +211,11 @@ module ClearLS::Workspace
         next if map.ancestors(owner).any? { |a| map[a].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && typed_in_source?(s.item) } }
         # `&@block : T -> U` makes no ivar item.
         next if map.ancestors(owner).any? { |a| map[a].members["initialize"]?.try &.any? { |s| s.item.signature.try &.params.any? { |p| p.name == f.name && p.restriction } } }
+        # Already added by an earlier `apply` (e.g. stdlib facts before
+        # project facts) with the same type. A different type (e.g. a
+        # reopened stdlib type gaining a union branch) is still added so
+        # `Infer.ivar_type` can union them.
+        next if map[owner].members[f.name]?.try &.any? { |s| s.item.kind.instance_var? && s.item.origin.compiler? && s.item.detail == f.type }
         info = map[owner]
         site = info.sites.first? || next
         next if visible && !visible.includes?(site.file)
@@ -149,6 +225,10 @@ module ClearLS::Workspace
         added += 1
       end
       added
+    end
+
+    private def has_compiler_ivar?(map : Semantics::DefMap, owner : Semantics::TypeId, name : String) : Bool
+      map[owner].members[name]?.try &.any? { |s| s.item.kind.instance_var? && s.item.origin.compiler? } || false
     end
 
     private def typed_in_source?(item : Items::Item) : Bool
@@ -188,13 +268,18 @@ module ClearLS::Workspace
     end
 
     # Parses the headers now (~150 ms for the stdlib's 7.5k): call it off
-    # the request thread before handing the facts to an index.
+    # the request thread before handing the facts to an index. Idempotent.
     def prepare : self
       parse_headers
       self
     end
 
+    def prepared? : Bool
+      !@headers.nil?
+    end
+
     private def parse_headers_uncached : Array(Items::Item?)
+      return [] of Items::Item? if @methods.empty?
       starts = [] of Int32
       src = String.build do |io|
         @methods.each do |f|

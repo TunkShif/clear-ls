@@ -1,26 +1,23 @@
 require "./def_map"
+require "./host_read"
 require "../macros/interpreter"
 require "../base/stable_hash"
 require "../syntax/tree"
 
 module ClearLS::Semantics
-  # Recorded reflection dependency captured while expanding a declaration
-  # macro through `DeclHost`. Used to validate cached expansions against a
-  # subsequent (or later-stage) `DefMap`.
-  abstract struct HostRead
-    abstract def matches?(
-      def_map : DefMap,
-      flags : Set(String),
-      crystal_version : String?,
-      node_loader : Site -> Syntax::Node?,
-    ) : Bool
-  end
-
   struct FlagRead < HostRead
     getter name : String
     getter value : Bool
 
     def initialize(@name : String, @value : Bool)
+    end
+
+    def question : String
+      "F\0#{@name}"
+    end
+
+    def answer : UInt64
+      @value ? 1_u64 : 0_u64
     end
 
     def matches?(
@@ -37,6 +34,14 @@ module ClearLS::Semantics
     getter value : String?
 
     def initialize(@value : String?)
+    end
+
+    def question : String
+      "V"
+    end
+
+    def answer : UInt64
+      StableHash.hash(@value || "\0nil")
     end
 
     def matches?(
@@ -57,6 +62,14 @@ module ClearLS::Semantics
     getter digest : UInt64
 
     def initialize(@scope_name : String, @text : String, @digest : UInt64)
+    end
+
+    def question : String
+      "P\0#{@scope_name}\0#{@text}"
+    end
+
+    def answer : UInt64
+      @digest
     end
 
     def matches?(
@@ -80,6 +93,14 @@ module ClearLS::Semantics
     getter digest : UInt64
 
     def initialize(@type_name : String, @metaclass : Bool, @query : String, @arg : String?, @digest : UInt64)
+    end
+
+    def question : String
+      "T\0#{@type_name}\0#{@metaclass}\0#{@query}\0#{@arg}"
+    end
+
+    def answer : UInt64
+      @digest
     end
 
     def matches?(
@@ -763,6 +784,19 @@ module ClearLS::Semantics
       node_loader : Site -> Syntax::Node?,
     ) : Bool
       reads.all?(&.matches?(def_map, flags, crystal_version, node_loader))
+    end
+
+    # True when every question in *fresh* was also asked in *recorded* and
+    # got the same answer. Expansion is deterministic given its call text
+    # and the answers it reads, so a re-expansion whose reads are covered
+    # this way observed nothing the original expansion did not. A new
+    # question (the edit took another branch) or a different answer (the
+    # map changed after the original program point) returns false.
+    def self.reads_covered?(fresh : Array(HostRead), recorded : Array(HostRead)) : Bool
+      return true if fresh.empty?
+      known = {} of String => UInt64
+      recorded.each { |r| known[r.question] = r.answer }
+      fresh.all? { |r| known[r.question]?.try(&.== r.answer) || false }
     end
 
     # Computes the deterministic `PathRead` digest for resolving *text* in *scope*.

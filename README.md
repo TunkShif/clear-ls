@@ -12,9 +12,11 @@ in code that doesn't parse yet. It doesn't wait for the compiler.
 Crystal's compiler only answers questions about a program once the whole
 program compiles. That's too slow and too strict for an editor, where the code
 is half-written most of the time. clear-ls answers interactive requests from
-its own error-tolerant semantic model and keeps the real `crystal` compiler as
-the source of truth for diagnostics, formatting and macro-generated code,
-running in the background.
+its own error-tolerant semantic model — including program-order declaration
+macro expansion and lazy value-position macro evaluation — and keeps the real
+`crystal` compiler in the background for diagnostics, formatting, macro
+expansion preview, and residual compiler facts (undeclared instance variable
+types, type-dependent def-body macros, and external or fail-closed macros).
 
 When clear-ls can't work out a type, it says the type is unknown rather than
 guessing from names. Wrong answers do more damage than missing ones.
@@ -29,8 +31,8 @@ guessing from names. Wrong answers do more damage than missing ones.
 | Signature help | Overloads matching the arguments so far, including `Foo.new(` |
 | Completion | Members, paths, constants, ivars, keywords, snippets, `require` paths, exhaustive `case` |
 | Refactoring & code actions | Rename by identity, quick fixes from diagnostics, `{ }` ↔ `do end` rewrite |
-| Compiler integration | Diagnostics from `crystal build`, formatting, macro expansion, macro-generated members typed from the code the compiler generated |
-| Language coverage | Flow narrowing, generics, splats, `{% if %}` branches, C bindings, `forward_missing_to` |
+| Compiler integration | Diagnostics from `crystal build`, formatting, `crystal tool expand` preview, residual compiler facts (undeclared ivars, def-body macros, fallback generated members) |
+| Language coverage | Flow narrowing, generics, splats, declaration macros & hooks, value-position macros, `{% if %}` branches, C bindings, `forward_missing_to` |
 | Workspaces & performance | Multi-root, per-program views, ~200 ms warm start on large projects |
 
 Full list: [docs/features.md](docs/features.md).

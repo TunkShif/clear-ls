@@ -54,9 +54,12 @@ individual analysis passes.
 
 - Reimplement Crystal code generation, ABI lowering, or LLVM integration.
 - Match every detail of the compiler's type inference and overload ordering.
-- Execute arbitrary macros. Expression macros (a macro call used as a
-  value) are evaluated best-effort, failing closed (section 22, Level 4);
-  declaration macros and hooks stay with compiler facts.
+- Execute arbitrary macros with side effects or full compiler reflection.
+  Declaration macros, inline declaration macros, and hooks are expanded
+  best-effort in program order (failing closed), and value-position macros
+  are evaluated lazily on demand (section 22); `run`/`system`/`env`/
+  `read_file`, type-dependent macro code inside def bodies, and undeclared
+  ivar typing stay with residual compiler facts.
 - Publish approximate type errors as compiler diagnostics.
 - Require a whole-workspace semantic rebuild after every edit.
 - Model the entire program in SSA before basic editor features work.
@@ -903,9 +906,14 @@ DefId or BindingId
 → LSP location
 ```
 
-Source maps should also support synthetic declarations generated from known
-macros by pointing back to the macro invocation and, when useful, the macro
-definition.
+Source maps also cover declaration-level macro expansions through `SpanMap`
+(`Exact` for 1-to-1 caller segments such as `{{ yield }}` or `NodeV`
+arguments, `CallSite` for computed output, and `MacroDef` for macro body
+text). `Exact` yielded blocks map back to real `FileId`s and register their
+enclosing namespaces (`DefMap#mapped_namespaces` for `DefMap#namespace_at`),
+while synthesized expansion text and `SpanMap`s live in `DefMap#expansions`
+(`ExpansionStore`, with a lazy LRU cache of up to 256 parsed CSTs) and map
+navigation back to the macro invocation and macro definition.
 
 ## 17. Structured type representation
 
@@ -1181,18 +1189,24 @@ return T → String
 Unsupported restrictions should produce an uncertain match rather than a
 false rejection.
 
-### Tier 4: compiler refinement
+### Tier 4: residual compiler refinement
 
-Import facts from the real compiler when available:
+Import compiler facts (`Workspace::CompilerFacts`) as the residual fallback
+layer behind owned declaration expansion when available:
 
-- instantiated method return types;
-- ivar and cvar types;
-- generated declarations;
-- resolved overload targets;
-- macro expansions.
+- undeclared instance variable types (`@x = expr`, `out @x`, type-body
+  `@x = v`, reopened stdlib types);
+- macro-generated def bodies that still contain type-dependent macro syntax
+  (`@def`, `@type.instance_vars`, `typeof`, e.g. `JSON::Serializable`,
+  attached via `DefMap#attached_facts`);
+- declaration macros that fail closed (`run`/ECR, `{% raise %}`, unsupported
+  methods, or budget limits);
+- unemitted overloads (`fact_key`), `fact_yields?` (`delegate`), and stdlib
+  gap methods (`Int32#+`, `Enum#to_i8`, etc.).
 
-Compiler facts take precedence for the exact project configuration and source
-revision that produced them.
+Compiler facts fill only gaps left by source items and owned macro
+expansions, for the exact project configuration and saved file digests that
+produced them.
 
 ## 20. Call and overload resolution
 
@@ -1383,60 +1397,118 @@ publish approximate overload or type errors as compiler truth.
 
 ## 22. Macro strategy
 
-Complete Crystal semantics eventually require macro execution. Do not make
-general macro evaluation a prerequisite for useful editing.
+Complete Crystal semantics eventually require macro execution, but editing
+must stay fast and work on unsaved, incomplete buffers without blocking on
+the compiler.
 
-Implement four levels.
+clear-ls uses a layered macro architecture that separates cheap fast paths,
+owned declaration-level expansion, lazy value-position evaluation, and
+residual compiler facts.
 
 ### Level 1: visible macro declarations
 
-Index macro names, parameters, docs, and source locations.
+Index macro names, parameters, docs, and source locations in `ItemTree` and
+`DefMap`.
 
-### Level 2: known declarative macros
+### Level 2: selective declarative fast path and fail-closed fallback
 
-Provide plugins or summaries for predictable generators:
+`Items::Lower` keeps a zero-cost fast path for predictable, plain
+declarations:
 
-```text
-getter
-setter
-property
-record
-delegate
-forward_missing_to
-JSON::Serializable
-```
+- Plain **no-block** accessors (`getter`, `setter`, `property`, `getter?`,
+  `property?`, `class_getter`, `class_setter`, `class_property`,
+  `class_getter?`, `class_property?`) and `forward_missing_to` stay on the
+  Level 2 fast path, shadowed automatically when a user defines a non-empty
+  macro of the same name.
+- `record` (plain and block), bang accessors (`getter!`, `property!`,
+  `class_getter!`, `class_property!`), and block-form accessors
+  (`getter x { ... }`, `property x { ... }`, `class_getter x { ... }`)
+  prefer real macro expansion whenever a non-empty macro body (including
+  stdlib) is in scope, suppressing their Level 2 items on success and
+  falling back fail-closed to Level 2 items (with nilable bang ivars
+  `@x : T?`) if stdlib is absent or expansion fails or hits budget.
 
-Synthetic declarations should point to the invocation that generated them.
+`ASTNode#doc` extracts leading doc comments so expanded `record` fields
+retain docs.
 
-### Level 3: compiler-derived expansions
+### Level 3: owned declaration-level macro expansion
 
-Run the Crystal compiler in the background and import generated declarations
-or semantic summaries. Cache by:
+`Items::ItemTree` records `MacroCall`, `InlineMacro` (`For`, `Expression`,
+`Statement`, `CondIf`, `Begin`), and explicit statement `order : UInt32`.
 
-```text
-compiler version
-project flags
-dependency graph
-source revisions
-```
+`Semantics::DefMapBuilder` runs a single-pass program-order DFS walk
+(`prelude` → view roots → `require` at statement order), building `DefMap`
+incrementally and expanding declaration macro calls, inline declaration
+macros, and Crystal hooks (`inherited`, `included`, `extended`,
+`method_added`, FIFO `finished`) in program order using `Macros::Expander`
+and `DeclHost`/`DeclTypeRef` over the partial `DefMap` (with `HostRead`
+dependency logging and bounded depth/step/output budgets).
 
-### Level 4: expression macro evaluation
+- **Source mapping and DSL blocks**: `Macros::SpanMap` (`Exact`, `CallSite`,
+  `MacroDef`) maps expanded ranges back to real `FileId`s. `Exact` block
+  ranges (`{{ yield }}`, `NodeV` args) register into
+  `DefMap#mapped_namespaces` so `DefMap#namespace_at` resolves `self`,
+  ivars, and constants inside DSL macro blocks (`node MyNode do def foo;
+  end; end`).
+- **Expansion storage and body loading**: `DefMap#expansions`
+  (`ExpansionStore`) retains expansion text and `SpanMap` with a lazy LRU
+  cache of parsed CSTs (max 256). `IDE::Typing#def_node` reads synthesized
+  macro defs from `ExpansionStore`, while `Exact` yielded defs point
+  directly at the real file's CST.
+- **Incremental early cutoff**: edits inside DSL macro blocks re-expand only
+  the changed `MacroCall`s when structural fingerprints match
+  (`Index#update` / `try_early_cutoff`) and update spans/offsets in place
+  when the expansion's `ItemTree#fingerprint` is unchanged. Each
+  `Expansion` keeps its `HostRead`s; the re-expansion runs against the
+  finished `DefMap` and is accepted only when every read it makes was
+  recorded with the same answer (`DeclHost.reads_covered?`). A new question,
+  an answer that changed because later declarations now exist, a nested
+  expansion inside the call, `{% skip_file %}`, or a reflected def body in
+  the call range falls back to a full rebuild.
+- **Session and persistent caching**: `Workspace::Index#expansion_cache`
+  (`ExpansionCache`, LRU, 16,384 entries / 64 MiB) caches depth-0 macro
+  calls, inline macros, and argument-free hooks across `DefMap` rebuilds,
+  keyed by `(macro_fingerprint, call_text_hash, macro/call ranges,
+  scope_full_name, owner_kind)` and validated by the `HostRead` log.
+  `Cache::Pack` (`SCHEMA = 8`, `PackKind::Expansions`) writes sibling packs
+  (`<pack>.expansions.pack`) in `Cache::Store` for stdlib and shard packs,
+  persisting depth-0 successful expansions whose `HostRead`s are empty or
+  `FlagRead`/`VersionRead`-only (keyed by pack-relative paths, never
+  `FileId` or `ExpansionStore` IDs) and hydrating them lazily on cache miss.
 
-A macro call whose value is used (`Di[T]`, `Slice[1, 2]`, `pp!(x)`) has
-no compiler-derived source: facts list generated defs, never call-site
-expansions. clear-ls evaluates these macros itself, best-effort: it
-matches the compiler where that is cheap and fails closed elsewhere (an
-unsupported method or node, an unknown value, `{% raise %}`, a depth or
-step limit leaves the call unknown). No placeholders, and no type from a
-partial expansion. The expansion is typed as if written at the call site
-and stays internal: only the call's type is published.
+### Level 4: lazy value-position macro evaluation
 
-Accepted deviations: reflection sees the whole program rather than what
-is declared so far; no "macro must be defined before" errors; a depth
-and step limit; `run`, `env`, `system` and `read_file` stop the
-expansion. Declaration macros, hooks and macro code in def bodies stay
-with Level 3. Design and plan:
-[#25](https://github.com/TunkShif/clear-ls/issues/25).
+A macro call used as a value (`Di[T]`, `Slice[1, 2]`, `pp!(x)`) has no
+declaration-level expansion. clear-ls evaluates these calls lazily on demand
+during inference (`Types::Infer` + `ClearLS::Macros` + `IDE::MacroTypeRef`)
+using whole-program reflection over the finished `DefMap`, with no "macro
+must be defined before" check. Evaluation fails closed on `@def`,
+`@type.instance_vars`, `@type.class_vars`, `run`/`system`/`env`/`read_file`,
+`{% raise %}`, unsupported methods, or depth/step limits. The expansion is
+typed as if written at the call site and stays internal: only the call's
+type is published.
+
+### Residual layer: background compiler facts
+
+`Workspace::CompilerFacts` sits strictly behind owned declaration expansion
+as the residual/fallback layer:
+
+- undeclared instance variable type inference (`@x = expr`, `out @x`,
+  type-body `@x = v`, reopened stdlib types);
+- macro-generated def bodies that still contain type-dependent macro syntax
+  (`@def`, `@type.instance_vars`, `typeof`, e.g. `JSON::Serializable`
+  bodies attached via `DefMap#attached_facts`);
+- external/`run`/ECR/`{% raise %}` or budget-capped declaration macros that
+  fail closed;
+- unemitted overloads (`fact_key`), `fact_yields?` (`delegate`), and stdlib
+  gap methods (`Int32#+`, `Enum#to_i8`, etc.).
+
+Project method facts pre-filter obvious unconditional `Origin::Source` defs
+outside `MacroCall`/`InlineMacro` ranges (`CompilerFacts.filter_source_defs`),
+merge and run `prepare` off the request fiber
+(`Fiber::ExecutionContext::Isolated`), and deduplicate identical stdlib and
+project compiler ivars in `apply`. `clearLs/expandMacro` continues to invoke
+`crystal tool expand` on the saved file.
 
 ## 23. Query database and invalidation
 
@@ -1719,14 +1791,19 @@ retain useful concrete types.
 ### Phase 7: compiler refinement and macros
 
 - Run compiler diagnostics asynchronously.
-- Import semantic summaries.
-- Add known macro plugins.
-- Map compiler-generated declarations back to source.
+- Expand declaration macros, inline declaration macros, and hooks in program
+  order (`DefMapBuilder`, `DeclHost`, `SpanMap`, `ExpansionStore`) with a
+  selective Level 2 fast path and session/persistent expansion caches.
+- Evaluate value-position macro calls lazily during inference.
+- Import residual compiler facts for undeclared ivars, type-dependent
+  def-body macros (`DefMap#attached_facts`), fail-closed declaration macros,
+  and stdlib gaps, mapping synthetic declarations back to source.
 
 Exit criterion:
 
 ```text
-compiler facts improve semantic results without blocking normal requests.
+declaration and value macros resolve from unsaved source, and residual
+compiler facts fill remaining gaps without blocking normal requests.
 ```
 
 ### Phase 8: workspace references and rename

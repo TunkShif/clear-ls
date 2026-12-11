@@ -840,3 +840,27 @@ describe DeclHost do
     nested_text.text.not_nil!.should contain "Holder::Box(U)"
   end
 end
+
+describe "DeclHost.reads_covered?" do
+  recorded = [
+    FlagRead.new("x", true).as(HostRead),
+    PathRead.new("", "::Foo", 11_u64).as(HostRead),
+    TypeMetaRead.new("Foo", false, "has_method?", "bar", 22_u64).as(HostRead),
+  ]
+
+  it "accepts no reads and a subset with equal answers" do
+    DeclHost.reads_covered?([] of HostRead, recorded).should be_true
+    DeclHost.reads_covered?([PathRead.new("", "::Foo", 11_u64).as(HostRead)], recorded).should be_true
+  end
+
+  it "rejects a new question" do
+    DeclHost.reads_covered?([PathRead.new("", "::Bar", 11_u64).as(HostRead)], recorded).should be_false
+    DeclHost.reads_covered?([TypeMetaRead.new("Foo", false, "has_method?", "baz", 22_u64).as(HostRead)], recorded).should be_false
+    DeclHost.reads_covered?([TypeMetaRead.new("Foo", true, "has_method?", "bar", 22_u64).as(HostRead)], recorded).should be_false
+  end
+
+  it "rejects the same question with a different answer" do
+    DeclHost.reads_covered?([FlagRead.new("x", false).as(HostRead)], recorded).should be_false
+    DeclHost.reads_covered?([PathRead.new("", "::Foo", 12_u64).as(HostRead)], recorded).should be_false
+  end
+end

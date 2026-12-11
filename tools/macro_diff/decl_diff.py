@@ -941,7 +941,7 @@ def table(header, rows):
 def timing_cells(part):
     timing = part.get("timing") or {}
     if part.get("error"):
-        return ("-", "-", "-", "-", "-", "-", "-", "-", "-")
+        return ("-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-")
     return (
         timing.get("load_ms", "-"),
         timing.get("def_map_ms", "-"),
@@ -952,6 +952,9 @@ def timing_cells(part):
         timing.get("dsl_body_edit_rebuilds", "-"),
         timing.get("dsl_body_edit_decls_changed", "-"),
         timing.get("expansions", "-"),
+        timing.get("expansion_bytes", "-"),
+        timing.get("failed_expansions", "-"),
+        timing.get("expansions_capped", "-"),
     )
 
 
@@ -998,15 +1001,35 @@ def render(programs, version):
     add("")
     rows = []
     for part in programs:
-        load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, dsl_ms, dsl_rebuilds, dsl_changed, expansions = timing_cells(part)
+        load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, dsl_ms, dsl_rebuilds, dsl_changed, expansions, expansion_bytes, failed, capped = timing_cells(part)
         changed = "-"
         if not part.get("error"):
             changed = (part.get("timing") or {}).get("body_edit_decls_changed", "-")
-        rows.append((part["name"], load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, changed, dsl_ms, dsl_rebuilds, dsl_changed, expansions))
+        rows.append((part["name"], load_ms, def_map_ms, rebuild_ms, body_ms, body_rebuilds, changed, dsl_ms, dsl_rebuilds, dsl_changed, expansions, expansion_bytes, failed, capped))
     add(table(
-        ["program", "load", "def_map", "rebuild", "body edit", "body rebuilds", "decls changed", "dsl edit", "dsl rebuilds", "dsl decls changed", "expansions"],
+        ["program", "load", "def_map", "rebuild", "body edit", "body rebuilds", "decls changed", "dsl edit", "dsl rebuilds", "dsl decls changed", "expansions", "exp bytes", "failed exp", "capped"],
         rows,
     ))
+    add("## Declaration edit position (ms, cache misses)")
+    add("")
+    add("Both edits add a constant to the workspace file with the most expansions, so both rebuild.")
+    add("The top edit moves every macro call in that file; range-keyed cache entries for them miss.")
+    add("")
+    rows = []
+    for part in programs:
+        timing = part.get("timing") or {}
+        if part.get("error") or timing.get("shift_top_ms", -1) < 0:
+            rows.append((part["name"], "-", "-", "-", "-", "-"))
+            continue
+        rows.append((
+            part["name"],
+            timing.get("shift_expansions", "-"),
+            timing.get("shift_bottom_ms", "-"),
+            timing.get("shift_bottom_misses", "-"),
+            timing.get("shift_top_ms", "-"),
+            timing.get("shift_top_misses", "-"),
+        ))
+    add(table(["program", "file expansions", "bottom edit", "bottom misses", "top edit", "top misses"], rows))
     ok = [part for part in programs if not part.get("error")]
     total = empty_total()
     for part in ok:

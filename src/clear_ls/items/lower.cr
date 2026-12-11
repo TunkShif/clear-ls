@@ -663,7 +663,12 @@ module ClearLS::Items
           receiver = class_level ? "self" : nil
           if spec[:getter]
             # `getter! x : T` defines `x : T` (raises on nil) and `x? : T?`.
-            getters = spec[:suffix] == "!" ? [{name, type}, {name + "?", type.try { |t| "#{t}?" }}] : [{name + spec[:suffix], type}]
+            getters = if spec[:suffix] == "!"
+                        nilable_type = type.try { |t| t.ends_with?('?') ? t : "#{t}?" }
+                        [{name, type}, {name + "?", nilable_type}]
+                      else
+                        [{name + spec[:suffix], type}]
+                      end
             getters.each do |(gname, gtype)|
               sig = Signature.new([] of Param, gtype, [] of String, receiver, false, false, nil)
               dest << Item.new(ItemKind::Def, gname, node.range, name_range,
@@ -678,8 +683,13 @@ module ClearLS::Items
           end
           if in_type_body?(owner)
             ivar = (class_level ? "@@" : "@") + name
+            ivar_detail = if spec[:suffix] == "!" && type
+                            type.ends_with?('?') ? type : "#{type}?"
+                          else
+                            type || default
+                          end
             dest << Item.new(class_level ? ItemKind::ClassVar : ItemKind::InstanceVar, ivar, node.range, name_range,
-              visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: type || default,
+              visibility: vis, origin: Origin::Macro, conditions: @conds.dup, detail: ivar_detail,
               initializer: type.nil? && !default.nil?, order: order)
           end
         end

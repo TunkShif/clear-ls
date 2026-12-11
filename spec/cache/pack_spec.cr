@@ -197,7 +197,7 @@ describe Cache do
     linux_new.conditions[0].has_unknown?.should be_true
     box.inline_macros[1].order.should be < linux_new.order
 
-    Cache::SCHEMA.should eq 7_u32
+    Cache::SCHEMA.should eq 8_u32
     pack = round_trip({"/x/inline.cr" => tree})
     back = pack.payload("/x/inline.cr").not_nil!.tree
     same!(tree, back)
@@ -291,5 +291,141 @@ describe Cache do
     expect_raises(Cache::FormatError) { Cache::Pack.read(File.join(dir, "missing")) }
   ensure
     FileUtils.rm_rf(dir) if dir
+  end
+
+  it "round-trips persisted expansions including span kinds, virtual sentinel, reads, and raw trees" do
+    dir = File.tempname("clear-ls-exp-pack")
+    path = File.join(dir, "stdlib.expansions.pack")
+    tree = lower("def gen(x : Int32) : String\n  x.to_s\nend")
+    key1 = Cache::PersistedExpansionKey.new(
+      macro_path: "macros.cr",
+      macro_range: TextRange.new(10_u32, 80_u32),
+      macro_fingerprint: 0x11223344_u64,
+      call_path: "user.cr",
+      call_range: TextRange.new(5_u32, 25_u32),
+      call_text_hash: 0x55667788_u64,
+      scope_full_name: "Foo::Bar",
+      owner_kind: Items::ItemKind::Class.value.to_u8,
+    )
+    entry1a = Cache::PersistedExpansionEntry.new(
+      text: "def gen(x : Int32) : String\n  x.to_s\nend",
+      span_map: Cache::PersistedSpanMap.new(
+        call_path: "user.cr",
+        call_range: TextRange.new(5_u32, 25_u32),
+        segments: [
+          Cache::PersistedSpanSegment.new(0_u32, 10_u32, "macros.cr", 20_u32, 30_u32, Macros::SpanKind::MacroDef, false),
+          Cache::PersistedSpanSegment.new(10_u32, 20_u32, "user.cr", 10_u32, 20_u32, Macros::SpanKind::Exact, true),
+          Cache::PersistedSpanSegment.new(20_u32, 30_u32, nil, 0_u32, 10_u32, Macros::SpanKind::CallSite, false),
+        ],
+      ),
+      raw_fingerprint: tree.fingerprint,
+      skipped_file: false,
+      reads: [
+        Cache::PersistedRead.flag("linux", true),
+        Cache::PersistedRead.version("1.15.0"),
+      ],
+      raw_tree: tree,
+    )
+    entry1b = Cache::PersistedExpansionEntry.new(
+      text: "",
+      span_map: Cache::PersistedSpanMap.new(
+        call_path: nil,
+        call_range: TextRange.new(5_u32, 25_u32),
+        segments: [] of Cache::PersistedSpanSegment,
+      ),
+      raw_fingerprint: 0_u64,
+      skipped_file: true,
+      reads: [
+        Cache::PersistedRead.flag("linux", false),
+        Cache::PersistedRead.version(nil),
+      ],
+      raw_tree: nil,
+    )
+
+    entries = {key1 => [entry1a, entry1b]}
+    Cache::Pack.write_expansions(path, "stdlib-1.15.0-abc", entries)
+    Dir.children(dir).should eq ["stdlib.expansions.pack"]
+
+    back = Cache::Pack.read_expansions(path, expected_key: "stdlib-1.15.0-abc")
+    back.size.should eq 1
+    variants = back[key1]
+    variants.size.should eq 2
+
+    v0 = variants[0]
+    v0.text.should eq entry1a.text
+    v0.span_map.should eq entry1a.span_map
+    v0.span_map.segments[2].path.should be_nil
+    v0.span_map.segments[1].from_yield.should be_true
+    v0.raw_fingerprint.should eq tree.fingerprint
+    v0.skipped_file.should be_false
+    v0.reads.should eq entry1a.reads
+    same!(tree, v0.raw_tree.not_nil!)
+
+    v1 = variants[1]
+    v1.text.should eq ""
+    v1.span_map.call_path.should be_nil
+    v1.raw_fingerprint.should eq 0_u64
+    v1.skipped_file.should be_true
+    v1.reads.should eq entry1b.reads
+    v1.raw_tree.should be_nil
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  it "rejects corrupt, wrong-kind, wrong-schema, wrong-build-key, and wrong-key expansion packs" do
+    key = Cache::PersistedExpansionKey.new(
+      "m.cr", TextRange.new(0_u32, 5_u32), 1_u64,
+      "c.cr", TextRange.new(0_u32, 5_u32), 2_u64,
+      "", 0xFF_u8,
+    )
+    entry = Cache::PersistedExpansionEntry.new(
+      "def a; end",
+      Cache::PersistedSpanMap.new("c.cr", TextRange.new(0_u32, 5_u32), [] of Cache::PersistedSpanSegment),
+      3_u64, false, [] of Cache::PersistedRead, nil,
+    )
+    w = Cache::Writer.new(Cache::PackKind::Expansions, "pack-k")
+    w.add(Cache::FileMeta.new("expansions", 0_i64, 0_i64, 0_u64)) { |p| p.expansions({key => [entry]}) }
+    bytes = w.to_slice
+
+    Cache::Pack.read_expansions_bytes(bytes, expected_key: "pack-k").size.should eq 1
+
+    # Wrong expected_key
+    expect_raises(Cache::FormatError) { Cache::Pack.read_expansions_bytes(bytes, expected_key: "other-k") }
+
+    # Corrupt checksum
+    flipped = bytes.dup
+    flipped[flipped.size // 2] ^= 0xff_u8
+    expect_raises(Cache::FormatError) { Cache::Pack.read_expansions_bytes(flipped, expected_key: "pack-k") }
+
+    # Wrong PackKind (Stdlib instead of Expansions)
+    wrong_kind = Cache::Writer.new(Cache::PackKind::Stdlib, "pack-k").tap do |sw|
+      sw.add(Cache::FileMeta.new("expansions", 0_i64, 0_i64, 0_u64)) { |p| p.expansions({key => [entry]}) }
+    end.to_slice
+    expect_raises(Cache::FormatError) { Cache::Pack.read_expansions_bytes(wrong_kind, expected_key: "pack-k") }
+
+    # Wrong schema with valid checksum
+    old_schema_body = bytes[0, bytes.size - 8].dup
+    IO::ByteFormat::LittleEndian.encode(7_u32, old_schema_body[4, 4])
+    old_schema_io = IO::Memory.new
+    old_schema_io.write(old_schema_body)
+    old_schema_io.write_bytes(StableHash.hash(old_schema_body), IO::ByteFormat::LittleEndian)
+    expect_raises(Cache::FormatError) { Cache::Pack.read_expansions_bytes(old_schema_io.to_slice, expected_key: "pack-k") }
+
+    # Wrong build_key with valid checksum
+    foreign_io = IO::Memory.new
+    foreign_io.write(Cache::MAGIC)
+    foreign_io.write_bytes(Cache::SCHEMA, IO::ByteFormat::LittleEndian)
+    fake_bk = "0.0.0+foreign"
+    foreign_io.write_bytes(fake_bk.bytesize.to_u32, IO::ByteFormat::LittleEndian)
+    foreign_io << fake_bk
+    foreign_io.write_byte(Cache::PackKind::Expansions.value)
+    pk = "pack-k"
+    foreign_io.write_bytes(pk.bytesize.to_u32, IO::ByteFormat::LittleEndian)
+    foreign_io << pk
+    foreign_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) # 0 strings
+    foreign_io.write_bytes(0_u32, IO::ByteFormat::LittleEndian) # 0 files
+    foreign_body = foreign_io.to_slice
+    foreign_io.write_bytes(StableHash.hash(foreign_body), IO::ByteFormat::LittleEndian)
+    expect_raises(Cache::FormatError) { Cache::Pack.read_expansions_bytes(foreign_io.to_slice, expected_key: "pack-k") }
   end
 end

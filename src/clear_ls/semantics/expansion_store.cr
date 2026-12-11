@@ -2,6 +2,7 @@ require "../base/text_range"
 require "../items/item"
 require "../macros/span_map"
 require "../syntax/tree"
+require "./host_read"
 
 module ClearLS::Semantics
   # One declaration-level macro expansion stored inside a `DefMap`.
@@ -16,9 +17,10 @@ module ClearLS::Semantics
     getter root_items : Array(Items::Item)
     property raw_fingerprint : UInt64
     getter mapped_namespaces = [] of {FileId, TextRange, TypeId}
-    # Reflection-free (`DeclHost#reads` was empty) and did not `{% skip_file %}`.
-    # Only those expansions may take the in-place early cutoff.
-    getter? pure : Bool = false
+    # Every reflection answer (`DeclHost#reads`) the expansion used. The
+    # in-place early cutoff accepts a re-expansion only when its reads are
+    # covered by these (`DeclHost.reads_covered?`).
+    property reads : Array(HostRead) = [] of HostRead
     getter? skipped_file : Bool = false
     # Type `@type` and unqualified constants were resolved in. Qualified
     # calls use the receiver; receiverless calls use the install scope.
@@ -37,11 +39,16 @@ module ClearLS::Semantics
       @root_items : Array(Items::Item) = [] of Items::Item,
       @raw_fingerprint : UInt64 = 0_u64,
       @mapped_namespaces : Array({FileId, TextRange, TypeId}) = [] of {FileId, TextRange, TypeId},
-      @pure : Bool = false,
+      @reads : Array(HostRead) = [] of HostRead,
       @skipped_file : Bool = false,
       @eval_scope : TypeId? = nil,
       @owner_ns : TypeId = DefMap::PROGRAM,
     )
+    end
+
+    # Reflection-free: the expansion read no flag, version, path, or type.
+    def pure? : Bool
+      @reads.empty?
     end
   end
 
@@ -83,7 +90,7 @@ module ClearLS::Semantics
       raw_fingerprint : UInt64 = 0_u64,
       mapped_namespaces : Array({FileId, TextRange, TypeId}) = [] of {FileId, TextRange, TypeId},
       *,
-      pure : Bool = false,
+      reads : Array(HostRead) = [] of HostRead,
       skipped_file : Bool = false,
       eval_scope : TypeId? = nil,
       owner_ns : TypeId = DefMap::PROGRAM,
@@ -100,7 +107,7 @@ module ClearLS::Semantics
         root_items,
         raw_fingerprint,
         mapped_namespaces,
-        pure,
+        reads,
         skipped_file,
         eval_scope,
         owner_ns,

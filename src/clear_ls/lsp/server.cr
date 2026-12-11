@@ -495,6 +495,7 @@ module ClearLS::LSP
         # Open buffers may have arrived before indexing; they win.
         @vfs.snapshot.files.each { |f| i.update(f) if f.overlay? && indexes_touching(f.id).includes?(i) }
         i.def_map # build now rather than on the first request
+        i.flush_expansion_cache
         idx = i
       end
       idx = idx.not_nil!
@@ -523,10 +524,32 @@ module ClearLS::LSP
     private def cache_summary(idx : Workspace::Index) : String
       g = idx.store
       l = idx.local
-      return "" unless g || l
-      " (cache: global #{g.try(&.hits) || 0}/#{(g.try(&.hits) || 0) + (g.try(&.misses) || 0)}, " \
-      "local #{l.try(&.hits) || 0}/#{(l.try(&.hits) || 0) + (l.try(&.misses) || 0)}, " \
-      "dirs #{l.try(&.dir_hits) || 0}/#{(l.try(&.dir_hits) || 0) + (l.try(&.dir_misses) || 0)})"
+      e = idx.expansion_cache
+      exp_total = e.hits + e.persistent_hits + e.misses
+      exp_part = "expansions #{e.hits} mem + #{e.persistent_hits} disk / #{exp_total} (#{e.size} entries, #{format_bytes(e.total_bytes)})"
+      stats = idx.def_map_stats
+      decl_part = ", def map: #{stats}" if stats.expansions > 0 || stats.failed > 0 || stats.capped? || stats.hooks_capped?
+      body = if g || l
+               "cache: global #{g.try(&.hits) || 0}/#{(g.try(&.hits) || 0) + (g.try(&.misses) || 0)}, " \
+               "local #{l.try(&.hits) || 0}/#{(l.try(&.hits) || 0) + (l.try(&.misses) || 0)}, " \
+               "dirs #{l.try(&.dir_hits) || 0}/#{(l.try(&.dir_hits) || 0) + (l.try(&.dir_misses) || 0)}, " \
+               "#{exp_part}#{decl_part}"
+             elsif exp_total > 0 || e.size > 0 || decl_part
+               "#{exp_part}#{decl_part}"
+             else
+               ""
+             end
+      body.empty? ? "" : " (#{body})"
+    end
+
+    private def format_bytes(bytes : Int64) : String
+      if bytes >= 1024 * 1024
+        "#{(bytes / (1024.0 * 1024.0)).round(1)} MiB"
+      elsif bytes >= 1024
+        "#{(bytes / 1024.0).round(1)} KiB"
+      else
+        "#{bytes} B"
+      end
     end
 
     # `clearLs/clearCache`: drops every root's local cache and the global
@@ -534,7 +557,12 @@ module ClearLS::LSP
     private def clear_cache
       raise ResponseError.new(ErrorCode::ServerNotInitialized, "workspace not indexed") if @indexes.empty?
       @indexes.each do |idx|
-        idx.store.try { |st| st.pack_keys.each { |k| File.delete?(st.pack_path(k)) } }
+        idx.store.try do |st|
+          st.pack_keys.each do |k|
+            File.delete?(st.pack_path(k))
+            File.delete?(st.expansions_pack_path(k))
+          end
+        end
         Cache::Local.clear(idx.project.root)
       end
       @indexes.clear

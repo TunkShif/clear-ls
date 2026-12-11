@@ -34,7 +34,7 @@ module ClearLS::Macros
         return BoolV.new(!recv.truthy?)
       when "doc"
         no_args!(name, args, node)
-        return StrV.new("")
+        return StrV.new(recv.is_a?(NodeV) ? node_doc(recv.node) : "")
       when "filename", "line_number", "column_number"
         no_args!(name, args, node)
         return NilV.new
@@ -904,7 +904,7 @@ module ClearLS::Macros
         case name
         when "var"
           v = n.field(Syntax::Field::Var) || n.named_child(0)
-          return v ? MacroIdV.new(v.text) : NopV.new
+          return v ? MacroIdV.new(v.text, from_caller?(v) ? v.range : nil) : NopV.new
         when "type"
           t = n.field(Syntax::Field::Type)
           return t ? convert(t) : NopV.new
@@ -1152,6 +1152,50 @@ module ClearLS::Macros
       const_name = text.split("::").reject(&.empty?).last? || text
       bare = type_name.split("::").reject(&.empty?).last? || type_name
       text == type_name || const_name == type_name || const_name == bare
+    end
+
+    # Doc comment directly above *n* (or its visibility modifier / annotations),
+    # with no blank or code line between them. Returns `""` when *n* is not at
+    # the start of its line (e.g. an inline argument on the same line as a call).
+    private def node_doc(n : Syntax::Node) : String
+      anchor = n
+      while (parent = anchor.parent) && parent.kind.visibility_modifier?
+        anchor = parent
+      end
+      tree = anchor.tree
+      text = tree.text
+      start_byte = anchor.start_byte
+      return "" if start_byte > text.bytesize
+
+      index = tree.line_index
+      line = index.line_of(start_byte).to_i
+      cur_range = index.line_range(line.to_u32)
+      return "" if start_byte < cur_range.start
+
+      prefix = text.byte_slice(cur_range.start, start_byte - cur_range.start).strip
+      unless prefix.empty? || visibility_prefix?(prefix)
+        return ""
+      end
+
+      lines = [] of String
+      while line > 0
+        line -= 1
+        r = index.line_range(line.to_u32)
+        stripped = text.byte_slice(r.start, r.size).chomp('\r').lstrip
+        if stripped.starts_with?('#')
+          lines.unshift(stripped.lchop('#').lchop(' '))
+        elsif stripped.starts_with?("@[") && stripped.rstrip.ends_with?(']')
+          next
+        else
+          break
+        end
+      end
+      lines.join('\n')
+    end
+
+    private def visibility_prefix?(prefix : String) : Bool
+      prefix == "private" || prefix == "protected" || prefix == "abstract" ||
+        prefix == "private abstract" || prefix == "protected abstract"
     end
   end
 end

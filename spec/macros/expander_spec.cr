@@ -131,6 +131,32 @@ describe "Macros::Expander binding" do
     MacroSpec.normalize(MacroSpec.expand!(src, "Di[Foo, name: :x]")).should eq "Foo.new(:x)"
   end
 
+  it "skips comment nodes in call argument lists while preserving ASTNode#doc" do
+    rec_src = <<-CR
+      macro record(name, *properties)
+        {{name.id}}|{{properties.size}}|{% for p in properties %}[{{p.var.id}}:{{p.type}}={{p.doc}}]{% end %}
+      end
+      CR
+    call_src = <<-CR
+      record Foo,
+        # The user's name.
+        name : String,
+        # The user's age.
+        age : Int32
+      CR
+    expect_expansion(rec_src, call_src, %{Foo|2|[name:String="The user's name."][age:Int32="The user's age."]})
+
+    # Parenthesized calls and named arguments with comments inside argument_list.
+    paren_src = "macro m(a, b)\n{{a}}|{{b}}\nend"
+    paren_call = "m(\n  # first arg\n  1,\n  # second arg\n  b: 2\n  # trailing comment\n)"
+    expect_expansion(paren_src, paren_call, "1|2")
+
+    # Index calls with comments inside brackets.
+    idx_src = "module Di\n  macro [](type, name = nil)\n{{type}}.new({{name}})\n  end\nend"
+    idx_call = "Di[\n  # target type\n  Foo,\n  # optional name\n  name: :x\n]"
+    MacroSpec.normalize(MacroSpec.expand!(idx_src, idx_call)).should eq "Foo.new(:x)"
+  end
+
   it "supports []= on hashes and arrays in macro code" do
     expect_expansion m("{% h = {:a => 0} %}{% h[:a] = 1 %}{{h[:a]}}"), "m", "1"
     expect_expansion m("{% a = [0] %}{% a[0] = 7 %}{{a[0]}}"), "m", "7"
@@ -629,5 +655,77 @@ describe "Macros::Expander allocation limits" do
     expect_failure(m(%({% s = [1, 2, 3].join("é") %})), "m", "exceeded 6 bytes", max_output: 6)
     expect_expansion(m(%({{ [1, 2].splat("é") }})), "m", "1, 2é", max_output: 8)
     expect_failure(m(%({% s = [1, 2].splat("é") %})), "m", "exceeded 5 bytes", max_output: 5)
+  end
+end
+
+describe "Macros::Expander inline tag scanning" do
+  it "expands stdlib getter!/property! and class_getter! string patterns with quoted # and ." do
+    expect_expansion(m(%q(x = "{{"#".id}}")), "m", %(x = "#"))
+
+    getter_bang = %q(
+      macro getter!(*names)
+        {% for name in names %}
+          {% if name.is_a?(TypeDeclaration) %}
+            {% var_name = name.var.id %}
+            {% type = name.type %}
+            @{{name}}?
+          {% else %}
+            {% var_name = name.id %}
+            {% type = nil %}
+          {% end %}
+
+          def {{var_name}}? {% if type %} : {{type}}? {% end %}
+            @{{var_name}}
+          end
+
+          def {{var_name}} {% if type %} : {{type}} {% end %}
+            if (%value = @{{var_name}}).nil?
+              ::raise ::NilAssertionError.new("{{@type.id}}{{"#".id}}{{var_name}} cannot be nil")
+            else
+              %value
+            end
+          end
+        {% end %}
+      end
+    )
+    expanded = MacroSpec.expand!(getter_bang, "getter! name : String", host: TypeNodeHost.new)
+    expanded.should contain %(::raise ::NilAssertionError.new("main#name cannot be nil"))
+    expanded.should contain "def name?  : String?"
+    expanded.should contain "def name  : String"
+
+    class_getter_bang = %q(
+      macro class_getter!(*names)
+        {% for name in names %}
+          {% var_name = name.is_a?(TypeDeclaration) ? name.var.id : name.id %}
+          ::raise ::NilAssertionError.new("{{@type.id}}{{".".id}}{{var_name}} cannot be nil")
+        {% end %}
+      end
+    )
+    expanded_class = MacroSpec.expand!(class_getter_bang, "class_getter! backend : String", host: TypeNodeHost.new)
+    expanded_class.should contain %(::raise ::NilAssertionError.new("main.backend cannot be nil"))
+  end
+
+  it "skips string, char, percent, regex literals and comments inside {{ }} and {% %}" do
+    # `#`, `}}`, and `\\` inside quoted strings inside `{{ ... }}`
+    expect_expansion(m(%q(x = "{{ "a#b}}c".id }}")), "m", %(x = "a#b}}c"))
+    expect_expansion(m(%q(x = "{{ ("a\\" + "b}}").id }}")), "m", %(x = "a\\b}}"))
+
+    # `\"`, `}}`, and `%}` inside percent/string literals in `{{ ... }}` and `{% ... %}`
+    expect_expansion(m(%q(x = "{{ %(a\"b}}).id }}")), "m", %(x = "a"b}}"))
+    expect_expansion(m(%q(x = %({{ "a\"b}}".id }}))), "m", %(x = %(a"b}})))
+    expect_expansion(m(%q(x = %({% s = "a\"b%}" %}{{s.id}}))), "m", %(x = %(a"b%})))
+
+    # `#`, `}}`, and `%}` inside `{% ... %}` inside string macro_content
+    expect_expansion(m(%q(x = "{% s = "a#b}}" %}{{s.id}}")), "m", %(x = "a#b}}"))
+    expect_expansion(m(%q(x = "{% s = %(%}) %}{{s.id}}")), "m", %(x = "%}"))
+
+    # Char literals, nested interpolations, tight braces, comments, division, and regexes
+    expect_expansion(m(%q(x = "{{ '#'.id }}{{ '}'.id }}")), "m", %(x = "#}"))
+    expect_expansion(m(%q(x = "{{ "#{"#".id}}}".id }}")), "m", %(x = "#}}"))
+    expect_expansion(m(%q(x = "{{ {1, 2}}}")), "m", %(x = "{1, 2}"))
+    expect_expansion(m(%q(x = "{{"#".id # comment }}
+}}")), "m", %(x = "#"))
+    expect_expansion(m(%q(x = "{{ 8 / 2 }}")), "m", %(x = "4.0"))
+    expect_expansion(m(%q(x = "{{ "a}b".gsub(/}/, "#").id }}")), "m", %(x = "a#b"))
   end
 end

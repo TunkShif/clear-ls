@@ -546,4 +546,28 @@ describe "declaration macro expansion end-to-end" do
       end
     end
   end
+
+  describe "macro-expanded def return-type narrowing" do
+    it "narrows an annotated return type from an expanded macro def body" do
+      files = {
+        "shard.yml"  => "name: narrow\ntargets:\n  narrow:\n    main: src/app.cr\n",
+        "src/app.cr" => <<-CR,
+          class Box
+            {% for n in %w(width) %}
+              def {{n.id}}_narrowed : Object
+                "narrow"
+              end
+            {% end %}
+          end
+
+          box = Box.new
+          n = box.width_narrowed
+          CR
+      }
+      with_client(files, PRELUDE_FILES) do |c|
+        c.open("src/app.cr")
+        c.hover!("src/app.cr", "n = box.width_narrowed").should contain("n : String\n")
+      end
+    end
+  end
 end

@@ -15,12 +15,12 @@ above it in this table):
 |---|---|---|
 | base | `base/text_range.cr`, `line_index.cr`, `stable_hash.cr`, `memory.cr` | `TextRange`, `FileId`; byte ↔ point ↔ LSP position (utf-8/16/32), invalid UTF-8 safe; XXH64 for persisted hashes; `malloc_trim` |
 | syntax | `syntax/grammar.cr`, `kinds.cr` (generated), `node.cr`, `tree.cr` | static grammar FFI, `Kind`/`Field` enums by symbol id, `Node` wrapper, incremental `reparse`, `parse_ranges` (included ranges), plain `{% if %}` branches as code (`macro_branch`, `node_at`, `walk_code`) |
-| macros | `macros/value.cr`, `convert.cr`, `interpreter.cr`, `methods.cr` | T0 macro evaluator: CST → `Value` (incl. `TypeNodeV` over a host `TypeRef`), arg binding, `{% if/for/begin/verbatim %}`, `%var` fresh names, escapes, fail-closed method dispatch (`Expander` over a `Host`) |
+| macros | `macros/value.cr`, `convert.cr`, `interpreter.cr`, `methods.cr`, `span_map.cr` | macro evaluator: CST → `Value` (incl. `TypeNodeV` over a host `TypeRef`), arg binding, `{% if/for/begin/verbatim %}`, `%var` fresh names, escapes, fail-closed method dispatch (`Expander` over a `Host`), `SpanMap` (`Exact`/`CallSite`/`MacroDef`) |
 | vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree) |
-| items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations only); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; accessor/record macros; `fingerprint` |
-| cache | `cache/pack.cr`, `store.cr`, `local.cr` | binary packs of item trees (string table, checksum, atomic write); global stdlib/shard packs; project-local packs with word sets and compiler facts |
-| semantics | `semantics/def_map.cr` | merged types (reopenings), compiler-style `lookup_path`, ancestors (includes before superclass), members, `namespace_at`, `add_synthetic` |
-| workspace | `workspace/project.cr`, `require_resolver.cr`, `index.cr`, `compiler_facts.cr` | `crystal env` detection, `CrystalPath`-compatible requires, parallel indexing of prelude closure + workspace, one DefMap per program view (`Index::View`), rebuilt only on fingerprint/facts change |
+| items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations, `MacroCall`, `InlineMacro`, statement `order`); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; selective Level 2 accessors/record/`forward_missing_to`; `fingerprint` / `structural_fingerprint` |
+| cache | `cache/pack.cr`, `store.cr`, `local.cr`, `facts.cr` | binary packs (`SCHEMA = 8`: string table, checksum, atomic write); global stdlib/shard item packs, stdlib facts pack, and `PackKind::Expansions` sibling packs; project-local packs with word sets and residual compiler facts |
+| semantics | `semantics/def_map.cr`, `def_map_builder.cr`, `decl_host.cr`, `expansion_store.cr`, `build_stats.cr`, `def_id.cr` | program-order `DefMapBuilder` (declaration macro & hook expansion via `DeclHost`/`DeclTypeRef` + `HostRead` log); `ExpansionStore` (lazy CST LRU, max 256) & `ExpansionCache` (16,384 entries / 64 MiB); `BuildStats` (stored expansions, bytes, failures, cap flags) on `DefMap#stats`; merged types, `lookup_path`, ancestors, `namespace_at` (`mapped_namespaces`), `attached_facts`, `add_synthetic` |
+| workspace | `workspace/project.cr`, `require_resolver.cr`, `index.cr`, `compiler_facts.cr` | `crystal env` detection, `CrystalPath`-compatible requires, parallel indexing, session `ExpansionCache`, incremental early cutoff for DSL macro blocks (reads-covered), one DefMap per program view (`Index::View`), residual `CompilerFacts` (`filter_source_defs`, ivar dedup) |
 | hir | `hir/expr.cr`, `body.cr`, `lower_body.cr`, `dump.cr` | def/file body → arena HIR with scopes, bindings, read/write refs; `{% if %}` chains as `MacroIf` with a `Cond` per branch |
 | flow | `flow/builder.cr`, `cfg.cr` | HIR → CFG of evaluation-ordered ops, branches, merges, rescue edges |
 | types | `types/ty.cr`, `type_expr.cr`, `infer.cr`, `call_resolver.cr`, `summaries.cr` | interned `Ty`, restriction parser, `Subst`, dataflow `Infer`, overload resolution, per-call-shape return summaries |
@@ -41,10 +41,10 @@ README).
 
 ```text
 VFS (disk + overlays) → snapshot → Tree-sitter CST
-   ├── item lowering → ItemTree → DefMap (+ compiler facts) / Index
+   ├── item lowering → ItemTree → DefMapBuilder (program-order macro expansion) → DefMap (+ residual compiler facts) / Index
    └── body lowering (on demand) → HIR → CFG → Infer → CallResolver
-                                                ↑ Summaries (other defs' bodies)
-crystal build/tool (background fibers) → diagnostics, facts, expansions
+                                                ↑ Summaries (other defs' bodies) & lazy value-macro evaluation
+crystal build/tool (background fibers) → diagnostics, residual compiler facts, expandMacro
 ```
 
 ## Design decisions
@@ -58,7 +58,14 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions
   `IDE::BodyCache`).
 - **Body-only edits do not rebuild the DefMap** (`ItemTree#fingerprint`;
   `Index#rebuilds` is asserted in specs). The DefMap shares the file's
-  `Item`s, which take the new positions in place (`Item#move_to`).
+  `Item`s, which take the new positions in place (`Item#move_to`), and
+  recorded expansions shift their source spans (`DefMapBuilder.shift_expansions`).
+  Edits inside DSL macro blocks also avoid a rebuild via
+  `Index#try_early_cutoff`: when `structural_fingerprint` and requires match,
+  only the changed `MacroCall`s re-expand in place and update spans/offsets
+  when the expansion's `ItemTree#fingerprint` is unchanged and its
+  reflection reads are covered by the recorded ones
+  (`DeclHost.reads_covered?`).
 - **A file sees what its program sees.** One DefMap per view: the
   project (prelude + closure of shard targets, else `src/`), each nested
   project, each spec program, and each other workspace file (scripts,
@@ -84,26 +91,38 @@ crystal build/tool (background fibers) → diagnostics, facts, expansions
   from `crystal build --no-codegen`; clear-ls publishes no approximate
   errors. Compiler work runs on fibers. Requests that need it either use
   cached results (facts) or are answered later (`LSP::Deferred`).
-- **Compiler facts only fill gaps.** Generated methods and ivar types are
-  added when source declarations lack them, labelled `Origin::Compiler`,
-  and dropped for files saved since the check. Two sources: per-check
-  facts (methods under the project root, ivars of every class and
-  struct) and the **stdlib facts** (`Compiler::StdlibExport`: one
-  stdlib-only program per Crystal version and target, run after the
-  first check, filtered by `CompilerFacts.gaps`, kept in the global
-  layer). The index applies the stdlib facts first. A fact at a `{%`
+- **Compiler facts are strictly the residual/fallback layer.** Declaration
+  macros, inline declaration macros, and hooks expand directly in
+  `DefMapBuilder` first. `Workspace::CompilerFacts` fills only what owned
+  expansion and source items lack: undeclared instance variable types
+  (`@x = expr`, `out @x`, type-body `@x = v`, reopened stdlib types),
+  macro-generated def bodies that still contain type-dependent macro syntax
+  (`@def`, `@type.instance_vars`, `typeof`, e.g. `JSON::Serializable`,
+  attached via `DefMap#attached_facts`), external/`run`/ECR/`{% raise %}` or
+  budget-capped declaration macros that fail closed, unemitted overloads
+  (`fact_key`, `fact_yields?` for `delegate`), and stdlib gap methods
+  (`Int32#+`, `Enum#to_i8`, etc.). Added items are labelled
+  `Origin::Compiler` and dropped for files saved since the check. Two
+  sources: per-check project facts (pre-filtered by
+  `CompilerFacts.filter_source_defs` to drop obvious unconditional
+  `Origin::Source` defs outside `MacroCall`/`InlineMacro` ranges, merged and
+  `prepare`d on `Fiber::ExecutionContext::Isolated`) and the **stdlib facts**
+  (`Compiler::StdlibExport`: one stdlib-only program per Crystal version and
+  target, run after the first check, filtered by `CompilerFacts.gaps`, kept
+  in the global layer). The index applies stdlib facts first, and `apply`
+  deduplicates identical stdlib and project compiler ivars. A fact at a `{%`
   matches items up to its `{% end %}`; overloads from one location stay
-  apart (compiler sites never count as declared). When every candidate
-  of a call is a fact, the built-in rules type it first
-  (`Infer#builtin_return`: `1 + x`, `Proc#call`).
-  A method fact carries the body the compiler materialised (`m.body`
-  inside `macro finished`), as an escaped literal on the `M` line; the
-  body is nil when it is macro code (`{% %}`, `{{ }}`), a primitive stub
-  or empty. Bodies are the only source for `{% for %}` members and for
-  `delegate`'s unannotated forwarding, so inference reads them like a
-  source def's body (`Infer#declared_return`, `yield_summary`). The
-  stdlib export sends bodies only for headers without a return type: its
-  annotations are already exact and the pack stays near 280 KiB.
+  apart (compiler sites never count as declared). When every candidate of a
+  call is a fact, built-in rules type it first (`Infer#builtin_return`:
+  `1 + x`, `Proc#call`). A method fact carries the body the compiler
+  materialised (`m.body` inside `macro finished`), as an escaped literal on
+  the `M` line; the body is nil when it is macro code (`{% %}`, `{{ }}`), a
+  primitive stub, or empty. Inference reads fact bodies (and attached-fact
+  bodies when a synthesized def still has unexpanded macro syntax) like a
+  source def's body (`IDE::Typing#def_node`, `Infer#declared_return`,
+  `yield_summary`). The stdlib export sends bodies only for headers without
+  a return type: its annotations are already exact and the pack stays near
+  280 KiB.
 - **`forward_missing_to`** lowers to a `macro method_missing` item with
   the target in `detail`; `Infer#forwarded` resolves a call on the
   target when no overload of the receiver fits (`forward_target`:
@@ -259,16 +278,21 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   (`Local#children`: `dirs.pack`, names by directory mtime). The indexing fiber adds entries, queues new requires and
   hands misses to their layer; `flush_cache` writes packs after `load`
   and at shutdown.
-- `Cache::Pack` layout and `Cache::BUILD_ID` (commit, dirty digest,
-  grammar commit via `tools/build_id.sh`): see
+- `Cache::Pack` (`SCHEMA = 8`) layout, `PackKind::Expansions` sibling packs
+  (`<pack>.expansions.pack` in `Cache::Store` for stdlib and shard depth-0
+  expansions, hydrated lazily into `Index#expansion_cache` on miss and logged
+  in `index ready`), and `Cache::BUILD_ID` (commit, dirty digest, grammar
+  commit via `tools/build_id.sh`): see
   [persistent-cache.md](design/persistent-cache.md).
-- Compiler facts per entry point go to `.clear-ls/cache/facts.pack` after
-  every check and are applied on `initialized` (`restore_facts`) before
-  the first one; the per-file digests still drop facts of changed files.
-  The stdlib facts pack is read there too; its 4k headers are parsed on
-  an `Isolated` execution context, then given to the indexes
-  (`restore_stdlib_facts`). Export: `export_stdlib_facts` after a
-  completed check, once per key and session.
+- Compiler facts per entry point are pre-filtered by
+  `CompilerFacts.filter_source_defs`, merged and `prepare`d on an `Isolated`
+  execution context (`clear-ls-entry-facts`), saved to
+  `.clear-ls/cache/facts.pack` after every check, and applied on
+  `initialized` (`restore_facts`) before the first check; per-file digests
+  still drop facts of changed files. The stdlib facts pack is read there too
+  and `prepare`d on an `Isolated` execution context (`clear-ls-stdlib-facts`),
+  then given to the indexes (`restore_stdlib_facts`). Export:
+  `export_stdlib_facts` after a completed check, once per key and session.
 - `lsp/warmup.cr`: after indexing, a fiber infers every workspace body
   while the server is idle (300 ms without messages, no job), restarting
   on declaration changes. It fills summaries and `Typing#call_facts`
@@ -358,20 +382,62 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   `TypeInfo#generated_note` and signature help add "generated by
   `X`".
 
-### Macro calls and return annotations
+### Macro expansion, value calls, and return annotations
 
-- `Infer#expansion_call_type`: a call resolving only to macros is typed
-  by expanding it (`Macros::Expander` via the `macro_expander` callback
-  Typing owns: `macro_node` finds the `macro_def`, an expansion-text
-  cache bounds the work, `MacroHost`/`MacroTypeRef` give `@type` and
-  path resolution over DefMap, scoped to the receiver's instance type
-  or the caller's self — the compiler's `expansion_scope`) and typing
-  the expansion in the caller's scope
-  — a synthetic `def __expand(<live locals>)` whose params carry the
-  call-site flow types. Needs `with_tree` (the caller's call node is
-  found by range) and `file`; file-level bodies skip type-body calls
-  (`getter`, `record`), `Summaries#expansion` cuts recursive expansions
-  to Pending and failures answer unknown.
+- **Declaration-level macro expansion (`DefMapBuilder`):**
+  `Items::ItemTree` records `MacroCall`, `InlineMacro` (`For`, `Expression`,
+  `Statement`, `CondIf`, `Begin`), and explicit statement `order : UInt32`.
+  `DefMapBuilder` runs a single-pass program-order DFS walk (`prelude` →
+  view roots → `require` at statement order), building `DefMap`
+  incrementally and expanding declaration macro calls, inline declaration
+  macros, and Crystal hooks (`inherited`, `included`, `extended`,
+  `method_added`, FIFO `finished`) via `Macros::Expander` +
+  `DeclHost`/`DeclTypeRef` over the partial `DefMap` (with `HostRead`
+  dependency logging and depth/step/output budgets). `Macros::SpanMap`
+  (`Exact`, `CallSite`, `MacroDef`) maps expanded ranges back to real
+  `FileId`s; `Exact` block ranges (`{{ yield }}`, `NodeV` args) register
+  into `DefMap#mapped_namespaces` so `DefMap#namespace_at` resolves `self`,
+  ivars, and constants inside DSL macro blocks. `DefMap#expansions`
+  (`ExpansionStore`) stores expansion text and `SpanMap` with a lazy LRU
+  cache of parsed CSTs (`MAX_TREES = 256`). `IDE::Typing#def_node` reads
+  synthesized macro defs from `ExpansionStore`, `Exact` yielded defs from
+  the real file's CST, and falls back to `DefMap#attached_facts` when a
+  macro-generated def body still contains unexpanded macro syntax.
+- **Selective Level 2 fast path (`Items::Lower` / `DefMapBuilder`):** plain
+  no-block accessors (`getter`, `setter`, `property`, `getter?`,
+  `property?`, `class_getter`, `class_setter`, `class_property`,
+  `class_getter?`, `class_property?`) and `forward_missing_to` stay on the
+  zero-cost Level 2 fast path, shadowed automatically when a user defines a
+  non-empty macro of the same name. `record`, bang accessors (`getter!`,
+  `property!`, `class_getter!`, `class_property!`), and block-form accessors
+  prefer real macro expansion whenever a non-empty macro body (including
+  stdlib) is in scope, suppressing Level 2 items on success and falling back
+  fail-closed to Level 2 items (with nilable bang ivars `@x : T?`) if stdlib
+  is absent or expansion fails/hits budget. `ASTNode#doc` extracts leading
+  doc comments so expanded `record` fields retain docs.
+- **Expansion caching:** `Workspace::Index#expansion_cache`
+  (`ExpansionCache`, LRU, 16,384 entries / 64 MiB) caches depth-0 macro
+  calls, inline macros, and argument-free hooks across `DefMap` rebuilds,
+  validated by `(macro_fingerprint, call_text_hash, HostRead log)`.
+  `Cache::Store` persists eligible stdlib and shard depth-0 expansions
+  (empty or `FlagRead`/`VersionRead`-only `HostRead`s) in `SCHEMA = 8`
+  `PackKind::Expansions` sibling packs (`<pack>.expansions.pack`), hydrated
+  lazily on miss.
+- **Value-position macro calls (`Infer#expansion_call_type`):** a call
+  resolving only to macros is evaluated lazily on demand during inference
+  (`Macros::Expander` via the `macro_expander` callback Typing owns:
+  `macro_node` finds the `macro_def`, an expansion-text cache bounds the
+  work, `MacroHost`/`MacroTypeRef` give `@type` and whole-program path
+  resolution over the finished DefMap with no "defined before" check, scoped
+  to the receiver's instance type or the caller's self — the compiler's
+  `expansion_scope`) and typing the expansion in the caller's scope — a
+  synthetic `def __expand(<live locals>)` whose params carry the call-site
+  flow types. Fails closed on `@def`, `@type.instance_vars`,
+  `@type.class_vars`, `run`/`system`/`env`/`read_file`, and unsupported
+  methods. Needs `with_tree` (the caller's call node is found by range) and
+  `file`; file-level bodies skip type-body calls (`getter`, `record`),
+  `Summaries#expansion` cuts recursive expansions to Pending and failures
+  answer unknown.
 - `Infer#method_groups_all`, metaclass receiver: after the `self.`
   defs and the `extend`ed modules, `macro_sites` adds the macro items
   of the receiver's instance ancestors (and `Object`'s for a module),
@@ -467,18 +533,23 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 Not tied to a phase (phase-specific gaps are listed under each phase in
 the archived [roadmap](../archive/roadmap.md)):
 
-- Items: `delegate`/`def_equals*` not synthesised from source; file-private
-  types not scoped. `@x = v` in def bodies and `def f(@x)` params become
-  `Origin::Assigned` / `Origin::Param` ivar items (typed by
-  `Infer.assigned_ivar_type`), so editing such a line rebuilds the DefMap.
-- Macro code is analysed only in plain `{% if/unless/elsif/else %}`
-  branches. A branch with `{{ }}`, `{% for %}` or `{% %}` inside,
-  `{% for %}`, `{% begin %}` and `{{ }}` in bodies stay opaque
-  (`Missing`), and so do `macro` def bodies. With a condition other
-  than `flag?` (`@type == Bool`, `compare_versions`), no branch flows
-  into what follows. A local assigned only in an inactive branch is
-  one binding with the others, so a read after the `{% end %}` is a
-  local with no type (the compiler sees a call).
+- Items: file-private types not scoped. `delegate` and `def_equals*` expand
+  through declaration macro expansion when stdlib macros are in scope (with
+  `delegate`'s unemitted/yielding forwarding overload still aided by
+  `fact_yields?` / compiler facts where needed). `@x = v` in def bodies and
+  `def f(@x)` params become `Origin::Assigned` / `Origin::Param` ivar items
+  (typed by `Infer.assigned_ivar_type`), so editing such a line rebuilds the
+  DefMap.
+- Inside method bodies, macro code is analysed only in plain
+  `{% if/unless/elsif/else %}` branches. A branch with `{{ }}`, `{% for %}`
+  or `{% %}` inside, `{% for %}`, `{% begin %}` and `{{ }}` in method bodies
+  stay opaque (`Missing`), and so do `macro` def bodies. (At declaration
+  level, `{% for %}`, `{% begin %}`, `{% if %}`, and `{{ }}` expand in
+  `DefMapBuilder`, failing closed on unsupported syntax or budget limits.)
+  With a condition other than `flag?` (`@type == Bool`, `compare_versions`),
+  no method-body branch flows into what follows. A local assigned only in an
+  inactive branch is one binding with the others, so a read after the
+  `{% end %}` is a local with no type (the compiler sees a call).
 - Unannotated defs are typed by the matched def's body only: an
   override in a subclass of the receiver type is not joined in
   (`virtual_return` does that for abstract defs only), so `h.storage`
@@ -494,16 +565,18 @@ the archived [roadmap](../archive/roadmap.md)):
 - Compiler facts from the cache can be stale when the file that caused
   them changed while the server was off (e.g. a subclass that a
   `macro finished` in another file iterates); the first check fixes them.
-- Stdlib members made by macros come from the stdlib facts: none before
-  the first check of the first session (then from the global pack), and
-  none with `compiler.enabled` or `compiler.facts` off. Only a header
-  without a return type keeps its body in the stdlib export, so
-  `"x".colorize.red` (an annotated, body-less fact) is still untyped.
-  A body the compiler prints as macro code (`{% for %}`, `{{ }}`) or as a
-  primitive stub is not exported either: such a method keeps its
-  annotation or stays unknown. Nothing is published from a generated
-  body: no inlay hint, no outgoing calls. Facts from a loop point to the
-  loop (`{%`) and have no doc.
+- Stdlib members that do not expand directly from source (`Enum#to_i8`,
+  number operators like `Int32#+`, and def-body macros) come from the stdlib
+  facts: none before the first check of the first session (then from the
+  global pack), and none with `compiler.enabled` or `compiler.facts` off.
+  Only a header without a return type keeps its body in the stdlib export,
+  so `"x".colorize.red` (an annotated, body-less fact) is still untyped. A
+  body the compiler prints as macro code (`{% for %}`, `{{ }}`) or as a
+  primitive stub is not exported either: such a method keeps its annotation
+  or stays unknown. Nothing is published from a fact-only, attached-fact, or
+  non-exact synthesized macro body: no inlay hints, no outgoing calls
+  (caller code inside `{{ yield }}` exact-source blocks does publish normal
+  features). Facts from a loop point to the loop (`{%`) and have no doc.
 - Typedefs act as subtypes of their target (`DefMap.typedef_target`);
   completion also lists target methods that fail through the typedef
   (`abs`).

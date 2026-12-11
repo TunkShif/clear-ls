@@ -27,9 +27,13 @@ module ClearLS::Compiler
   # Only methods located under one of the *roots* (workspace and shards)
   # are printed; the stdlib's macro output comes from one stdlib-only
   # program (`.stdlib_program`, with no roots: every method that has a file).
-  # Ivars are printed for every class
-  # and struct (generic ones in terms of their type parameters, `@x : T`):
-  # a type with no method of its own can have undeclared ivars too.
+  # Ivars are printed for every class and struct (generic ones in terms of
+  # their type parameters, `@x : T`): a type with no method of its own can
+  # have undeclared ivars too, a project can reopen a stdlib type to add an
+  # ivar, and `CompilerFacts#apply` needs ancestor `I` lines in the same
+  # export (`ivar_owners`) to suppress inherited ivars on subclasses even
+  # before stdlib facts are loaded. `CompilerFacts#apply` deduplicates
+  # identical compiler ivars when both stdlib and project facts apply.
   module Exporter
     PREFIX = "clear-ls:"
 

@@ -263,4 +263,260 @@ describe "CompilerFacts macro fallback" do
     foo.members["keep"].size.should eq 1
     foo.members["self.new"]?.should be_nil
   end
+
+  it "prepares headers idempotently and applies them cleanly" do
+    text = "class Foo\n  {% for n in %w(alpha beta) %}\n    def {{n.id}}(x : Int32) : Int32; x; end\n  {% end %}\nend\n"
+    map = Semantics::DefMap.new
+    file = FileId.new(0)
+    map.add_file(file, Items::Lower.lower(Syntax::Parser.new.parse(text)))
+
+    empty = Workspace::CompilerFacts.new
+    empty.prepared?.should be_false
+    empty.prepare.should be empty
+    empty.prepared?.should be_true
+    empty.prepare.prepared?.should be_true
+
+    facts = Workspace::CompilerFacts.new([
+      fact_at(path: "/w/a.cr", text: text, needle: "{% for", header: "alpha(x : Int32) : Int32", owner: "Foo", body: "x"),
+      fact_at(path: "/w/a.cr", text: text, needle: "{% for", header: "beta(x : Int32) : Int32", owner: "Foo", body: "x"),
+    ])
+    facts.prepared?.should be_false
+    facts.prepare.should be facts
+    facts.prepared?.should be_true
+    facts.prepare.should be facts
+
+    facts.apply(map, ->(_p : String) { file }, ->(_p : String) { text.as(String?) }).should eq 2
+    foo = map[map.lookup_path("Foo").not_nil!]
+    foo.members["alpha"].size.should eq 1
+    foo.members["beta"].size.should eq 1
+  end
+
+  it "pre-filters plain source defs while preserving macros, inline macros, yielded defs, and missing initializers" do
+    src = <<-CR
+      macro forward
+        {{ yield }}
+      end
+
+      macro make_new
+        def self.new
+          "custom"
+        end
+      end
+
+      class Foo
+        getter prop : Int32
+        delegate size, to: @items
+
+        def plain(x : Int32) : Int32
+          {% if true %}
+            x
+          {% end %}
+        end
+
+        def self.cls_plain : Int32
+          1
+        end
+
+        def +(other : Int32) : Int32
+          other
+        end
+
+        def initialize(@items : Array(Int32))
+        end
+
+        {% for n in %w(gen_a) %}
+          def {{n.id}} : Int32; 1; end
+        {% end %}
+
+        {% begin %}
+          def static_begin : Int32; 2; end
+        {% end %}
+
+        {% if flag?(:custom_flag) %}
+          def flagged : Int32; 3; end
+        {% end %}
+
+        {% if Foo %}
+          def dynamic_if : Int32; 4; end
+        {% end %}
+
+        forward do
+          def yielded
+            {{ unresolved }}
+          end
+        end
+      end
+
+      class Custom
+        make_new
+      end
+
+      lib CLib
+        fun c_fn(x : Int32) : Int32
+      end
+      CR
+    path = "/w/project.cr"
+    tree = Items::Lower.lower(Syntax::Parser.new.parse(src))
+    foo_at = src.byte_index("class Foo").not_nil!
+    custom_at = src.byte_index("class Custom").not_nil!
+    clib_at = src.byte_index("lib CLib").not_nil!
+
+    make_fact = ->(needle : String, header : String, owner : String, cls : Bool, after : Int32, file_path : String, body : String?) do
+      off = src.byte_index(needle, after).not_nil!.to_u32
+      pt = LineIndex.new(src).point(off)
+      Compiler::Exporter::MethodFact.new(
+        owner: owner,
+        class_level: cls,
+        visibility: "public",
+        file: file_path,
+        line: pt.line.to_i + 1,
+        column: pt.column.to_i + 1,
+        header: header,
+        body: body,
+      )
+    end
+
+    all_methods = [
+      # Dropped: plain Origin::Source defs, initialize + compiler-generated new, lib fun
+      make_fact.call("def plain", "plain(x : Int32) : Int32", "Foo", false, foo_at, path, nil),
+      make_fact.call("def self.cls_plain", "cls_plain() : Int32", "Foo", true, foo_at, path, nil),
+      make_fact.call("def +", "+(other : Int32) : Int32", "Foo", false, foo_at, path, nil),
+      make_fact.call("def initialize", "initialize(items : Array(Int32))", "Foo", false, foo_at, path, nil),
+      make_fact.call("def initialize", "new(items : Array(Int32))", "Foo", true, foo_at, path, nil),
+      make_fact.call("fun c_fn", "c_fn(x : Int32) : Int32", "CLib", true, clib_at, path, nil),
+      # Kept: mismatched class_level at source def
+      make_fact.call("def self.cls_plain", "cls_plain() : Int32", "Foo", false, foo_at, path, nil),
+      # Kept: macro calls (Level 2 getter, delegate, custom make_new)
+      make_fact.call("getter prop", "prop() : Int32", "Foo", false, foo_at, path, nil),
+      make_fact.call("delegate size", "size(*args, **options)", "Foo", false, foo_at, path, "@items.size(*args, **options)"),
+      make_fact.call("make_new", "new()", "Custom", true, custom_at, path, %("custom")),
+      # Kept: inline macros, static begin (location at `{%`), flagged def, dynamic if
+      make_fact.call("{% for", "gen_a() : Int32", "Foo", false, foo_at, path, "1"),
+      make_fact.call("{% begin %}", "static_begin() : Int32", "Foo", false, foo_at, path, "2"),
+      make_fact.call("def flagged", "flagged() : Int32", "Foo", false, foo_at, path, "3"),
+      make_fact.call("def dynamic_if", "dynamic_if() : Int32", "Foo", false, foo_at, path, "4"),
+      # Kept: exact_source yielded def inside MacroCall block
+      make_fact.call("def yielded", "yielded()", "Foo", false, foo_at, path, "42"),
+      # Kept: unindexed / unreadable file
+      make_fact.call("def plain", "plain(x : Int32) : Int32", "Foo", false, foo_at, "/w/unindexed.cr", nil),
+    ]
+
+    kept = Workspace::CompilerFacts.filter_source_defs(all_methods, ->(p : String) do
+      p == path ? {src, tree} : nil
+    end)
+
+    kept.map { |f| {f.file, f.owner, f.class_level, f.header} }.should eq [
+      {path, "Foo", false, "cls_plain() : Int32"},
+      {path, "Foo", false, "prop() : Int32"},
+      {path, "Foo", false, "size(*args, **options)"},
+      {path, "Custom", true, "new()"},
+      {path, "Foo", false, "gen_a() : Int32"},
+      {path, "Foo", false, "static_begin() : Int32"},
+      {path, "Foo", false, "flagged() : Int32"},
+      {path, "Foo", false, "dynamic_if() : Int32"},
+      {path, "Foo", false, "yielded()"},
+      {"/w/unindexed.cr", "Foo", false, "plain(x : Int32) : Int32"},
+    ]
+
+    # End-to-end check: filtered facts still attach compiler body to an exact_source yielded def.
+    with_facts_project({
+      "shard.yml"  => "name: facts\ntargets:\n  facts:\n    main: src/app.cr\n",
+      "src/app.cr" => src,
+    }) do |root|
+      app = File.join(root, "src/app.cr")
+      app_tree = Items::Lower.lower(Syntax::Parser.new.parse(src))
+      app_facts = [
+        fact_at(app, src, "def plain", "plain(x : Int32) : Int32", owner: "Foo", after: foo_at),
+        fact_at(app, src, "def yielded", "yielded()", owner: "Foo", body: "42", after: foo_at),
+      ]
+      filtered = Workspace::CompilerFacts.filter_source_defs(app_facts, ->(p : String) { p == app ? {src, app_tree} : nil })
+      filtered.map(&.header).should eq ["yielded()"]
+
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      index = Workspace::Index.new(proj, vfs)
+      index.facts = Workspace::CompilerFacts.new(filtered).prepare
+      index.load(workers: 1)
+      map = index.def_map
+      foo = map.lookup_path("Foo").not_nil!
+      yielded = map.lookup_member(foo, "yielded").first
+      yielded.item.exact_source?.should be_true
+      map.attached_facts[yielded.item.object_id].should eq({"42", "yielded()"})
+    end
+  end
+
+  it "deduplicates stdlib and project compiler ivars while preserving ancestor suppression and reopened stdlib ivars" do
+    stdlib_src = <<-CR
+      class Object
+      end
+      class Reference < Object
+      end
+      class StdBase < Reference
+        @shared = 1
+        @widened = 1
+      end
+      CR
+    project_src = <<-CR
+      class StdBase
+        @added_in_project = "extra"
+      end
+
+      class ProjectSub < StdBase
+      end
+
+      class ProjectOnlySub < StdBase
+      end
+      CR
+    map = Semantics::DefMap.new
+    std_file = FileId.new(0)
+    proj_file = FileId.new(1)
+    map.add_file(std_file, Items::Lower.lower(Syntax::Parser.new.parse(stdlib_src)))
+    map.add_file(proj_file, Items::Lower.lower(Syntax::Parser.new.parse(project_src)))
+
+    stdlib_facts = Workspace::CompilerFacts.new(
+      [] of Compiler::Exporter::MethodFact,
+      [
+        Compiler::Exporter::IvarFact.new("StdBase", "@shared", "Int32"),
+        Compiler::Exporter::IvarFact.new("StdBase", "@widened", "Int32"),
+      ],
+    )
+    project_facts = Workspace::CompilerFacts.new(
+      [] of Compiler::Exporter::MethodFact,
+      [
+        # Same stdlib ivar repeated by project export -> must not duplicate.
+        Compiler::Exporter::IvarFact.new("StdBase", "@shared", "Int32"),
+        # Reopened stdlib type gaining a union branch -> preserved.
+        Compiler::Exporter::IvarFact.new("StdBase", "@widened", "(Int32 | String)"),
+        # Reopened stdlib type gaining a brand-new ivar -> added.
+        Compiler::Exporter::IvarFact.new("StdBase", "@added_in_project", "String"),
+        # Subclass inheriting ivars from StdBase (present in project export AND stdlib export) -> suppressed.
+        Compiler::Exporter::IvarFact.new("ProjectSub", "@shared", "Int32"),
+        Compiler::Exporter::IvarFact.new("ProjectSub", "@added_in_project", "String"),
+        # Subclass inheriting an ivar only listed on StdBase in stdlib_facts -> still suppressed.
+        Compiler::Exporter::IvarFact.new("ProjectOnlySub", "@shared", "Int32"),
+      ],
+    )
+
+    file_id = ->(p : String) { p == "/std.cr" ? std_file : proj_file }
+    text_fn = ->(p : String) { (p == "/std.cr" ? stdlib_src : project_src).as(String?) }
+
+    stdlib_facts.apply(map, file_id, text_fn).should eq 2
+    project_facts.apply(map, file_id, text_fn).should eq 2
+
+    std_base = map[map.lookup_path("StdBase").not_nil!]
+    shared_compiler = std_base.members["@shared"].select(&.item.origin.compiler?)
+    shared_compiler.size.should eq 1
+    shared_compiler.first.item.detail.should eq "Int32"
+
+    added_compiler = std_base.members["@added_in_project"].select(&.item.origin.compiler?)
+    added_compiler.size.should eq 1
+    added_compiler.first.item.detail.should eq "String"
+
+    widened_compiler = std_base.members["@widened"].select(&.item.origin.compiler?)
+    widened_compiler.map(&.item.detail).should eq ["Int32", "(Int32 | String)"]
+
+    map[map.lookup_path("ProjectSub").not_nil!].members["@shared"]?.should be_nil
+    map[map.lookup_path("ProjectSub").not_nil!].members["@added_in_project"]?.should be_nil
+    map[map.lookup_path("ProjectOnlySub").not_nil!].members["@shared"]?.should be_nil
+  end
 end

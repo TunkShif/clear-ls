@@ -4,18 +4,42 @@
   compiler reads from disk.
 - References, rename and call/type hierarchy stay within the project that
   the request starts from.
-- A macro call used as a value is typed by clear-ls's own expansion
-  (best-effort). Macros needing `instance_vars`, `class_vars`, `@def`,
-  `run`/`env`/`system`, or unsupported evaluator methods stay untyped;
-  reflection sees the whole program, not what was declared so far.
-  Declaration macros (`getter`, `record`) and macro code in def bodies
-  still come from compiler facts. Inlay hints don't cover parameters.
-- A macro-generated method is typed from the code the compiler generated
-  when the last check exported it. A body made of macro code (`{% for %}`,
-  `{{ }}`) or of a primitive stub is not exported, and the stdlib export
-  keeps bodies only for headers without a return type, so such a member
-  keeps its annotation or stays untyped. Nothing in a generated body is
-  published (no inlay hint, no outgoing calls).
+- A macro call used as a value (`Slice[1, 2]`, `pp!`) is evaluated lazily on
+  demand during type inference (best-effort). Reflection sees the whole
+  program rather than what was declared so far, with no "defined before"
+  check. Macros needing `@def`, `@type.instance_vars`, `@type.class_vars`,
+  `run`/`env`/`system`/`read_file`, or unsupported evaluator methods stay
+  untyped.
+- Declaration macros, inline declaration macros (`{% for %}`, `{% begin %}`,
+  `{% if %}`), and hooks (`inherited`, `included`, `extended`, `method_added`,
+  `finished`) are expanded in program order by clear-ls itself (plain no-block
+  accessors and `forward_missing_to` use a fast path; `record`, bang
+  accessors, and block-form accessors fall back to built-in rules if
+  expansion fails). Expansions fail closed when they hit depth/step/output
+  budgets, `run`/`system`/`env`/`read_file`, `{% raise %}`, or unsupported
+  macro methods.
+- Editing inside a DSL macro block (`node X do ... end`) does not rebuild the
+  declaration index when the edit keeps the generated declarations and the
+  macro's reflection answers (`@type`, constants, paths, build flags, the
+  Crystal version) the same. The index is rebuilt when the edit makes the
+  macro ask something new, when an answer depends on a declaration that
+  comes later in the program, when the block also produces a nested macro
+  expansion (for example `ECR.def_to_s` inside `record ... do`), or when the
+  macro runs `{% skip_file %}`.
+- Residual compiler facts fill in what owned expansion cannot: undeclared
+  instance variable types (`@x = expr`, `out @x`), macro-generated def bodies
+  that still contain type-dependent macro code (`@def`, `@type.instance_vars`,
+  `typeof`, e.g. `JSON::Serializable`), external/`run`/ECR or fail-closed
+  declaration macros, and stdlib gap methods (`Int32#+`, `Enum#to_i8`).
+- For fact-only methods and attached-fact bodies (methods typed from the code
+  the last compiler check exported), a body made of macro code (`{% for %}`,
+  `{{ }}`) or of a primitive stub is not exported, and the stdlib export keeps
+  bodies only for headers without a return type, so such a member keeps its
+  annotation or stays untyped. Nothing inside a fact-only, attached-fact, or
+  non-exact synthesized macro body is published (no inlay hints, no outgoing
+  calls). Code written in caller source inside DSL macro blocks (`{{ yield }}`
+  exact-source spans) does publish normal editor features.
+- Inlay hints don't cover parameters.
 - The server runs on one thread. Long requests yield to others, but requests
   run one at a time.
 - Windows is untested: it may work, but nobody has tried it yet ([#16](https://github.com/TunkShif/clear-ls/issues/16)).

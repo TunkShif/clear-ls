@@ -3204,11 +3204,12 @@ module ClearLS::Types
       # The annotation is a restriction: the compiler gives the call the
       # body's type when that one is narrower (`def f : Number; 1; end`
       # is Int32 at the call). A compiler fact has the body the compiler
-      # typed, when it could be exported; macro items have none. Summarising
-      # every annotated def would blow the summary budget, so only when the
-      # annotation can be narrowed: a named type with subtypes, or a union
-      # with 2+ non-nil members or a `T?` whose T has subtypes (nothing
-      # narrower exists otherwise). A body naming a bare generic
+      # typed, when it could be exported; expanded macro defs carry bodies
+      # via exact source, `ExpansionStore`, or an attached compiler fact.
+      # Summarising every annotated def would blow the summary budget, so
+      # only when the annotation can be narrowed: a named type with subtypes,
+      # or a union with 2+ non-nil members or a `T?` whose T has subtypes
+      # (nothing narrower exists otherwise). A body naming a bare generic
       # (`@raw.as?(Hash)`) keeps the annotation.
       if item.kind.def? && body_source?(item) && narrowed_by_body?(declared) && body_statements?(m.site) && !overridden_below?(c)
         body = Subst.apply(@table, summary(c, block_ret).returns, free_var_bindings(c, block_ret))
@@ -3219,10 +3220,14 @@ module ClearLS::Types
       declared
     end
 
-    # A def whose body a summary can read: written in a file, or a compiler
-    # fact that carries the materialised body.
+    # A def whose body a summary can read: written in a file, expanded by the
+    # declaration macro evaluator (exact source, expansion text, or attached
+    # compiler fact), or a compiler fact that carries the materialised body.
     private def body_source?(item : Items::Item) : Bool
-      item.origin.source? || (item.origin.compiler? && !item.fact_body.nil?)
+      return true if item.origin.source?
+      return !item.fact_body.nil? if item.origin.compiler?
+      return true if item.origin.macro? && (item.exact_source? || !item.expansion.nil? || map.attached_facts.has_key?(item.object_id))
+      false
     end
 
     # `:pointer_malloc` of `@[Primitive(:pointer_malloc)]`.

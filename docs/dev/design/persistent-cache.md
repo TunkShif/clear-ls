@@ -13,13 +13,16 @@ start. Measured before writing it (October 2026, release build, Crystal
   (~7 ms on Marten across workers), which keeps glob requires and new
   files correct without invalidating dependents.
 - The build key is `VERSION` + `BUILD_ID` (`tools/build_id.sh`: commit,
-  digest of uncommitted `src/` changes, grammar commit) + `SCHEMA` in the
-  header; the grammar ABI is implied by the grammar commit.
+  digest of uncommitted `src/` changes, grammar commit) + `SCHEMA` (`8`) in
+  the header; the grammar ABI is implied by the grammar commit.
 - Local packs are keyed by Crystal version, target and `CRYSTAL_PATH`.
 - Commands: `clear-ls cache info|clear [ROOT]`; no `--no-cache` for the
   other CLI commands (they don't use the cache).
 - Packs aren't decoded lazily per file in practice: every indexed file is
   decoded at start (23–27 ms for Marten's 5.9 MB).
+- `SCHEMA = 8` adds `PackKind::Expansions` sibling packs
+  (`<pack>.expansions.pack`) in the global layer for eligible depth-0
+  declaration macro expansions in stdlib and shard packs (below).
 
 ## Measurements
 
@@ -60,7 +63,7 @@ projects, while resolved requires and word sets cannot.
 | | global | project-local |
 |---|---|---|
 | where | `$XDG_CACHE_HOME/clear-ls/` (else `~/.cache/clear-ls/`); macOS `~/Library/Caches/clear-ls/`; Windows `%LOCALAPPDATA%\clear-ls\`; override `CLEAR_LS_CACHE_DIR` / `initializationOptions.cache.dir` | `<root>/.clear-ls/cache/`, with `.clear-ls/.gitignore` containing `*` |
-| contents | item trees of the stdlib and of each shard version | item trees of project files, path dependencies and extra `CRYSTAL_PATH` entries; resolved requires; word sets; the list of global packs used; compiler facts (below) |
+| contents | item trees of the stdlib and of each shard version; stdlib compiler facts; `<pack>.expansions.pack` sibling packs for depth-0 macro expansions | item trees of project files, path dependencies and extra `CRYSTAL_PATH` entries; resolved requires; word sets; the list of global packs used; residual compiler facts (below) |
 | pack key | stdlib: `stdlib-<crystal version>-<hash of the stdlib's real path>`; shard: `shard-<name>-<version>` from `lib/.shards.info` | one manifest per project |
 
 - **Entries are validated by content, not by key.** Every entry records
@@ -120,16 +123,16 @@ because it is several times larger and slower to decode; MessagePack would
 need a shard.
 
 ```text
-header     magic "CLSC" | schema u32 | build key str | kind u8 (stdlib/shard/local)
-           | pack key str | created / last-used time
+header     magic "CLSC" | schema u32 (8) | build key str | kind u8
+           (Stdlib / Shard / Local / Facts / Expansions) | pack key str
 strings    string table: count, then length-prefixed UTF-8 (names, restrictions,
            docs and types repeat heavily; payloads refer to indices)
 directory  per file: relative path, size u64, mtime i64, content hash u64,
            payload offset u32, length u32
 payloads   per file: ItemTree — items (kind, visibility, origin, name, ranges,
            doc, detail, initializer flag, annotations, Cond tree, header, signature, includes,
-           extends, children), requires as written (+ conditions), mixins,
-           recovered flag; local layer adds resolved requires and the word set
+           extends, children, MacroCall/InlineMacro, order), requires as written (+ conditions),
+           mixins, recovered flag; local layer adds resolved requires and the word set
 trailer    checksum u64 of everything above
 ```
 
@@ -143,12 +146,54 @@ trailer    checksum u64 of everything above
   fingerprints and `dump-items` output) catches a field added to `Item`
   but not to the codec.
 
+## Persistent expansion packs (`PackKind::Expansions`, `SCHEMA = 8`)
+
+`Workspace::Index#expansion_cache` (`Semantics::ExpansionCache`, LRU, 16,384
+entries / 64 MiB) caches depth-0 declaration macro calls, inline macros, and
+argument-free hooks in memory across `DefMap` rebuilds, validated by
+`(macro_fingerprint, call_text_hash, HostRead log)`.
+
+To share stdlib and shard expansion work across restarts and projects,
+`Cache::Store` persists eligible entries in sibling packs
+`<pack>.expansions.pack` (`PackKind::Expansions`, `SCHEMA = 8`) alongside
+each stdlib or shard item pack in `packs/`.
+
+- **Eligibility:** only depth-0 successful expansions whose `HostRead` log is
+  empty or contains only `FlagRead` / `VersionRead` are persisted. Entries
+  with `PathRead` or `TypeMetaRead`, generated macros, or any non-virtual
+  path outside the pack root are excluded.
+- **Process-independent keys and spans:** keys (`PersistedExpansionKey`) use
+  pack-relative paths (`macro_path`, `macro_range`, `macro_fingerprint`,
+  `call_path`, `call_range`, `call_text_hash`, `scope_full_name`,
+  `owner_kind`) — never `FileId`s, `TypeId`s, or `ExpansionStore` IDs.
+- **Payload:** each `PersistedExpansionEntry` stores `text`, a path-based
+  `PersistedSpanMap` (where `nil` path represents `VIRTUAL_FILE_ID`),
+  `raw_fingerprint`, `skipped_file`, `reads` (`Flag` / `Version` only), and
+  `raw_tree` (`Items::ItemTree?`).
+- **Bounds and lifecycle:** capped per pack at `MAX_EXPANSION_ENTRIES = 4096`,
+  `MAX_EXPANSION_BYTES = 16 MiB`, and `MAX_EXPANSION_VARIANTS = 4` per key.
+  Packs are loaded lazily on session cache miss, hydrated into the session
+  LRU, written atomically on flush, touched for 30-day eviction, and
+  reported in the `index ready` log line.
+
 ## Compiler facts
 
+Declaration macros, inline declaration macros, and hooks now expand directly
+in `DefMapBuilder` (with stdlib and shard depth-0 expansions cached in
+`<pack>.expansions.pack`). Compiler facts serve strictly as the residual
+layer behind owned expansion: undeclared instance variable types (`@x = expr`,
+`out @x`, type-body `@x = v`, reopened stdlib types), macro-generated def
+bodies that still contain type-dependent macro syntax (`@def`,
+`@type.instance_vars`, `typeof`, e.g. `JSON::Serializable`), external/`run`/
+ECR or fail-closed declaration macros, unemitted overloads, and stdlib gap
+methods.
+
 Facts are what the exporter prints after a `crystal build --no-codegen`
-of an entry point. They include methods generated by macros and the
-types of undeclared ivars, for types with code under the project root,
-which includes `lib/` shards but not the stdlib.
+of an entry point, for types with code under the project root (which
+includes `lib/` shards but not the stdlib). Project method facts are
+pre-filtered by `CompilerFacts.filter_source_defs` to drop obvious
+unconditional `Origin::Source` defs outside `MacroCall`/`InlineMacro`
+ranges, and merged/prepared on `Fiber::ExecutionContext::Isolated`.
 
 **Facts are a property of the whole program, not of a library.** An
 experiment with a shard `libx` in `lib/` and a project using it (the
@@ -186,8 +231,8 @@ file that contains the fact's location. It does **not** cover a fact
 caused by another file, like `make_widget` after `Widget` was deleted
 while the server was not running: such a fact stays until the first
 check finishes. That is acceptable for best-effort semantics, and still
-better than no macro-generated members until the first check (Marten
-models' fields and `JSON::Serializable` methods come from facts).
+better than missing residual facts until the first check (undeclared ivar
+types and `JSON::Serializable` def bodies come from facts).
 
 ### The stdlib facts pack (Phase 20)
 
