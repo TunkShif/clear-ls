@@ -1,20 +1,6 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-private def lsp_pos(text : String, offset : Int32) : {line: Int32, character: Int32}
-  before = text[0, offset]
-  line = before.count('\n')
-  col = offset - (before.rindex('\n').try(&.+(1)) || 0)
-  {line: line, character: col}
-end
-
-private def lsp_range(text : String, needle : String) : JSON::Any
-  start_off = text.index!(needle)
-  s = lsp_pos(text, start_off)
-  e = lsp_pos(text, start_off + needle.size)
-  JSON.parse({start: s, end: e}.to_json)
-end
-
 private def assert_doc_symbol_ranges_valid(syms : Array(JSON::Any)) : Nil
   syms.each do |s|
     r = s["range"]
@@ -101,14 +87,14 @@ describe "declaration macro expansion end-to-end" do
         my_node_defs = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", "MyNode.new")}).as_a
         my_node_defs.size.should eq 1
         my_node_defs[0]["uri"].should eq u
-        my_node_defs[0]["range"].should eq lsp_range(DSL_NODE_SRC, "MyNode")
+        my_node_defs[0]["range"].should eq text_range(DSL_NODE_SRC, "MyNode")
 
         # Go-to-definition on `foo` in `n.foo` jumps to the exact `foo` declaration range inside `do ... end`.
         foo_defs = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", "n.foo", 2)}).as_a
         foo_defs.size.should eq 1
         foo_defs[0]["uri"].should eq u
         foo_decl_off = DSL_NODE_SRC.index!("def foo") + 4
-        foo_decl_range = JSON.parse({start: lsp_pos(DSL_NODE_SRC, foo_decl_off), end: lsp_pos(DSL_NODE_SRC, foo_decl_off + 3)}.to_json)
+        foo_decl_range = JSON.parse({start: text_pos(DSL_NODE_SRC, foo_decl_off), end: text_pos(DSL_NODE_SRC, foo_decl_off + 3)}.to_json)
         foo_defs[0]["range"].should eq foo_decl_range
 
         # Find References on `foo` finds both the `def foo` declaration and the `n.foo` call site.
@@ -119,7 +105,7 @@ describe "declaration macro expansion end-to-end" do
         }).as_a
         ref_ranges = refs.map { |r| r["range"] }
         foo_call_off = DSL_NODE_SRC.index!("n.foo") + 2
-        foo_call_range = JSON.parse({start: lsp_pos(DSL_NODE_SRC, foo_call_off), end: lsp_pos(DSL_NODE_SRC, foo_call_off + 3)}.to_json)
+        foo_call_range = JSON.parse({start: text_pos(DSL_NODE_SRC, foo_call_off), end: text_pos(DSL_NODE_SRC, foo_call_off + 3)}.to_json)
         ref_ranges.should contain(foo_decl_range)
         ref_ranges.should contain(foo_call_range)
         refs.size.should eq 2
@@ -204,13 +190,13 @@ describe "declaration macro expansion end-to-end" do
         # Go-to-definition on `Composed` lands on the `Composed` arg in `outer Composed do`.
         comp_defs = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", "Composed.new")}).as_a
         comp_defs.size.should eq 1
-        comp_defs[0]["range"].should eq lsp_range(src, "Composed")
+        comp_defs[0]["range"].should eq text_range(src, "Composed")
 
         # Go-to-definition on `work` lands on `def work` inside `outer Composed do ... end`.
         work_defs = c.request("textDocument/definition", {textDocument: {uri: u}, position: c.pos("src/app.cr", "c.work", 2)}).as_a
         work_defs.size.should eq 1
         work_decl_off = src.index!("def work") + 4
-        work_decl_range = JSON.parse({start: lsp_pos(src, work_decl_off), end: lsp_pos(src, work_decl_off + 4)}.to_json)
+        work_decl_range = JSON.parse({start: text_pos(src, work_decl_off), end: text_pos(src, work_decl_off + 4)}.to_json)
         work_defs[0]["range"].should eq work_decl_range
 
         work_hover.should contain("Nested block method.")
@@ -527,12 +513,12 @@ describe "declaration macro expansion end-to-end" do
         map.namespace_at(file_id, shifted_offset).should eq my_node
 
         # Live hover on the newly inserted local inside `def foo` resolves `Int32`.
-        extra_pos = lsp_pos(updated_text, updated_text.index!("extra = base_helper"))
+        extra_pos = text_pos(updated_text, updated_text.index!("extra = base_helper"))
         c.hover_at(u, extra_pos).not_nil!.should contain("extra : Int32")
 
         # Edit to add `def bar; "hi"; end` inside `node MyNode do ... end` -> triggers rebuild!
         foo_end_off = updated_text.index!("  end\nend\n\ndef use_node") + "  end\n".size
-        bar_insert_pos = lsp_pos(updated_text, foo_end_off)
+        bar_insert_pos = text_pos(updated_text, foo_end_off)
         c.notify("textDocument/didChange", {
           textDocument:   {uri: u, version: 3},
           contentChanges: [{range: {start: bar_insert_pos, end: bar_insert_pos}, text: "  def bar; \"hi\"; end\n"}],

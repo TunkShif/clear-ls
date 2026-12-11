@@ -160,7 +160,7 @@ describe "IDE integration with ExpansionStore" do
     exact_node.text.should eq "def user_fn\n    \"hi\"\n  end"
 
     # Typing#generator returns expansion macro_name for synthesized items,
-    # nil for exact-source yielded defs, and keeps CST walk for Level 2 accessors.
+    # nil for exact-source yielded defs, and keeps CST walk for built-in accessors.
     typing.generator(answer_site).should eq "DSL.define"
     typing.generator(Semantics::Site.new(file, my_node_item)).should eq "node"
     typing.generator(user_fn_site).should be_nil
@@ -441,7 +441,7 @@ describe "IDE integration with ExpansionStore" do
     end
   end
 
-  it "skips synthesized macro ivars in inlay hints while keeping Level 2 accessors" do
+  it "skips synthesized macro ivars in inlay hints while keeping built-in accessors" do
     src = <<-CR
       class Object; end
       class Reference < Object; end
@@ -492,7 +492,7 @@ describe "IDE integration with ExpansionStore" do
     type_info = IDE::TypeInfo.new(state, bodies, typing)
     hints = type_info.inlay_hints(TextRange.new(0_u32, src.bytesize.to_u32))
 
-    # Level 2 `property name = "hello"` gets its `: String` hint.
+    # built-in `property name = "hello"` gets its `: String` hint.
     name_end = range_of(src, "name = \"hello\"").start + 4_u32
     hints.any? { |h| h.offset == name_end && h.label == " : String" }.should be_true
     # Synthesized macro ivar does NOT attach a bogus hint to `DSL.define_ivar`.

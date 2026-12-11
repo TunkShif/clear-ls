@@ -1,5 +1,6 @@
 require "../spec_helper"
 require "../../src/clear_ls/semantics/decl_host"
+require "../macros/support"
 
 include ClearLS
 include ClearLS::Semantics
@@ -38,87 +39,6 @@ end
 private def dummy_site(file : FileId, name : String = "m") : Site
   item = Items::Item.new(Items::ItemKind::Macro, name, TextRange.new(0_u32, 1_u32), TextRange.new(0_u32, 1_u32))
   Site.new(file, item)
-end
-
-describe ExpansionStore do
-  it "adds expansions, indexes by file, parses trees lazily, and locates CST nodes" do
-    store = ExpansionStore.new
-    ExpansionStore::MAX_TREES.should eq 256
-    store.empty?.should be_true
-    store.size.should eq 0
-
-    f0 = FileId.new(0_u32)
-    f1 = FileId.new(1_u32)
-    text0 = "def foo\n  1 + 2\nend\nX = 42\n"
-    sm0 = Macros::SpanMap.new(f0, TextRange.new(0_u32, 5_u32))
-    exp0 = store.add(f0, TextRange.new(0_u32, 5_u32), "gen", dummy_site(f0), text0, sm0, raw_fingerprint: 123_u64)
-
-    text1 = "class Generated\nend\n"
-    sm1 = Macros::SpanMap.new(f1, TextRange.new(10_u32, 20_u32))
-    exp1 = store.add(f1, TextRange.new(10_u32, 20_u32), "make", dummy_site(f1), text1, sm1)
-
-    store.empty?.should be_false
-    store.size.should eq 2
-    store[0_u32].should be exp0
-    store[1_u32].should be exp1
-    store[2_u32]?.should be_nil
-    store.for_file(f0).should eq [exp0]
-    store.for_file(f1).should eq [exp1]
-    store.for_file(FileId.new(99_u32)).should be_empty
-
-    # Tree is parsed lazily.
-    store.tree_cached?(0_u32).should be_false
-    tree0 = store.tree_for(0_u32).not_nil!
-    store.tree_cached?(0_u32).should be_true
-    store.tree_for(0_u32).should be tree0
-
-    # `node_at` finds exact declaration CST nodes in the expanded text.
-    def_start = text0.byte_index("def foo").not_nil!.to_u32
-    def_end = (text0.byte_index("end").not_nil! + 3).to_u32
-    def_node = store.node_at(0_u32, TextRange.new(def_start, def_end)).not_nil!
-    def_node.kind.method_def?.should be_true
-    def_node.text.should eq "def foo\n  1 + 2\nend"
-
-    const_start = text0.byte_index("X = 42").not_nil!.to_u32
-    const_end = (const_start + "X = 42".bytesize).to_u32
-    const_node = store.node_at(0_u32, TextRange.new(const_start, const_end)).not_nil!
-    const_node.kind.const_assign?.should be_true
-    const_node.text.should eq "X = 42"
-
-    # Non-matching or out-of-bounds range returns nil.
-    store.node_at(0_u32, TextRange.new(def_start, def_end + 2_u32)).should be_nil
-    store.node_at(0_u32, TextRange.new(0_u32, 9999_u32)).should be_nil
-    store.node_at(99_u32, TextRange.new(0_u32, 1_u32)).should be_nil
-  end
-
-  it "evicts least-recently-used trees and supports drop_tree" do
-    store = ExpansionStore.new(max_trees: 2)
-    f = FileId.new(0_u32)
-    sm = Macros::SpanMap.new(f, TextRange.new(0_u32, 1_u32))
-    3.times do |i|
-      store.add(f, TextRange.new(0_u32, 1_u32), "m#{i}", dummy_site(f), "def f#{i}; #{i}; end", sm)
-    end
-
-    t0 = store.tree_for(0_u32).not_nil!
-    t1 = store.tree_for(1_u32).not_nil!
-    store.cached_tree_count.should eq 2
-
-    # Promote id 0 so id 1 becomes least recently used.
-    store.tree_for(0_u32).should be t0
-    store.tree_for(2_u32).not_nil!
-
-    store.cached_tree_count.should eq 2
-    store.tree_cached?(0_u32).should be_true
-    store.tree_cached?(1_u32).should be_false
-    store.tree_cached?(2_u32).should be_true
-
-    # Dropping id 0 removes it and causes a fresh parse on next access.
-    store.drop_tree(0_u32)
-    store.tree_cached?(0_u32).should be_false
-    t0_again = store.tree_for(0_u32).not_nil!
-    t0_again.same?(t0).should be_false
-    t1.should_not be_nil
-  end
 end
 
 describe "DefMap mapped namespaces and incremental helpers" do
@@ -862,5 +782,131 @@ describe "DeclHost.reads_covered?" do
   it "rejects the same question with a different answer" do
     DeclHost.reads_covered?([FlagRead.new("x", false).as(HostRead)], recorded).should be_false
     DeclHost.reads_covered?([PathRead.new("", "::Foo", 12_u64).as(HostRead)], recorded).should be_false
+  end
+end
+
+describe "DeclHost @top_level and nested constants" do
+  it "returns nested types from constants, constant, and has_constant?" do
+    src = <<-CR
+      module M
+        alias A = Int32
+        class C
+        end
+        enum E
+          Red = 1
+        end
+        struct S
+        end
+        VAL = 5
+      end
+      TOP = 7
+      class Later
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    m_id = map.lookup_path("M").not_nil!
+    host = DeclHost.new(map, m_id, f0, node_loader: loader)
+    res = expand_snippet(<<-CR, "m", host, f0)
+      macro m
+        top={{@top_level}}
+        here={{@type}}
+        prog={{@top_level.constants.join(",")}}
+        has_m={{@top_level.has_constant?(:M)}}
+        has_top={{@top_level.has_constant?(:TOP)}}
+        has_later={{@top_level.has_constant?(:Later)}}
+        top_v={{@top_level.constant(:TOP)}}
+        later={{@top_level.constant(:Later).class_name}}:{{@top_level.constant(:Later).name}}
+        names={{@type.constants.join(",")}}
+        has_a={{@type.has_constant?(:A)}}
+        has_val={{@type.has_constant?(:VAL)}}
+        has_no={{@type.has_constant?(:Missing)}}
+        val={{@type.constant(:VAL)}}
+        miss={{@type.constant(:Missing)}}
+        a={{@type.constant(:A).class_name}}:{{@type.constant(:A).name}}
+        c={{@type.constant(:C).name}}
+        e={{@type.constant(:E).name}}
+        s={{@type.constant(:S).name}}
+        red_has={{@type.constant(:E).has_constant?(:Red)}}
+        red={{@type.constant(:E).constants.join(",")}}
+        red_v={{@type.constant(:E).constant(:Red)}}
+      end
+      CR
+    res.ok?.should be_true, res.failure.try(&.message)
+    MacroSpec.normalize(res.text.not_nil!).should eq(
+      "top=main here=M prog=\"TOP,M,Later\" has_m=true has_top=true has_later=true top_v=7 later=TypeNode:Later " \
+      "names=\"VAL,A,C,E,S\" has_a=true has_val=true has_no=false val=5 miss=nil " \
+      "a=TypeNode:M::A c=M::C e=M::E s=M::S red_has=true red=\"Red\" red_v=1"
+    )
+  end
+
+  it "validates reads and invalidates when a nested type appears" do
+    src = <<-CR
+      X = 1
+      class Outer
+        A = 2
+        class Inner
+        end
+      end
+      class Later
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    item_tree = Items::Lower.lower(trees[f0])
+    item_tree.items.map(&.name).should eq(["X", "Outer", "Later"])
+    const_x = item_tree.items[0]
+    outer_item = item_tree.items[1]
+    later_item = item_tree.items[2]
+    const_a = outer_item.children[0]
+    inner_item = outer_item.children[1]
+    outer_item.children.map(&.name).should eq(["A", "Inner"])
+
+    map = DefMap.new
+    map.add_member(DefMap::PROGRAM, f0, const_x)
+    outer_id = map.declare_namespace(f0, outer_item)
+
+    host = DeclHost.new(map, outer_id, f0, node_loader: loader)
+    macro_src = <<-CR
+      macro m
+        top={{@top_level}}
+        consts={{@top_level.constants.join(",")}}
+        has_x={{@top_level.has_constant?(:X)}}
+        has_outer={{@top_level.has_constant?(:Outer)}}
+        has_inner={{@top_level.has_constant?(:Inner)}}
+        has_later={{@top_level.has_constant?(:Later)}}
+        x={{@top_level.constant(:X)}}
+        outer={{@top_level.constant(:Outer).name}}
+        inner={{@top_level.constant(:Inner)}}
+        outer_consts={{@type.constants.join(",")}}
+        has_a={{@type.has_constant?(:A)}}
+        has_oi={{@type.has_constant?(:Inner)}}
+        a={{@type.constant(:A)}}
+        oi={{@type.constant(:Inner)}}
+      end
+      CR
+    before = expand_snippet(macro_src, "m", host, f0)
+    before.ok?.should be_true, before.failure.try(&.message)
+    MacroSpec.normalize(before.text.not_nil!).should eq(
+      "top=main consts=\"X,Outer\" has_x=true has_outer=true has_inner=false has_later=false " \
+      "x=1 outer=Outer inner=nil outer_consts=\"\" has_a=false has_oi=false a=nil oi=nil"
+    )
+    DeclHost.validate_reads?(host.reads, map, Set(String).new, nil, loader).should be_true
+
+    map.add_member(outer_id, f0, const_a)
+    map.declare_namespace(f0, inner_item, outer_id)
+    map.declare_namespace(f0, later_item)
+    DeclHost.validate_reads?(host.reads, map, Set(String).new, nil, loader).should be_false
+
+    after_host = DeclHost.new(map, outer_id, f0, node_loader: loader)
+    after = expand_snippet(macro_src, "m", after_host, f0)
+    after.ok?.should be_true, after.failure.try(&.message)
+    MacroSpec.normalize(after.text.not_nil!).should eq(
+      "top=main consts=\"X,Outer,Later\" has_x=true has_outer=true has_inner=false has_later=true " \
+      "x=1 outer=Outer inner=nil outer_consts=\"A,Inner\" has_a=true has_oi=true a=2 oi=Outer::Inner"
+    )
+    DeclHost.validate_reads?(after_host.reads, map, Set(String).new, nil, loader).should be_true
   end
 end

@@ -1,19 +1,11 @@
 require "../support/feature_client"
 require "../support/prelude"
 
-# Byte offset → LSP position. ASCII fixtures, so a byte is one UTF-16 code unit.
-private def lsp_pos(text : String, offset : Int32) : {line: Int32, character: Int32}
-  before = text[0, offset]
-  line = before.count('\n')
-  col = offset - (before.rindex('\n').try(&.+(1)) || 0)
-  {line: line, character: col}
-end
-
 # LSP range from *start_needle* through the end of *end_needle* (searched after the start).
-private def lsp_range_between(text : String, start_needle : String, end_needle : String) : JSON::Any
+private def text_range_between(text : String, start_needle : String, end_needle : String) : JSON::Any
   start_off = text.index!(start_needle)
   end_off = text.index!(end_needle, start_off) + end_needle.size
-  JSON.parse({start: lsp_pos(text, start_off), end: lsp_pos(text, end_off)}.to_json)
+  JSON.parse({start: text_pos(text, start_off), end: text_pos(text, end_off)}.to_json)
 end
 
 private def macro_hover(signature : String, returned : String, generator : String) : String
@@ -40,7 +32,7 @@ end
 private def complete_at(c : FeatureClient, uri : String, text : String, needle : String, shift = 0) : Array(JSON::Any)
   c.request("textDocument/completion", {
     textDocument: {uri: uri},
-    position:     lsp_pos(text, text.index!(needle) + shift),
+    position:     text_pos(text, text.index!(needle) + shift),
   })["items"].as_a
 end
 
@@ -55,7 +47,7 @@ end
 private def definitions_at(c : FeatureClient, uri : String, text : String, needle : String, shift = 0) : Array(JSON::Any)
   c.request("textDocument/definition", {
     textDocument: {uri: uri},
-    position:     lsp_pos(text, text.index!(needle) + shift),
+    position:     text_pos(text, text.index!(needle) + shift),
   }).as_a
 end
 
@@ -363,7 +355,7 @@ describe "inline macros and hooks" do
           "def App#post(path : String) : Int32", "Int32", "{% for %}"
         )
 
-        for_range = lsp_range_between(KEMAL_SRC, "{% for method", "{% end %}")
+        for_range = text_range_between(KEMAL_SRC, "{% for method", "{% end %}")
         get_defs = definitions_at(c, uri, KEMAL_SRC, "app.get(\"/x\")", 4)
         get_defs.size.should eq 1
         get_defs[0]["uri"].should eq uri
@@ -395,7 +387,7 @@ describe "inline macros and hooks" do
           "def get(path : String) : Int32", "Int32", "{% for %}"
         )
 
-        for_range = lsp_range_between(TOP_LEVEL_FOR, "{% for method", "{% end %}")
+        for_range = text_range_between(TOP_LEVEL_FOR, "{% for method", "{% end %}")
         defs = definitions_at(c, uri, TOP_LEVEL_FOR, "get(\"/x\")")
         defs.size.should eq 1
         defs[0]["uri"].should eq uri
@@ -421,14 +413,14 @@ describe "inline macros and hooks" do
         inserted = "marker = 1\n      "
         c.notify("textDocument/didChange", {
           textDocument:   {uri: uri, version: 2},
-          contentChanges: [{range: {start: lsp_pos(body, insert_at), end: lsp_pos(body, insert_at)}, text: inserted}],
+          contentChanges: [{range: {start: text_pos(body, insert_at), end: text_pos(body, insert_at)}, text: inserted}],
         })
 
         index.rebuilds.should eq initial_rebuilds
         index.def_map.should be map
 
         edited = c.server.vfs.file?(uri).not_nil!.text
-        marker_at = lsp_pos(edited, edited.index!("marker = 1"))
+        marker_at = text_pos(edited, edited.index!("marker = 1"))
         c.hover_at(uri, marker_at).not_nil!.should contain("marker : Int32")
 
         # Adding a word changes the inline-macro text. Early cutoff refuses
@@ -436,7 +428,7 @@ describe "inline macros and hooks" do
         close_at = edited.index!("]", edited.index!("%w[get post put]"))
         c.notify("textDocument/didChange", {
           textDocument:   {uri: uri, version: 3},
-          contentChanges: [{range: {start: lsp_pos(edited, close_at), end: lsp_pos(edited, close_at)}, text: " delete"}],
+          contentChanges: [{range: {start: text_pos(edited, close_at), end: text_pos(edited, close_at)}, text: " delete"}],
         })
 
         # `rebuilds` increments when the invalidated DefMap is built again.
@@ -565,7 +557,7 @@ describe "inline macros and hooks" do
         defs = definitions_at(c, uri, INHERITED_SRC, "s.from_base", 2)
         defs.size.should eq 1
         defs[0]["uri"].should eq uri
-        defs[0]["range"].should eq lsp_range_between(INHERITED_SRC, "class Sub < Base", "\nend")
+        defs[0]["range"].should eq text_range_between(INHERITED_SRC, "class Sub < Base", "\nend")
       end
     end
 
