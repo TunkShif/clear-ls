@@ -115,6 +115,25 @@ module ClearLS::Types
       intern(Ty.new(TyKind::Proc, args: params + [ret]))
     end
 
+    # Flattened, deduplicated union without ancestor or tuple merging, sorted
+    # alphabetically with `Nil` last (used when rebinding macro-level unions).
+    def raw_union(members : Enumerable(TyId)) : TyId
+      flat = [] of TyId
+      members.each do |m|
+        t = self[m]
+        case t.kind
+        when .union?                then t.args.each { |a| flat << a unless flat.includes?(a) }
+        when .no_return?, .pending? then next
+        when .unknown?              then return @unknown
+        else                             flat << m unless flat.includes?(m)
+        end
+      end
+      return @no_return if flat.empty?
+      return flat.first if flat.size == 1
+      flat.sort_by! { |id| {nil_type?(id) ? 1 : 0, to_s(id)} }
+      intern(Ty.new(TyKind::Union, args: flat))
+    end
+
     # Flattened, deduplicated, ordered union. Unknown absorbs everything
     # (an unknown member means we cannot list the alternatives), NoReturn
     # disappears.

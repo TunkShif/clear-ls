@@ -858,10 +858,17 @@ module ClearLS::Macros
       when "Generic"
         case name
         when "name"
+          return MacroIdV.new("::Pointer") if n.kind.pointer_type?
           base = n.named_child(0)
           return base ? convert(base) : NopV.new
         when "type_vars"
-          return ArrV.new(n.named_children[1..].map { |c| convert(c) })
+          if n.kind.pointer_type?
+            inner = n.named_child(0)
+            return ArrV.new(inner ? [convert(inner).as(Value)] : [] of Value)
+          end
+          params = n.field(Syntax::Field::Params)
+          children = params ? params.named_children : n.named_children[1..]
+          return ArrV.new(children.map { |c| convert(c) })
         end
       when "Union"
         if name == "types"

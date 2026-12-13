@@ -999,4 +999,85 @@ describe "IDE::MacroTypeRef declaration-time constant accumulation" do
     t3.to_s(inf3.binding_type(body3.bindings.select(&.name.== "b").last.id)).should eq "String"
     map.constant_values[{box_id, "COLUMNS"}].as(Macros::ArrV).elems.size.should eq 1
   end
+
+  # Composite TypeRef rebinding (#33).
+  it "rebinds UnionTypeRef without ancestor merging and instantiated DeclTypeRef with args" do
+    src = <<-CR
+      class Parent; end
+      class Child1 < Parent; end
+      class Child2 < Parent; end
+
+      class Box
+        STORED = [] of Nil
+
+        macro check_stored
+          {% u_pair = STORED[0] %}
+          {% u_nil = STORED[1] %}
+          {% g_arr = STORED[2] %}
+          {% if u_pair.union? && u_pair.union_types.size == 2 && !u_pair.nilable? &&
+                u_nil.union? && u_nil.nilable? &&
+                g_arr < Array && g_arr.type_vars.first == String &&
+                Nil.nilable? && Value.nilable? && Object.nilable? && !Int32.nilable? &&
+                Int32.union_types.size == 1 && Int32.union_types.first == Int32 %}
+            "all_ok"
+          {% else %}
+            1
+          {% end %}
+        end
+
+        def test_rebind
+          v = check_stored
+          v
+        end
+      end
+      CR
+
+    parser = Syntax::Parser.new
+    map = Semantics::DefMap.new
+    prelude = parser.parse(PRELUDE)
+    map.add_file(FileId.new(0), Items::Lower.lower(prelude))
+    tree = parser.parse(src)
+    map.add_file(FileId.new(1), Items::Lower.lower(tree))
+    trees = {0 => prelude, 1 => tree}
+
+    box_id = map.lookup_path("Box").not_nil!
+    c1_id = map.lookup_path("Child1").not_nil!
+    c2_id = map.lookup_path("Child2").not_nil!
+    int32_id = map.lookup_path("Int32").not_nil!
+    nil_id = map.lookup_path("Nil").not_nil!
+    arr_id = map.lookup_path("Array").not_nil!
+    str_id = map.lookup_path("String").not_nil!
+
+    dummy_host = Semantics::DeclHost.new(map, box_id, FileId.new(1))
+    u_pair = Semantics::UnionTypeRef.new(map, [
+      Semantics::DeclTypeRef.new(map, c1_id, false, dummy_host).as(Macros::TypeRef),
+      Semantics::DeclTypeRef.new(map, c2_id, false, dummy_host).as(Macros::TypeRef),
+    ], false, dummy_host)
+    u_nil = Semantics::UnionTypeRef.new(map, [
+      Semantics::DeclTypeRef.new(map, int32_id, false, dummy_host).as(Macros::TypeRef),
+      Semantics::DeclTypeRef.new(map, nil_id, false, dummy_host).as(Macros::TypeRef),
+    ], false, dummy_host)
+    g_arr = Semantics::DeclTypeRef.new(map, arr_id, false, dummy_host, [
+      Semantics::DeclTypeRef.new(map, str_id, false, dummy_host).as(Macros::TypeRef),
+    ])
+
+    map.constant_values[{box_id, "STORED"}] = Macros::ArrV.new([
+      Macros::TypeNodeV.new(u_pair).as(Macros::Value),
+      Macros::TypeNodeV.new(u_nil).as(Macros::Value),
+      Macros::TypeNodeV.new(g_arr).as(Macros::Value),
+    ], Macros::NilV.new)
+
+    table = Types::TypeTable.new(map)
+    node = tree.root.descendant(src.byte_index("def test_rebind").not_nil!.to_u32, src.byte_index("def test_rebind").not_nil!.to_u32 + 1).not_nil!
+    while !node.kind.method_def?
+      node = node.parent.not_nil!
+    end
+    body = HIR::LowerBody.lower(node)
+    ctx = Types::DefContext.new(box_id, table.named(box_id), map[box_id].type_params)
+    inf = Types::Infer.new(body, ctx, table)
+    inf.macro_expander = spec_expander(trees, table, map, Set(String).new)
+    inf.file = FileId.new(1)
+    inf.with_tree(tree).run
+    table.to_s(inf.binding_type(body.bindings.select(&.name.== "v").last.id)).should eq "String"
+  end
 end

@@ -68,8 +68,7 @@ module ClearLS
           Macros::MacroIdV.new(type_name(named_bool(named, "generic_args", default: true)))
         when "<", "<=", ">", ">="
           other = type_arg(args.first?) || return nil
-          ord = subtype_order(other) || return nil
-          Macros::BoolV.new(ord != 2 && (method == "<" ? ord == -1 : method == "<=" ? ord <= 0 : method == ">" ? ord == 1 : ord >= 0))
+          compare_subtype(other, method)
         when "type_vars"
           type_vars
         when "instance"
@@ -91,12 +90,14 @@ module ClearLS
         when "union?"
           Macros::BoolV.new(@table[@ty].kind.union?)
         when "nilable?"
-          t = @table[@ty]
-          Macros::BoolV.new(t.kind.union? && t.args.any? { |a| @table.nil_type?(a) })
+          Macros::BoolV.new(nilable_ty?(@ty))
         when "union_types"
           t = @table[@ty]
-          return nil unless t.kind.union?
-          Macros::ArrV.new(t.args.map { |a| tref(a).as(V) })
+          if t.kind.union?
+            Macros::ArrV.new(t.args.map { |a| tref(a).as(V) })
+          else
+            Macros::ArrV.new([tref(@ty).as(V)])
+          end
         when "superclass"
           id = def_id || return nil
           sup = @def_map.superclass(id)
@@ -192,13 +193,8 @@ module ClearLS
       ) : Macros::Value
         case val
         when Macros::TypeNodeV
-          case ref = val.ref
-          when Semantics::DeclTypeRef
-            ty = bare(table, def_map, ref.id)
-            ty = table.metaclass(ty) if ref.metaclass?
+          if ty = rebind_type_ref(val.ref, table, def_map)
             Macros::TypeNodeV.new(new(table, def_map, node_loader, ty))
-          when Semantics::ParamTypeRef
-            Macros::TypeNodeV.new(new(table, def_map, node_loader, table.type_param(ref.name)))
           else
             val
           end
@@ -254,6 +250,39 @@ module ClearLS
           interp_v.not_nil!
         else
           val
+        end
+      end
+
+      private def self.rebind_type_ref(
+        ref : Macros::TypeRef,
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+      ) : TId?
+        case ref
+        when Semantics::DeclTypeRef
+          ty = if args = ref.type_args
+                 bound = [] of TId
+                 args.each do |a|
+                   b = rebind_type_ref(a, table, def_map) || return nil
+                   bound << b
+                 end
+                 table.named(ref.id, bound)
+               else
+                 bare(table, def_map, ref.id)
+               end
+          ref.metaclass? ? table.metaclass(ty) : ty
+        when Semantics::UnionTypeRef
+          members = [] of TId
+          ref.members.each do |m|
+            b = rebind_type_ref(m, table, def_map) || return nil
+            members << b
+          end
+          ty = table.raw_union(members)
+          ref.metaclass? ? table.metaclass(ty) : ty
+        when Semantics::ParamTypeRef
+          table.type_param(ref.name)
+        else
+          nil
         end
       end
 
@@ -358,20 +387,101 @@ module ClearLS
         @table[@ty].def_id
       end
 
-      # -1 self < other, 0 equal, 1 self > other, 2 unrelated; nil when
-      # either side has no DefMap type (union, tuple, type param).
-      private def subtype_order(other : MacroTypeRef) : Int32?
-        a, b = def_id, other.ty_def_id
-        return nil unless a && b
-        if a == b
-          0
-        elsif @def_map.ancestors(a).includes?(b)
-          -1
-        elsif @def_map.ancestors(b).includes?(a)
-          1
-        else
-          2
+      private def uninstantiated_named?(ty : TId) : Bool
+        t = @table[ty]
+        return false unless t.kind.named?
+        id = t.def_id || return false
+        return true if t.args.empty?
+        params = @def_map[id].type_params
+        return false unless t.args.size == params.size
+        t.args.zip(params).all? do |a, p|
+          at = @table[a]
+          at.kind.type_param? && at.param == p
         end
+      end
+
+      private def nilable_ty?(ty : TId) : Bool
+        t = @table[ty]
+        case t.kind
+        when .metaclass?
+          false
+        when .union?
+          t.args.any? { |a| nilable_ty?(a) }
+        when .named?
+          return true if @table.nil_type?(ty)
+          if (id = t.def_id) && uninstantiated_named?(ty)
+            Semantics::DeclTypeRef.nilable?(@def_map, id, false)
+          else
+            false
+          end
+        else
+          false
+        end
+      end
+
+      private def compare_subtype(other : MacroTypeRef, method : String) : Macros::BoolV?
+        case method
+        when "<"
+          return Macros::BoolV.new(false) if @ty == other.ty
+          imp = implements_ty?(@ty, other.ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        when "<="
+          imp = implements_ty?(@ty, other.ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        when ">"
+          return Macros::BoolV.new(false) if @ty == other.ty
+          imp = implements_ty?(other.ty, @ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        when ">="
+          imp = implements_ty?(other.ty, @ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        else
+          nil
+        end
+      end
+
+      private def implements_ty?(sub : TId, sup : TId) : Bool?
+        return true if sub == sup
+        tsub = @table[sub]
+        tsup = @table[sup]
+
+        return nil if tsub.kind.metaclass? || tsup.kind.metaclass?
+
+        if tsub.kind.union?
+          tsub.args.each do |m|
+            r = implements_ty?(m, sup)
+            return nil if r.nil?
+            return false unless r
+          end
+          return true
+        end
+
+        if tsup.kind.union?
+          saw_nil = false
+          tsup.args.each do |m|
+            r = implements_ty?(sub, m)
+            return true if r == true
+            saw_nil = true if r.nil?
+          end
+          return saw_nil ? nil : false
+        end
+
+        if tsub.kind.named? && tsup.kind.named?
+          a = tsub.def_id || return nil
+          b = tsup.def_id || return nil
+          if uninstantiated_named?(sup)
+            return true if a == b
+            return @def_map.ancestors(a).includes?(b)
+          else
+            if a == b
+              return false if uninstantiated_named?(sub)
+              return sub == sup
+            end
+            return @def_map.ancestors(a).includes?(b) ? nil : false
+          end
+        end
+
+        nil
       end
 
       protected def ty_def_id : Semantics::TypeId?

@@ -191,7 +191,17 @@ changing it. Grammar quirks are in
   `DeclTypeRef#call` so stored `TypeNodeV`s log reads on the running
   expansion, exclude mutating expansions from `ExpansionCache` and
   `try_update_in_place`, and keep expression-macro mutations local via
-  `ConstantStager`.
+  `MacroTypeRef` (`ConstantStager`) and `TypeTable#raw_union` so macro-level
+  unions do not ancestor-merge.
+- **Composite `DeclTypeRef` / `UnionTypeRef` cache soundness.** `TypeMetaRead`
+  is keyed only by base `(type_name, metaclass, query, arg)`, never by generic
+  arguments. Pure queries on instantiated `DeclTypeRef` (`@type_args != nil`,
+  such as `name` and `type_vars`) and `type_vars` on metaclasses must **not**
+  emit `TypeMetaRead`s (they are already covered by the `PathRead` or constant
+  `value_digest` that produced the ref); emitting a base-keyed `TypeMetaRead`
+  causes spurious cache misses in `DeclHost.validate_reads?`. Also check
+  `uninstantiated_named?` in `IDE::MacroTypeRef` because `MacroTypeRef.normalize`
+  populates `TypeParam`s on bare generics (`Array` → `Array(T)`).
 - **`CompilerFacts.filter_source_defs` guardrails.** Never drop a method
   fact when its file's `ItemTree` had parse recovery (`tree.recovered`) or
   when the fact's byte offset falls inside any `MacroCall` (including

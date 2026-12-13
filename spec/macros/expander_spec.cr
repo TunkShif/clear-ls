@@ -1532,3 +1532,50 @@ describe "Macros::Value primitives & HashLiteral#clear" do
     arr.elems.size.should eq 2
   end
 end
+
+# Generic/Metaclass/Pointer AST node parity (#33).
+describe "Macro AST Generic/Metaclass/Pointer node parity" do
+  it "unwraps Generic#type_vars, maps pointer_type and class_type, and resolves decl.type" do
+    src = <<-CR
+      macro inspect_decl(decl)
+        cls={{ decl.type.class_name }}
+        {% if decl.type.is_a?(Generic) %}
+          gname={{ decl.type.name }}
+          tv_count={{ decl.type.type_vars.size }}
+          tv0={{ decl.type.type_vars.first.class_name }}:{{ decl.type.type_vars.first }}
+        {% end %}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Array(String))")).should eq(
+      "cls=Generic gname=Array tv_count=1 tv0=Path:String"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Hash(String, Int32))")).should eq(
+      "cls=Generic gname=Hash tv_count=2 tv0=Path:String"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Int32*)")).should eq(
+      "cls=Generic gname=::Pointer tv_count=1 tv0=Path:Int32"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Foo.class)")).should eq(
+      "cls=Metaclass"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : (Int32 | String).class)")).should eq(
+      "cls=Metaclass"
+    )
+  end
+
+  it "passes pointer_type and class_type decl.type through .resolve to the host" do
+    host = ValuePathHost.new({
+      "Int32*"                 => Macros::StrV.new("resolved_ptr").as(Macros::Value),
+      "Foo.class"              => Macros::StrV.new("resolved_meta").as(Macros::Value),
+      "(Int32 | String).class" => Macros::StrV.new("resolved_umeta").as(Macros::Value),
+    })
+    src = <<-CR
+      macro res_decl(decl)
+        {{ decl.type.resolve }}
+      end
+      CR
+    MacroSpec.expand!(src, "res_decl(x : Int32*)", host: host).strip.should eq %("resolved_ptr")
+    MacroSpec.expand!(src, "res_decl(x : Foo.class)", host: host).strip.should eq %("resolved_meta")
+    MacroSpec.expand!(src, "res_decl(x : (Int32 | String).class)", host: host).strip.should eq %("resolved_umeta")
+  end
+end

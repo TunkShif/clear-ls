@@ -4187,3 +4187,156 @@ describe "compile-time constant container mutation persistence" do
     map_i.constant_values.empty?.should be_true
   end
 end
+
+# Composite type resolution (#33).
+describe "nilable, union, alias, and instantiated generic resolution" do
+  it "expands Lucky param declarations with nilable primitives and generic arrays" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Object; end
+      struct Value < Object; end
+      struct Nil < Value; end
+      struct Int64 < Value; end
+      class String; end
+      class Array(T); end
+
+      class Action
+        macro param(decl)
+          {% is_nilable = decl.type.resolve.nilable? %}
+          {% base_type = is_nilable ? decl.type.types.first : decl.type %}
+          {% is_array = base_type.is_a?(Generic) %}
+          {% elem = is_array ? base_type.type_vars.first : base_type %}
+          def {{ decl.var }} : {{ decl.type }}
+            {% if is_nilable %}nil{% else %}raise ""{% end %}
+          end
+          def elem_{{ decl.var }} : {{ elem }}
+            raise ""
+          end
+        end
+
+        param page : Int64?
+        param tags : Array(String)?
+        param name : String
+      end
+      CR
+
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    page = mem(map, "Action", "page").first
+    page.item.signature.not_nil!.return_type.should eq "Int64?"
+    tags = mem(map, "Action", "tags").first
+    tags.item.signature.not_nil!.return_type.should eq "Array(String)?"
+    elem_tags = mem(map, "Action", "elem_tags").first
+    elem_tags.item.signature.not_nil!.return_type.should eq "String"
+    name = mem(map, "Action", "name").first
+    name.item.signature.not_nil!.return_type.should eq "String"
+    map.stats.failed.should eq 0
+  end
+
+  it "expands Avram add chains (nilable? -> union_types -> < Array -> type_vars.first)" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Object; end
+      struct Value < Object; end
+      struct Nil < Value; end
+      struct Int32 < Value; end
+      class String; end
+      class Array(T); end
+
+      class AlterTable
+        macro add(type_decl)
+          {% type = type_decl.type.resolve %}
+          {% nilable = false %}
+          {% array = false %}
+          {% if type.nilable? %}
+            {% type = type.union_types.reject(&.==(Nil)).first %}
+            {% nilable = true %}
+          {% end %}
+          {% if type < Array %}
+            {% type = type.type_vars.first %}
+            {% array = true %}
+          {% end %}
+          def col_{{ type_decl.var }}_info : String
+            "{{ type.name }}|nilable={{ nilable }}|array={{ array }}"
+          end
+        end
+
+        add tags : Array(String)?
+        add count : Int32?
+        add title : String
+      end
+      CR
+
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "AlterTable", "col_tags_info").size.should eq 1
+    mem(map, "AlterTable", "col_count_info").size.should eq 1
+    mem(map, "AlterTable", "col_title_info").size.should eq 1
+    exp_tags = map.expansions.expansions.find { |e| e.text.includes?("col_tags_info") }.not_nil!
+    exp_tags.text.should contain("String|nilable=true|array=true")
+    exp_count = map.expansions.expansions.find { |e| e.text.includes?("col_count_info") }.not_nil!
+    exp_count.text.should contain("Int32|nilable=true|array=false")
+    exp_title = map.expansions.expansions.find { |e| e.text.includes?("col_title_info") }.not_nil!
+    exp_title.text.should contain("String|nilable=false|array=false")
+    map.stats.failed.should eq 0
+  end
+
+  it "expands union/recursive aliases and invalidates ExpansionCache when alias target changes" do
+    alias_path = "/proj/types.cr"
+    main_path = "/proj/main.cr"
+    alias_src1 = <<-CR
+      class Object; end
+      struct Value < Object; end
+      struct Nil < Value; end
+      struct Int32 < Value; end
+      struct Bool < Value; end
+      class String; end
+      class Array(T); end
+      alias JsonVal = String | Int32 | Nil
+      alias Int32Array = Int32? | Array(Int32Array)
+      CR
+    alias_src2 = alias_src1.sub("alias JsonVal = String | Int32 | Nil", "alias JsonVal = String | Bool | Nil")
+    main_src = <<-CR
+      require "./types"
+
+      class Handler
+        macro emit_union(u)
+          {% resolved = u.resolve %}
+          {% if resolved.nilable? %}
+            {% for t in resolved.union_types %}
+              {% if t != Nil %}
+                def handle_{{ t.name.downcase }}(v : {{ t }}); end
+              {% end %}
+            {% end %}
+          {% end %}
+        end
+
+        macro emit_rec
+          {% if Int32Array.resolve.nilable? %}
+            {% for t in Int32Array.resolve.union_types %}
+              {% if t == Int32 %}
+                def rec_int; end
+              {% elsif t != Nil %}
+                def rec_arr; end
+              {% end %}
+            {% end %}
+          {% end %}
+        end
+
+        emit_union(JsonVal)
+        emit_rec
+      end
+      CR
+
+    cache = ExpansionCache.new
+    map1, _, _, _ = build_in_memory({alias_path => alias_src1, main_path => main_src}, [main_path], cache: cache)
+    mem(map1, "Handler", "handle_int32").size.should eq 1
+    mem(map1, "Handler", "handle_string").size.should eq 1
+    mem(map1, "Handler", "rec_int").size.should eq 1
+    mem(map1, "Handler", "rec_arr").size.should eq 1
+
+    # Editing alias target in types.cr must invalidate PathRead and re-expand Handler
+    map2, _, _, _ = build_in_memory({alias_path => alias_src2, main_path => main_src}, [main_path], cache: cache)
+    mem(map2, "Handler", "handle_int32").should be_empty
+    mem(map2, "Handler", "handle_bool").size.should eq 1
+    mem(map2, "Handler", "handle_string").size.should eq 1
+  end
+end

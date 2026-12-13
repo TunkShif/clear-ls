@@ -69,10 +69,12 @@ module ClearLS::Macros
         NodeV.new(node, @host.local?(name) ? "Var" : "Call")
       when .constant?
         NodeV.new(node, "Path")
-      when .generic_instance_type?
+      when .generic_instance_type?, .generic_type?, .pointer_type?
         NodeV.new(node, "Generic")
       when .union_type?, .nilable_type?, .nilable_constant?
         NodeV.new(node, "Union")
+      when .class_type?
+        NodeV.new(node, "Metaclass")
       when .proc_type?
         NodeV.new(node, "ProcNotation")
       when .call?, .index_call?, .implicit_object_call?, .assign_call?

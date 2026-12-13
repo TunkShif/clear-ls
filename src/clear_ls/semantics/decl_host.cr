@@ -1,5 +1,6 @@
 require "./def_map"
 require "./host_read"
+require "./decl_type_expr"
 require "../macros/interpreter"
 require "../base/stable_hash"
 require "../syntax/tree"
@@ -141,6 +142,109 @@ module ClearLS::Semantics
       case method
       when "name"
         Macros::MacroIdV.new(@name)
+      when "union?", "nilable?"
+        Macros::BoolV.new(false)
+      when "union_types"
+        Macros::ArrV.new([Macros::TypeNodeV.new(self).as(Macros::Value)])
+      when "<", "<=", ">", ">="
+        other = args.first?.as?(Macros::TypeNodeV).try(&.ref) || return nil
+        if host = interp.host.as?(DeclHost)
+          DeclTypeRef.compare_subtype(host, host.def_map, self, other, method)
+        elsif other == self
+          Macros::BoolV.new(method == "<=" || method == ">=")
+        else
+          nil
+        end
+      else
+        nil
+      end
+    end
+  end
+
+  # Declaration-time `Macros::TypeRef` for union types (`A | B`, `T?`).
+  # Reflection beyond `union?`, `union_types`, `nilable?`, `name`, `type_vars`,
+  # `class`/`instance`, type-kind predicates, and `<`/`<=`/`>`/`>=` fails closed.
+  class UnionTypeRef < Macros::TypeRef
+    alias V = Macros::Value
+
+    getter def_map : DefMap
+    getter members : Array(Macros::TypeRef)
+    getter? metaclass : Bool
+    @host : DeclHost
+
+    def initialize(@def_map : DefMap, @members : Array(Macros::TypeRef), @metaclass : Bool, @host : DeclHost)
+    end
+
+    def write_to_s(io : IO, *, skip_union_parens : Bool = false) : Nil
+      if @metaclass
+        io << '('
+        @members.each_with_index do |m, i|
+          io << " | " if i > 0
+          m.to_s(io)
+        end
+        io << ").class"
+      else
+        io << '(' unless skip_union_parens
+        @members.each_with_index do |m, i|
+          io << " | " if i > 0
+          m.to_s(io)
+        end
+        io << ')' unless skip_union_parens
+      end
+    end
+
+    def to_s(io : IO) : Nil
+      write_to_s(io)
+    end
+
+    def ==(other : Macros::TypeRef) : Bool
+      other.is_a?(UnionTypeRef) && other.metaclass? == @metaclass &&
+        other.members.size == @members.size &&
+        other.members.zip(@members).all? { |a, b| a == b }
+    end
+
+    def call(
+      method : String,
+      args : Array(V),
+      named : Array(Macros::NamedV),
+      block : Macros::CallBlock?,
+      interp : Macros::Interpreter,
+    ) : V?
+      host = interp.host.as?(DeclHost) || @host
+      case method
+      when "name"
+        Macros::MacroIdV.new(to_s)
+      when "union?"
+        Macros::BoolV.new(!@metaclass)
+      when "nilable?"
+        return Macros::BoolV.new(false) if @metaclass
+        if @members.any? { |m| m.is_a?(DeclTypeRef) && !m.metaclass? && m.type_args.nil? && @def_map[m.id].full_name == "Nil" }
+          return Macros::BoolV.new(true)
+        end
+        @members.each do |m|
+          next unless m.is_a?(DeclTypeRef) && !m.metaclass? && m.type_args.nil?
+          val = DeclTypeRef.nilable?(@def_map, m.id, false)
+          host.reads << TypeMetaRead.new(@def_map[m.id].full_name, false, "nilable?", nil, DeclTypeRef.digest_bool(@def_map, m.id, "nilable?", val))
+          return Macros::BoolV.new(true) if val
+        end
+        Macros::BoolV.new(false)
+      when "union_types"
+        if @metaclass
+          Macros::ArrV.new([Macros::TypeNodeV.new(self).as(V)])
+        else
+          Macros::ArrV.new(@members.map { |m| Macros::TypeNodeV.new(m).as(V) })
+        end
+      when "type_vars"
+        Macros::ArrV.new([] of V)
+      when "class"
+        Macros::TypeNodeV.new(@metaclass ? self : UnionTypeRef.new(@def_map, @members, true, host))
+      when "instance"
+        Macros::TypeNodeV.new(@metaclass ? UnionTypeRef.new(@def_map, @members, false, host) : self)
+      when "class?", "struct?", "module?", "enum?", "abstract?", "private?", "generic?"
+        Macros::BoolV.new(false)
+      when "<", "<=", ">", ">="
+        other = args.first?.as?(Macros::TypeNodeV).try(&.ref) || return nil
+        DeclTypeRef.compare_subtype(host, @def_map, self, other, method)
       else
         nil
       end
@@ -156,18 +260,43 @@ module ClearLS::Semantics
     getter def_map : DefMap
     getter id : TypeId
     getter? metaclass : Bool
+    getter type_args : Array(Macros::TypeRef)?
     @host : DeclHost
     @ann_parser : Syntax::Parser? = nil
 
-    def initialize(@def_map : DefMap, @id : TypeId, @metaclass : Bool, @host : DeclHost)
+    def initialize(@def_map : DefMap, @id : TypeId, @metaclass : Bool, @host : DeclHost, @type_args : Array(Macros::TypeRef)? = nil)
+    end
+
+    def write_to_s(io : IO, *, skip_union_parens : Bool = false) : Nil
+      if args = @type_args
+        io << @def_map[@id].full_name << '('
+        args.each_with_index do |arg, i|
+          io << ", " if i > 0
+          case arg
+          when UnionTypeRef
+            arg.write_to_s(io, skip_union_parens: true)
+          when DeclTypeRef
+            arg.write_to_s(io, skip_union_parens: true)
+          else
+            arg.to_s(io)
+          end
+        end
+        io << ')'
+        io << ".class" if @metaclass
+      else
+        DeclTypeRef.write_type_name(@def_map, @id, @metaclass, true, io)
+      end
     end
 
     def to_s(io : IO) : Nil
-      DeclTypeRef.write_type_name(@def_map, @id, @metaclass, true, io)
+      write_to_s(io)
     end
 
     def ==(other : Macros::TypeRef) : Bool
-      other.is_a?(DeclTypeRef) && other.id == @id && other.metaclass? == @metaclass
+      return false unless other.is_a?(DeclTypeRef) && other.id == @id && other.metaclass? == @metaclass
+      a, b = @type_args, other.type_args
+      return a.nil? && b.nil? if a.nil? || b.nil?
+      a.size == b.size && a.zip(b).all? { |x, y| x == y }
     end
 
     def call(
@@ -181,24 +310,49 @@ module ClearLS::Semantics
       case method
       when "name"
         generic_args = named_bool(named, "generic_args", default: true)
-        res = DeclTypeRef.type_name(@def_map, @id, @metaclass, generic_args)
-        record(host, "name", generic_args ? "true" : "false", DeclTypeRef.digest_string(@def_map, @id, "name", res))
-        Macros::MacroIdV.new(res)
+        if @type_args
+          Macros::MacroIdV.new(@metaclass || generic_args ? to_s : @def_map[@id].full_name)
+        else
+          res = DeclTypeRef.type_name(@def_map, @id, @metaclass, generic_args)
+          record(host, "name", generic_args ? "true" : "false", DeclTypeRef.digest_string(@def_map, @id, "name", res))
+          Macros::MacroIdV.new(res)
+        end
       when "<", "<=", ">", ">="
-        other = type_arg(args.first?) || return nil
-        ord = DeclTypeRef.subtype_order(@def_map, @id, other.id)
-        record(host, "subtype_order", @def_map[other.id].full_name, DeclTypeRef.digest_subtype_order(@def_map, @id, other.id, ord))
-        Macros::BoolV.new(ord != 2 && (method == "<" ? ord == -1 : method == "<=" ? ord <= 0 : method == ">" ? ord == 1 : ord >= 0))
+        other = args.first?.as?(Macros::TypeNodeV).try(&.ref) || return nil
+        DeclTypeRef.compare_subtype(host, @def_map, self, other, method)
       when "type_vars"
-        params = @def_map[@id].type_params
-        record(host, "type_vars", nil, DeclTypeRef.digest_strings(@def_map, @id, "type_vars", params))
-        Macros::ArrV.new(params.map { |p| Macros::TypeNodeV.new(ParamTypeRef.new(p)).as(V) })
+        if @metaclass
+          Macros::ArrV.new([] of V)
+        elsif ta = @type_args
+          Macros::ArrV.new(ta.map { |a| Macros::TypeNodeV.new(a).as(V) })
+        else
+          params = @def_map[@id].type_params
+          record(host, "type_vars", nil, DeclTypeRef.digest_strings(@def_map, @id, "type_vars", params))
+          Macros::ArrV.new(params.map { |p| Macros::TypeNodeV.new(ParamTypeRef.new(p)).as(V) })
+        end
       when "instance"
-        record(host, "instance", nil, DeclTypeRef.digest_bool(@def_map, @id, "instance", @metaclass))
-        tref(host, @id, metaclass: false)
+        if @type_args
+          Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, @id, false, host, @type_args))
+        else
+          record(host, "instance", nil, DeclTypeRef.digest_bool(@def_map, @id, "instance", @metaclass))
+          tref(host, @id, metaclass: false)
+        end
       when "class"
-        record(host, "class", nil, DeclTypeRef.digest_bool(@def_map, @id, "class", @metaclass))
-        tref(host, @id, metaclass: true)
+        if @type_args
+          Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, @id, true, host, @type_args))
+        else
+          record(host, "class", nil, DeclTypeRef.digest_bool(@def_map, @id, "class", @metaclass))
+          tref(host, @id, metaclass: true)
+        end
+      when "union?"
+        Macros::BoolV.new(false)
+      when "union_types"
+        Macros::ArrV.new([Macros::TypeNodeV.new(self).as(V)])
+      when "nilable?"
+        return Macros::BoolV.new(false) if @metaclass || @type_args
+        val = DeclTypeRef.nilable?(@def_map, @id, false)
+        record(host, "nilable?", nil, DeclTypeRef.digest_bool(@def_map, @id, "nilable?", val))
+        Macros::BoolV.new(val)
       when "abstract?"
         val = @def_map.abstract?(@id)
         record(host, "abstract?", nil, DeclTypeRef.digest_bool(@def_map, @id, "abstract?", val))
@@ -216,10 +370,12 @@ module ClearLS::Semantics
         record(host, "generic?", nil, DeclTypeRef.digest_bool(@def_map, @id, "generic?", val))
         Macros::BoolV.new(val)
       when "superclass"
+        return nil if @type_args
         sup = @def_map.superclass(@id)
         record(host, "superclass", nil, DeclTypeRef.digest_type_id_opt(@def_map, @id, "superclass", sup))
         sup ? tref(host, sup) : Macros::NilV.new
       when "ancestors"
+        return nil if @type_args
         ancs = @def_map.ancestors(@id).reject { |a| a == @id }
         record(host, "ancestors", nil, DeclTypeRef.digest_type_ids(@def_map, @id, "ancestors", ancs))
         Macros::ArrV.new(ancs.map { |a| tref(host, a).as(V) })
@@ -252,22 +408,27 @@ module ClearLS::Semantics
         else                    Macros::NilV.new
         end
       when "subclasses", "all_subclasses"
+        return nil if @type_args
         ids = DeclTypeRef.subclass_ids(@def_map, @id, all: method == "all_subclasses")
         record(host, method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
         Macros::ArrV.new(ids.map { |s| tref(host, s).as(V) })
       when "includers", "all_includers"
+        return nil if @type_args
         ids = DeclTypeRef.includer_ids(@def_map, @id, all: method == "all_includers")
         record(host, method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
         Macros::ArrV.new(ids.map { |s| tref(host, s).as(V) })
       when "annotation"
-        t = type_arg(args.first?) || return nil
+        t = type_arg(args.first?)
+        return nil unless t && t.type_args.nil?
         parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, t.id, parser)
         record(host, "annotation", @def_map[t.id].full_name, DeclTypeRef.digest_annotation_opt(@def_map, @id, t.id, nodes.first?))
         (a = nodes.first?) ? Macros::NodeV.new(a, "Annotation") : Macros::NilV.new
       when "annotations"
         match_id = if a = args.first?
-                     (t = type_arg(a)) ? t.id : return nil
+                     t = type_arg(a)
+                     return nil unless t && t.type_args.nil?
+                     t.id
                    end
         parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, match_id, parser)
@@ -335,6 +496,110 @@ module ClearLS::Semantics
         1
       else
         2
+      end
+    end
+
+    def self.nilable?(def_map : DefMap, id : TypeId, metaclass : Bool) : Bool
+      return false if metaclass
+      if def_map[id].kind.alias?
+        expanded = DeclTypeExpr.expand_alias(def_map, id)
+        return expanded ? expanded.nilable?(def_map) : false
+      end
+      nil_id = def_map.program.types["Nil"]? || return false
+      id == nil_id || def_map.ancestors(nil_id).includes?(id)
+    end
+
+    def self.compare_subtype(
+      host : DeclHost,
+      def_map : DefMap,
+      lhs : Macros::TypeRef,
+      rhs : Macros::TypeRef,
+      method : String,
+    ) : Macros::BoolV?
+      case method
+      when "<"
+        return Macros::BoolV.new(false) if lhs == rhs
+        imp = implements?(host, def_map, lhs, rhs)
+        imp.nil? ? nil : Macros::BoolV.new(imp)
+      when "<="
+        imp = implements?(host, def_map, lhs, rhs)
+        imp.nil? ? nil : Macros::BoolV.new(imp)
+      when ">"
+        return Macros::BoolV.new(false) if lhs == rhs
+        imp = implements?(host, def_map, rhs, lhs)
+        imp.nil? ? nil : Macros::BoolV.new(imp)
+      when ">="
+        imp = implements?(host, def_map, rhs, lhs)
+        imp.nil? ? nil : Macros::BoolV.new(imp)
+      else
+        nil
+      end
+    end
+
+    def self.implements?(
+      host : DeclHost,
+      def_map : DefMap,
+      sub : Macros::TypeRef,
+      sup : Macros::TypeRef,
+    ) : Bool?
+      return true if sub == sup
+
+      sub_meta = metaclass_ref?(sub)
+      sup_meta = metaclass_ref?(sup)
+      if sub_meta || sup_meta
+        if sub.is_a?(DeclTypeRef) && sup.is_a?(DeclTypeRef) &&
+           sub.metaclass? == sup.metaclass? && sub.type_args.nil? && sup.type_args.nil?
+          ord = subtype_order(def_map, sub.id, sup.id)
+          host.reads << TypeMetaRead.new(def_map[sub.id].full_name, sub.metaclass?, "subtype_order", def_map[sup.id].full_name, digest_subtype_order(def_map, sub.id, sup.id, ord))
+          return ord == -1 || ord == 0
+        end
+        return nil
+      end
+
+      if sub.is_a?(UnionTypeRef)
+        sub.members.each do |m|
+          r = implements?(host, def_map, m, sup)
+          return nil if r.nil?
+          return false unless r
+        end
+        return true
+      end
+
+      if sup.is_a?(UnionTypeRef)
+        saw_nil = false
+        sup.members.each do |m|
+          r = implements?(host, def_map, sub, m)
+          return true if r == true
+          saw_nil = true if r.nil?
+        end
+        return saw_nil ? nil : false
+      end
+
+      if sub.is_a?(DeclTypeRef) && sup.is_a?(DeclTypeRef)
+        if sup.type_args.nil?
+          return true if sub.id == sup.id
+          ord = subtype_order(def_map, sub.id, sup.id)
+          host.reads << TypeMetaRead.new(def_map[sub.id].full_name, false, "subtype_order", def_map[sup.id].full_name, digest_subtype_order(def_map, sub.id, sup.id, ord))
+          return ord == -1 || ord == 0
+        else
+          if sub.id == sup.id
+            return false if sub.type_args.nil?
+            return sub == sup
+          end
+          ord = subtype_order(def_map, sub.id, sup.id)
+          host.reads << TypeMetaRead.new(def_map[sub.id].full_name, false, "subtype_order", def_map[sup.id].full_name, digest_subtype_order(def_map, sub.id, sup.id, ord))
+          return ord == -1 ? nil : false
+        end
+      end
+
+      nil
+    end
+
+    private def self.metaclass_ref?(ref : Macros::TypeRef) : Bool
+      case ref
+      when DeclTypeRef  then ref.metaclass?
+      when UnionTypeRef then ref.metaclass?
+      else                   false
       end
     end
 
@@ -670,6 +935,8 @@ module ClearLS::Semantics
         digest_bool(def_map, type_id, query, metaclass)
       when "abstract?"
         digest_bool(def_map, type_id, "abstract?", def_map.abstract?(type_id))
+      when "nilable?"
+        digest_bool(def_map, type_id, "nilable?", nilable?(def_map, type_id, metaclass))
       when "class?", "struct?", "module?", "enum?"
         digest_bool(def_map, type_id, query, kind_match?(def_map, type_id, query))
       when "private?"
@@ -845,11 +1112,11 @@ module ClearLS::Semantics
       cur
     end
 
-    # Resolves a type path from *scope* in *def_map*, rejecting nilable/pointer
-    # syntax that `DefMap.strip_generics` would otherwise silently drop.
+    # Resolves a type path from *scope* in *def_map*, rejecting composite/nilable/
+    # pointer syntax that `DefMap.strip_generics` would otherwise silently drop.
     def self.resolve_type(def_map : DefMap, text : String, scope : TypeId) : TypeId?
       t = text.strip
-      return nil if t.empty? || t.ends_with?('?') || t.ends_with?('*')
+      return nil if t.empty? || t.ends_with?('?') || t.ends_with?('*') || t.includes?('|')
       def_map.lookup_path(t, scope)
     end
 
@@ -897,39 +1164,38 @@ module ClearLS::Semantics
       host : DeclHost?,
     ) : {Macros::TypeRef | Macros::Value | Syntax::Node | Nil, UInt64}
       t = text.strip
-      return {nil, 0_u64} if t.empty? || t.ends_with?('?') || t.ends_with?('*')
+      return {nil, 0_u64} if t.empty?
 
       # 1. An in-scope constant shadows an outer type of the same name.
-      if owner = def_map.shadowing_constant_owner(t, scope)
+      if bare_const_name?(t) && (owner = def_map.shadowing_constant_owner(t, scope))
         return resolve_constant_in(def_map, owner, t, node_loader, host) || {nil.as(Macros::TypeRef | Macros::Value | Syntax::Node | Nil), 0_u64}
       end
 
-      # 2. Unbound type parameter of the current scope (`class Box(T)`).
-      if def_map[scope].type_params.includes?(t)
-        return {ParamTypeRef.new(t), StableHash.hash("P\0#{t}")}
-      end
-
-      # 3. Type path lookup (including `.class` metaclass suffix).
-      metaclass = false
-      lookup_text = if t.ends_with?(".class")
-                      metaclass = true
-                      t.rchop(".class")
-                    else
-                      t
-                    end
-
-      if id = def_map.lookup_path(lookup_text, scope)
-        digest = StableHash.hash("T\0#{def_map[id].full_name}\0#{def_map[id].type_params.join(",")}\0#{metaclass}")
-        ref = host ? DeclTypeRef.new(def_map, id, metaclass, host).as(Macros::TypeRef) : nil
+      # 2. Type expressions (unions, nilables, pointers, generics, metaclasses,
+      #    aliases, and scope type params).
+      if resolved = DeclTypeExpr.parse(t, def_map, scope)
+        digest = resolved.digest(def_map)
+        ref = host ? resolved.to_type_ref(def_map, host) : nil
         return {ref, digest}
       end
 
-      # 4. Constant lookup (`A::C`, `::C`, or bare `C` walking enclosing scopes).
-      if !metaclass && (res = resolve_constant(def_map, t, scope, node_loader, host))
+      # 3. Constant lookup (`A::C`, `::C`, or bare `C` walking enclosing scopes).
+      if const_path?(t) && (res = resolve_constant(def_map, t, scope, node_loader, host))
         return res
       end
 
       {nil, 0_u64}
+    end
+
+    private def self.bare_const_name?(text : String) : Bool
+      return false if text.empty? || !text[0].ascii_uppercase?
+      text.each_char.all? { |c| c.alphanumeric? || c == '_' }
+    end
+
+    private def self.const_path?(text : String) : Bool
+      s = text.starts_with?("::") ? text[2..] : text
+      return false if s.empty?
+      s.split("::").all? { |seg| bare_const_name?(seg) }
     end
 
     private def self.resolve_constant(
