@@ -32,7 +32,7 @@ module ClearLS::Macros
     # the expansion scope. A `TypeRef` becomes a `TypeNodeV`; a
     # `Syntax::Node` is a constant's value expression, converted by the
     # interpreter; nil fails the expansion (`resolve?` gets nil).
-    def resolve_path(text : String) : TypeRef | Syntax::Node | Nil
+    def resolve_path(text : String) : TypeRef | Value | Syntax::Node | Nil
       nil
     end
 
@@ -1540,9 +1540,10 @@ module ClearLS::Macros
       resolve_host(@host.resolve_path(node.text))
     end
 
-    private def resolve_host(result : TypeRef | Syntax::Node | Nil) : Value?
+    private def resolve_host(result : TypeRef | Value | Syntax::Node | Nil) : Value?
       case result
       when TypeRef      then TypeNodeV.new(result)
+      when Value        then result
       when Syntax::Node then convert(result)
       end
     end

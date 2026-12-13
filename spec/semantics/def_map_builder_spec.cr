@@ -3879,3 +3879,311 @@ describe "DefMapBuilder macro evaluator parity" do
     header_only.first.item.doc.should be_nil
   end
 end
+
+# Compile-time constant container accumulation (#32).
+describe "compile-time constant container mutation persistence" do
+  it "persists array accumulators across column calls and finished/finalize macros (Avram pattern)" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Model
+        macro inherited
+          COLUMNS = [] of Nil
+        end
+
+        macro column(decl)
+          {% COLUMNS << {name: decl.var, type: decl.type} %}
+        end
+
+        macro finalize_columns
+          {% if COLUMNS.empty? %}
+            {% raise "must declare at least one column" %}
+          {% end %}
+          {% for col in COLUMNS %}
+            def {{ col[:name] }} : {{ col[:type] }}
+              @{{ col[:name] }}.not_nil!
+            end
+          {% end %}
+        end
+      end
+
+      class User < Model
+        column email : String
+        column age : Int32
+        finalize_columns
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "User", "email").size.should eq 1
+    mem(map, "User", "email").first.item.signature.not_nil!.return_type.should eq "String"
+    mem(map, "User", "age").size.should eq 1
+    mem(map, "User", "age").first.item.signature.not_nil!.return_type.should eq "Int32"
+  end
+
+  it "persists cross-type TypeNode accumulators through macro finished (Habitat pattern)" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Habitat
+        TYPES_WITH_HABITAT = [] of Nil
+
+        module SettingsHelpers
+          macro included
+            {% Habitat::TYPES_WITH_HABITAT << @type %}
+          end
+
+          macro setting(decl)
+            {% HABITAT_SETTINGS << decl %}
+          end
+        end
+
+        macro create
+          include Habitat::SettingsHelpers
+          HABITAT_SETTINGS = [] of Nil
+
+          class HabitatSettings
+          end
+
+          def self.settings
+            HabitatSettings
+          end
+
+          {{ yield }}
+
+          macro finished
+            Habitat.create_settings_methods(\\{{ @type }})
+          end
+        end
+
+        macro create_settings_methods(type)
+          {% type = type.resolve %}
+          class HabitatSettings
+            {% for decl in type.constant(:HABITAT_SETTINGS) %}
+              def self.{{ decl.var }} : {{ decl.type }}
+                raise "unset"
+              end
+            {% end %}
+
+            def self.to_h
+              {
+                {% for decl in type.constant(:HABITAT_SETTINGS) %}
+                  "{{ decl.var.id }}": {{ decl.var }},
+                {% end %}
+              }
+            end
+          end
+        end
+
+        macro finished
+          def self.raise_if_missing_settings! : Nil
+            {% for type in TYPES_WITH_HABITAT %}
+              {% for decl in type.constant(:HABITAT_SETTINGS) %}
+                {{ type }}.settings.{{ decl.var }}
+              {% end %}
+            {% end %}
+          end
+        end
+      end
+
+      class MyConfig
+        Habitat.create do
+          setting api_key : String
+          setting port : Int32
+        end
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "MyConfig::HabitatSettings", "self.api_key").size.should eq 1
+    mem(map, "MyConfig::HabitatSettings", "self.port").size.should eq 1
+    mem(map, "MyConfig::HabitatSettings", "self.to_h").size.should eq 1
+    mem(map, "Habitat", "self.raise_if_missing_settings!").size.should eq 1
+  end
+
+  it "persists NamedTuple and Hash accumulators across inherited inline loops and sibling classes (Lucky pattern)" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      module Routable
+        ROUTE_SETTINGS = {prefix: ""}
+        private NORMALIZED_ROUTES = {} of _ => _
+
+        macro included
+          macro inherited
+            ROUTE_SETTINGS = {prefix: ""}
+
+            \\{% for k, v in @type.ancestors.first.constant :ROUTE_SETTINGS %}
+              \\{% ROUTE_SETTINGS[k] = v %}
+            \\{% end %}
+          end
+        end
+
+        macro route_prefix(p)
+          {% ROUTE_SETTINGS[:prefix] = p %}
+        end
+
+        macro get(path)
+          {% full = ROUTE_SETTINGS[:prefix] + path %}
+          {% NORMALIZED_ROUTES[full] = @type.name %}
+          def self.route_path : String
+            {{ full }}
+          end
+        end
+
+        macro finished
+          class ::RouteRegistry
+            {% for k, v in NORMALIZED_ROUTES %}
+              def self.has_{{ v.underscore }} : Bool
+                true
+              end
+            {% end %}
+          end
+        end
+      end
+
+      class ApiAction
+        include Routable
+        route_prefix "/api"
+      end
+
+      class UsersIndex < ApiAction
+        get "/users"
+      end
+
+      class PostsIndex < ApiAction
+        get "/posts"
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "UsersIndex", "self.route_path").size.should eq 1
+    users_exp = map.expansions.expansions.find! { |e| e.macro_name == "get" && e.text.includes?("/users") }
+    users_exp.text.should contain %("/api/users")
+
+    mem(map, "PostsIndex", "self.route_path").size.should eq 1
+    posts_exp = map.expansions.expansions.find! { |e| e.macro_name == "get" && e.text.includes?("/posts") }
+    posts_exp.text.should contain %("/api/posts")
+
+    mem(map, "RouteRegistry", "self.has_users_index").size.should eq 1
+    mem(map, "RouteRegistry", "self.has_posts_index").size.should eq 1
+  end
+
+  it "rolls back partial mutations when a macro fails or emits invalid Crystal syntax" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Model
+        COLUMNS = [] of Nil
+
+        macro bad_raise(name)
+          {% COLUMNS << name %}
+          {% raise "fail" %}
+        end
+
+        macro bad_syntax(name)
+          {% COLUMNS << name %}
+          {{ "def (broken".id }}
+        end
+
+        macro good(name)
+          {% COLUMNS << name %}
+        end
+
+        macro emit
+          {% for c in COLUMNS %}
+            def col_{{ c.id }}; end
+          {% end %}
+        end
+
+        bad_raise :bad1
+        bad_syntax :bad2
+        good :ok
+        emit
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "Model", "col_ok").size.should eq 1
+    mem(map, "Model", "col_bad1").should be_empty
+    mem(map, "Model", "col_bad2").should be_empty
+  end
+
+  it "keeps warm ExpansionCache sound and invalidates downstream readers when mutations change" do
+    path = "/proj/main.cr"
+    src1 = <<-CR
+      class Model
+        COLUMNS = [] of Nil
+
+        macro column(name)
+          {% COLUMNS << name %}
+        end
+
+        macro emit
+          {% for c in COLUMNS %}
+            def {{ c.id }}; end
+          {% end %}
+        end
+
+        column :email
+        emit
+      end
+      CR
+    src2 = src1.sub("column :email", "column :username")
+
+    cache = ExpansionCache.new
+    map1, _, _, _ = build_in_memory({path => src1}, [path], cache: cache)
+    mem(map1, "Model", "email").size.should eq 1
+    hits_before = cache.hits
+
+    # Identical warm rebuild: `emit` hits cache, `column` re-runs and commits :email
+    map_warm, _, _, _ = build_in_memory({path => src1}, [path], cache: cache)
+    mem(map_warm, "Model", "email").size.should eq 1
+    cache.hits.should be > hits_before
+
+    # Edited mutating call: `emit` misses cache due to new `value_digest` and emits `username`
+    map2, _, _, _ = build_in_memory({path => src2}, [path], cache: cache)
+    mem(map2, "Model", "email").should be_empty
+    mem(map2, "Model", "username").size.should eq 1
+  end
+
+  it "rejects try_update_in_place for mutating calls and edits that introduce mutations" do
+    path = "/proj/main.cr"
+    parser = Syntax::Parser.new
+
+    mut_old = <<-CR
+      class Model
+        COLUMNS = [] of Nil
+        macro column(name)
+          {% COLUMNS << name %}
+        end
+        macro emit
+          {% for c in COLUMNS %}
+            def {{ c.id }}; end
+          {% end %}
+        end
+        column :email
+        emit
+      end
+      CR
+    mut_new = mut_old.sub("column :email", "column :username")
+    map, builder, ids, trees = build_in_memory({path => mut_old}, [path])
+    fid = ids[path]
+    new_tree = Items::Lower.lower(parser.parse(mut_new))
+    trees[fid].structural_fingerprint.should eq new_tree.structural_fingerprint
+    builder.try_update_in_place(map, fid, trees[fid], new_tree, mut_new).should be_false
+
+    # Previously read-only call edited to mutate a constant: must return false and leave DefMap clean
+    intro_old = <<-CR
+      class Box
+        ITEMS = [] of Nil
+        macro reg(do_add)
+          {% if do_add %}
+            {% ITEMS << :added %}
+          {% end %}
+          def ping; end
+        end
+        reg false
+      end
+      CR
+    intro_new = intro_old.sub("reg false", "reg true")
+    map_i, builder_i, ids_i, trees_i = build_in_memory({path => intro_old}, [path])
+    fid_i = ids_i[path]
+    new_tree_i = Items::Lower.lower(parser.parse(intro_new))
+    trees_i[fid_i].structural_fingerprint.should eq new_tree_i.structural_fingerprint
+    builder_i.try_update_in_place(map_i, fid_i, trees_i[fid_i], new_tree_i, intro_new).should be_false
+    map_i.constant_values.empty?.should be_true
+  end
+end

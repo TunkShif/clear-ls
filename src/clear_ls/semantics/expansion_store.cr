@@ -27,6 +27,7 @@ module ClearLS::Semantics
     getter eval_scope : TypeId? = nil
     # Namespace the expansion was installed into (`ns` in `DefMapBuilder`).
     getter owner_ns : TypeId = DefMap::PROGRAM
+    getter? mutates_constants : Bool = false
 
     def initialize(
       @id : UInt32,
@@ -43,6 +44,7 @@ module ClearLS::Semantics
       @skipped_file : Bool = false,
       @eval_scope : TypeId? = nil,
       @owner_ns : TypeId = DefMap::PROGRAM,
+      @mutates_constants : Bool = false,
     )
     end
 
@@ -94,6 +96,7 @@ module ClearLS::Semantics
       skipped_file : Bool = false,
       eval_scope : TypeId? = nil,
       owner_ns : TypeId = DefMap::PROGRAM,
+      mutates_constants : Bool = false,
     ) : Expansion
       id = @expansions.size.to_u32
       exp = Expansion.new(
@@ -111,6 +114,7 @@ module ClearLS::Semantics
         skipped_file,
         eval_scope,
         owner_ns,
+        mutates_constants,
       )
       @expansions << exp
       @by_file[call_file] << exp

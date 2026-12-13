@@ -366,6 +366,7 @@ module ClearLS::Semantics
           # `{% skip_file %}` can drop later declarations without changing
           # the raw fingerprint.
           return false if exp.skipped_file?
+          return false if exp.mutates_constants?
 
           macro_def = if exp.macro_site.file == file
                         mrange = old_to_new_item[exp.macro_site.item.object_id]?.try(&.range) || exp.macro_site.item.range
@@ -397,6 +398,11 @@ module ClearLS::Semantics
           # that differs only because later declarations now exist (for
           # example `@type.methods`), falls back to a rebuild.
           return false unless DeclHost.reads_covered?(host.reads, exp.reads)
+          begin
+            return false if host.mutated_constants?
+          rescue Macros::Failed
+            return false
+          end
 
           new_exp_text = res.text.not_nil!
           new_span_map = res.span_map.not_nil!
@@ -1250,6 +1256,7 @@ module ClearLS::Semantics
       skipped_file = false
       cached_reads : Array(HostRead)? = nil
       cached_tree : Items::ItemTree? = nil
+      decl_host : DeclHost? = nil
 
       persistable = macro_site.item.expansion.nil?
       if depth == 0 && (cache = @cache)
@@ -1332,7 +1339,17 @@ module ClearLS::Semantics
       child_tree, exp_tree_cst = lowered
       raw_fingerprint = child_tree.fingerprint
 
-      if depth == 0 && cache_key && reads && (cache = @cache)
+      mutated_constants = false
+      if dh = decl_host
+        begin
+          mutated_constants = dh.commit_constants
+        rescue Macros::Failed
+          @failed_expansions += 1
+          return false
+        end
+      end
+
+      if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
         store_cached_expansion(
           cache,
           cache_key,
@@ -1358,6 +1375,7 @@ module ClearLS::Semantics
         skipped_file: skipped_file,
         eval_scope: eval_scope,
         owner_ns: ns,
+        mutates_constants: mutated_constants,
       )
       @stored_expansions += 1
       @expansion_bytes += text.bytesize
@@ -1667,6 +1685,7 @@ module ClearLS::Semantics
       skipped = false
       cached_reads : Array(HostRead)? = nil
       cached_tree : Items::ItemTree? = nil
+      decl_host : DeclHost? = nil
 
       if depth == 0 && (cache = @cache)
         cache_key = ExpansionCache::Key.new(
@@ -1731,8 +1750,17 @@ module ClearLS::Semantics
 
       body = text.not_nil!
       if body.strip.empty?
+        mutated_constants = false
+        if dh = decl_host
+          begin
+            mutated_constants = dh.commit_constants
+          rescue Macros::Failed
+            @failed_expansions += 1
+            return false
+          end
+        end
         metadata.try &.forward(im.visibility, im.doc, im.annotations)
-        if depth == 0 && cache_key && reads && (cache = @cache)
+        if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
           store_cached_expansion(
             cache,
             cache_key,
@@ -1753,7 +1781,16 @@ module ClearLS::Semantics
         return false
       end
       child_tree, exp_tree_cst = lowered
-      if depth == 0 && cache_key && reads && (cache = @cache)
+      mutated_constants = false
+      if dh = decl_host
+        begin
+          mutated_constants = dh.commit_constants
+        rescue Macros::Failed
+          @failed_expansions += 1
+          return false
+        end
+      end
+      if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
         store_cached_expansion(
           cache,
           cache_key,
@@ -1782,6 +1819,7 @@ module ClearLS::Semantics
         reads: reads || cached_reads || [] of HostRead,
         skipped_file: skipped,
         eval_scope: ns,
+        mutates_constants: mutated_constants,
       )
       @skip_current_scope = true if skipped
       true
@@ -1815,6 +1853,7 @@ module ClearLS::Semantics
       skipped = false
       cached_reads : Array(HostRead)? = nil
       cached_tree : Items::ItemTree? = nil
+      decl_host : DeclHost? = nil
 
       persistable = hook_site.item.expansion.nil?
       if depth == 0 && args.empty? && (cache = @cache)
@@ -1883,7 +1922,16 @@ module ClearLS::Semantics
 
       body = text.not_nil!
       if body.strip.empty?
-        if depth == 0 && cache_key && reads && (cache = @cache)
+        mutated_constants = false
+        if dh = decl_host
+          begin
+            mutated_constants = dh.commit_constants
+          rescue Macros::Failed
+            @failed_expansions += 1
+            return
+          end
+        end
+        if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
           store_cached_expansion(
             cache,
             cache_key,
@@ -1903,7 +1951,16 @@ module ClearLS::Semantics
         return
       end
       child_tree, exp_tree_cst = lowered
-      if depth == 0 && cache_key && reads && (cache = @cache)
+      mutated_constants = false
+      if dh = decl_host
+        begin
+          mutated_constants = dh.commit_constants
+        rescue Macros::Failed
+          @failed_expansions += 1
+          return
+        end
+      end
+      if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
         store_cached_expansion(
           cache,
           cache_key,
@@ -1929,6 +1986,7 @@ module ClearLS::Semantics
         reads: reads || cached_reads || [] of HostRead,
         skipped_file: skipped,
         eval_scope: ns,
+        mutates_constants: mutated_constants,
       )
       @skip_current_scope = true if skipped
     end
@@ -1949,6 +2007,7 @@ module ClearLS::Semantics
       skipped_file : Bool = false,
       eval_scope : TypeId? = nil,
       metadata : CallMetadata? = nil,
+      mutates_constants : Bool = false,
     ) : Nil
       exp = @def_map.expansions.add(
         call_file,
@@ -1963,6 +2022,7 @@ module ClearLS::Semantics
         skipped_file: skipped_file,
         eval_scope: eval_scope,
         owner_ns: ns,
+        mutates_constants: mutates_constants,
       )
       @stored_expansions += 1
       @expansion_bytes += text.bytesize

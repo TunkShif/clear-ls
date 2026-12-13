@@ -702,6 +702,10 @@ module ClearLS::Macros
           entries << PairV.new(args[0], args[1])
         end
         args[1]
+      when "clear"
+        fail!("wrong number of arguments for 'clear'", node) unless args.empty?
+        entries.clear
+        recv
       when "each"
         need_block!(name, block, node)
         entries.each do |e|

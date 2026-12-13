@@ -1461,3 +1461,74 @@ describe "Macros::Expander leading macro comments" do
     MacroSpec.expand!(crlf_src, "m").should eq "  # doc\r\n  def foo; end\r\n"
   end
 end
+
+private class ValuePathHost < Macros::Host
+  def initialize(@values : Hash(String, Macros::Value))
+  end
+
+  def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+    @values[text]?
+  end
+end
+
+describe "Macros::Value primitives & HashLiteral#clear" do
+  it "supports HashLiteral#clear and returns the hash" do
+    src = <<-CR
+      macro m
+        {% h = {:a => 1, :b => 2} of Symbol => Int32 %}
+        {% r = h.clear %}
+        {{ h.empty? }}|{{ r.size }}|{{ h }}
+      end
+      CR
+    MacroSpec.expand!(src, "m").strip.should eq "true|0|{} of Symbol => Int32"
+  end
+
+  it "deep_clone isolates nested container mutations" do
+    inner = Macros::ArrV.new([Macros::NumV.new(1_i64).as(Macros::Value)])
+    h = Macros::HashV.new(
+      [Macros::PairV.new(Macros::SymV.new("list"), inner)],
+      Macros::PairV.new(Macros::SymV.new("k"), Macros::NilV.new),
+    )
+    nt = Macros::NTupV.new([Macros::NamedV.new("h", h)])
+    tup = Macros::TupV.new([nt.as(Macros::Value)])
+
+    cloned = tup.deep_clone.as(Macros::TupV)
+    cloned_nt = cloned.elems[0].as(Macros::NTupV)
+    cloned_h = cloned_nt.entries[0].value.as(Macros::HashV)
+    cloned_arr = cloned_h.entries[0].value.as(Macros::ArrV)
+    cloned_arr.elems << Macros::NumV.new(2_i64)
+    cloned_h.entries << Macros::PairV.new(Macros::SymV.new("extra"), Macros::BoolV.new(true))
+
+    inner.elems.size.should eq 1
+    h.entries.size.should eq 1
+    Macros.value_digest(tup).should_not eq Macros.value_digest(cloned)
+  end
+
+  it "computes stable value_digest and fails closed on cyclic containers" do
+    a1 = Macros::ArrV.new([Macros::StrV.new("ab").as(Macros::Value), Macros::StrV.new("c").as(Macros::Value)])
+    a2 = Macros::ArrV.new([Macros::StrV.new("a").as(Macros::Value), Macros::StrV.new("bc").as(Macros::Value)])
+    a1_dup = a1.deep_clone
+
+    Macros.value_digest(a1).should eq Macros.value_digest(a1_dup)
+    Macros.value_digest(a1).should_not eq Macros.value_digest(a2)
+
+    cyclic = Macros::ArrV.new([] of Macros::Value)
+    cyclic.elems << cyclic
+    expect_raises(Macros::Failed, "cyclic macro value") do
+      Macros.value_digest(cyclic)
+    end
+  end
+
+  it "resolves live Macros::Value directly from Host#resolve_path" do
+    arr = Macros::ArrV.new([Macros::SymV.new("ok").as(Macros::Value)], Macros::NilV.new)
+    host = ValuePathHost.new({"ITEMS" => arr.as(Macros::Value)})
+    src = <<-CR
+      macro m
+        {% ITEMS << :added %}
+        {{ ITEMS.size }}:{{ ITEMS[0] }},{{ ITEMS[1] }}
+      end
+      CR
+    MacroSpec.expand!(src, "m", host: host).strip.should eq "2::ok,:added"
+    arr.elems.size.should eq 2
+  end
+end

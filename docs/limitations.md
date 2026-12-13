@@ -24,8 +24,9 @@
   Crystal version) the same. The index is rebuilt when the edit makes the
   macro ask something new, when an answer depends on a declaration that
   comes later in the program, when the block also produces a nested macro
-  expansion (for example `ECR.def_to_s` inside `record ... do`), or when the
-  macro runs `{% skip_file %}`.
+  expansion (for example `ECR.def_to_s` inside `record ... do`), when the
+  macro runs `{% skip_file %}`, or when it mutates a compile-time constant
+  container.
 - Residual compiler facts fill in what owned expansion cannot: undeclared
   instance variable types (`@x = expr`, `out @x`), macro-generated def bodies
   that still contain type-dependent macro code (`@def`, `@type.instance_vars`,

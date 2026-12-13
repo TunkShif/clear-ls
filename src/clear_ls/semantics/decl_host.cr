@@ -177,96 +177,93 @@ module ClearLS::Semantics
       block : Macros::CallBlock?,
       interp : Macros::Interpreter,
     ) : V?
+      host = interp.host.as?(DeclHost) || @host
       case method
       when "name"
         generic_args = named_bool(named, "generic_args", default: true)
         res = DeclTypeRef.type_name(@def_map, @id, @metaclass, generic_args)
-        record("name", generic_args ? "true" : "false", DeclTypeRef.digest_string(@def_map, @id, "name", res))
+        record(host, "name", generic_args ? "true" : "false", DeclTypeRef.digest_string(@def_map, @id, "name", res))
         Macros::MacroIdV.new(res)
       when "<", "<=", ">", ">="
         other = type_arg(args.first?) || return nil
         ord = DeclTypeRef.subtype_order(@def_map, @id, other.id)
-        record("subtype_order", @def_map[other.id].full_name, DeclTypeRef.digest_subtype_order(@def_map, @id, other.id, ord))
+        record(host, "subtype_order", @def_map[other.id].full_name, DeclTypeRef.digest_subtype_order(@def_map, @id, other.id, ord))
         Macros::BoolV.new(ord != 2 && (method == "<" ? ord == -1 : method == "<=" ? ord <= 0 : method == ">" ? ord == 1 : ord >= 0))
       when "type_vars"
         params = @def_map[@id].type_params
-        record("type_vars", nil, DeclTypeRef.digest_strings(@def_map, @id, "type_vars", params))
+        record(host, "type_vars", nil, DeclTypeRef.digest_strings(@def_map, @id, "type_vars", params))
         Macros::ArrV.new(params.map { |p| Macros::TypeNodeV.new(ParamTypeRef.new(p)).as(V) })
       when "instance"
-        record("instance", nil, DeclTypeRef.digest_bool(@def_map, @id, "instance", @metaclass))
-        tref(@id, metaclass: false)
+        record(host, "instance", nil, DeclTypeRef.digest_bool(@def_map, @id, "instance", @metaclass))
+        tref(host, @id, metaclass: false)
       when "class"
-        record("class", nil, DeclTypeRef.digest_bool(@def_map, @id, "class", @metaclass))
-        tref(@id, metaclass: true)
+        record(host, "class", nil, DeclTypeRef.digest_bool(@def_map, @id, "class", @metaclass))
+        tref(host, @id, metaclass: true)
       when "abstract?"
         val = @def_map.abstract?(@id)
-        record("abstract?", nil, DeclTypeRef.digest_bool(@def_map, @id, "abstract?", val))
+        record(host, "abstract?", nil, DeclTypeRef.digest_bool(@def_map, @id, "abstract?", val))
         Macros::BoolV.new(val)
       when "class?", "struct?", "module?", "enum?"
         val = DeclTypeRef.kind_match?(@def_map, @id, method)
-        record(method, nil, DeclTypeRef.digest_bool(@def_map, @id, method, val))
+        record(host, method, nil, DeclTypeRef.digest_bool(@def_map, @id, method, val))
         Macros::BoolV.new(val)
       when "private?"
         val = @def_map[@id].private_type?
-        record("private?", nil, DeclTypeRef.digest_bool(@def_map, @id, "private?", val))
+        record(host, "private?", nil, DeclTypeRef.digest_bool(@def_map, @id, "private?", val))
         Macros::BoolV.new(val)
       when "generic?"
         val = !@def_map[@id].type_params.empty?
-        record("generic?", nil, DeclTypeRef.digest_bool(@def_map, @id, "generic?", val))
+        record(host, "generic?", nil, DeclTypeRef.digest_bool(@def_map, @id, "generic?", val))
         Macros::BoolV.new(val)
       when "superclass"
         sup = @def_map.superclass(@id)
-        record("superclass", nil, DeclTypeRef.digest_type_id_opt(@def_map, @id, "superclass", sup))
-        sup ? tref(sup) : Macros::NilV.new
+        record(host, "superclass", nil, DeclTypeRef.digest_type_id_opt(@def_map, @id, "superclass", sup))
+        sup ? tref(host, sup) : Macros::NilV.new
       when "ancestors"
         ancs = @def_map.ancestors(@id).reject { |a| a == @id }
-        record("ancestors", nil, DeclTypeRef.digest_type_ids(@def_map, @id, "ancestors", ancs))
-        Macros::ArrV.new(ancs.map { |a| tref(a).as(V) })
+        record(host, "ancestors", nil, DeclTypeRef.digest_type_ids(@def_map, @id, "ancestors", ancs))
+        Macros::ArrV.new(ancs.map { |a| tref(host, a).as(V) })
       when "has_method?"
         name = name_arg(args.first?) || return nil
         val = !DeclTypeRef.member_sites(@def_map, @id, @metaclass, name, method: true).empty?
-        record("has_method?", name, DeclTypeRef.digest_bool(@def_map, @id, "has_method?", val))
+        record(host, "has_method?", name, DeclTypeRef.digest_bool(@def_map, @id, "has_method?", val))
         Macros::BoolV.new(val)
       when "has_constant?"
         name = name_arg(args.first?) || return nil
         val = DeclTypeRef.has_constant?(@def_map, @id, @metaclass, name)
-        record("has_constant?", name, DeclTypeRef.digest_bool(@def_map, @id, "has_constant?", val))
+        record(host, "has_constant?", name, DeclTypeRef.digest_bool(@def_map, @id, "has_constant?", val))
         Macros::BoolV.new(val)
       when "methods", "all_methods"
         all = method == "all_methods"
-        entries = DeclTypeRef.method_entries(@def_map, @id, @metaclass, all, @host.node_loader)
-        record(method, nil, DeclTypeRef.digest_method_entries(@def_map, @id, method, entries))
+        entries = DeclTypeRef.method_entries(@def_map, @id, @metaclass, all, host.node_loader)
+        record(host, method, nil, DeclTypeRef.digest_method_entries(@def_map, @id, method, entries))
         Macros::ArrV.new(entries.compact_map { |(_, n)| n ? Macros::NodeV.new(n, "Def").as(V) : nil })
       when "constants"
         names = DeclTypeRef.constant_names(@def_map, @id)
-        record("constants", nil, DeclTypeRef.digest_strings(@def_map, @id, "constants", names))
+        record(host, "constants", nil, DeclTypeRef.digest_strings(@def_map, @id, "constants", names))
         Macros::ArrV.new(names.map { |n| Macros::MacroIdV.new(n).as(V) })
       when "constant"
         name = name_arg(args.first?) || return nil
-        record("constant", name, DeclTypeRef.digest_constant(@def_map, @id, name, @host.node_loader))
-        # A constant member wins. Otherwise a nested type (`class`, `module`,
-        # `struct`, `enum`, `alias`) is a TypeNode, same as Crystal's `Type#constant`.
-        if DeclTypeRef.constant_sites(@def_map, @id).any? { |s| s.item.name == name }
-          val_node = DeclTypeRef.constant_value(@def_map, @id, name, @host.node_loader)
-          val_node ? interp.convert(val_node) : Macros::NilV.new
-        elsif child_id = @def_map[@id].types[name]?
-          tref(child_id)
-        else
-          Macros::NilV.new
+        val, digest = DeclTypeRef.resolve_direct_constant(@def_map, @id, name, host.node_loader, host)
+        record(host, "constant", name, digest)
+        case val
+        when Macros::Value then val
+        when Syntax::Node  then interp.convert(val)
+        else                    Macros::NilV.new
         end
       when "subclasses", "all_subclasses"
         ids = DeclTypeRef.subclass_ids(@def_map, @id, all: method == "all_subclasses")
-        record(method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
-        Macros::ArrV.new(ids.map { |s| tref(s).as(V) })
+        record(host, method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
+        Macros::ArrV.new(ids.map { |s| tref(host, s).as(V) })
       when "includers", "all_includers"
         ids = DeclTypeRef.includer_ids(@def_map, @id, all: method == "all_includers")
-        record(method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
-        Macros::ArrV.new(ids.map { |s| tref(s).as(V) })
+        record(host, method, nil, DeclTypeRef.digest_type_ids(@def_map, @id, method, ids))
+        Macros::ArrV.new(ids.map { |s| tref(host, s).as(V) })
       when "annotation"
         t = type_arg(args.first?) || return nil
         parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, t.id, parser)
-        record("annotation", @def_map[t.id].full_name, DeclTypeRef.digest_annotation_opt(@def_map, @id, t.id, nodes.first?))
+        record(host, "annotation", @def_map[t.id].full_name, DeclTypeRef.digest_annotation_opt(@def_map, @id, t.id, nodes.first?))
         (a = nodes.first?) ? Macros::NodeV.new(a, "Annotation") : Macros::NilV.new
       when "annotations"
         match_id = if a = args.first?
@@ -274,7 +271,7 @@ module ClearLS::Semantics
                    end
         parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, match_id, parser)
-        record("annotations", match_id.try { |id| @def_map[id].full_name }, DeclTypeRef.digest_annotations(@def_map, @id, match_id, nodes))
+        record(host, "annotations", match_id.try { |id| @def_map[id].full_name }, DeclTypeRef.digest_annotations(@def_map, @id, match_id, nodes))
         Macros::ArrV.new(nodes.map { |a| Macros::NodeV.new(a, "Annotation").as(V) })
       when "instance_vars", "class_vars"
         # Unsupported at declaration time: fail closed.
@@ -284,12 +281,12 @@ module ClearLS::Semantics
       end
     end
 
-    private def record(query : String, arg : String?, digest : UInt64) : Nil
-      @host.reads << TypeMetaRead.new(@def_map[@id].full_name, @metaclass, query, arg, digest)
+    private def record(host : DeclHost, query : String, arg : String?, digest : UInt64) : Nil
+      host.reads << TypeMetaRead.new(@def_map[@id].full_name, @metaclass, query, arg, digest)
     end
 
-    private def tref(id : TypeId, *, metaclass : Bool = false) : V
-      Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, id, metaclass, @host))
+    private def tref(host : DeclHost, id : TypeId, *, metaclass : Bool = false) : V
+      Macros::TypeNodeV.new(DeclTypeRef.new(@def_map, id, metaclass, host))
     end
 
     private def named_bool(named : Array(Macros::NamedV), name : String, default : Bool) : Bool
@@ -590,22 +587,44 @@ module ClearLS::Semantics
       end
     end
 
-    # Value-constant digests stay `digest_node_opt` (including a missing
-    # value). A nested type uses a distinct digest so adding the type
-    # invalidates a previous `nil`.
+    def self.resolve_direct_constant(
+      def_map : DefMap,
+      id : TypeId,
+      name : String,
+      node_loader : Site -> Syntax::Node?,
+      host : DeclHost?,
+    ) : {Macros::Value | Syntax::Node | Nil, UInt64}
+      if site = def_map.direct_constant_site(id, name)
+        if committed = def_map.constant_values[{id, name}]?
+          digest = StableHash.hash("constant\0#{def_map[id].full_name}\0val\0#{name}\0#{Macros.value_digest(committed)}")
+          val = host ? host.stage_constant_value(id, name, committed).as(Macros::Value | Syntax::Node | Nil) : nil
+          {val, digest}
+        else
+          raw = node_loader.call(site)
+          val_node = raw ? constant_value_node(raw) : nil
+          digest = digest_node_opt(def_map, id, "constant", val_node)
+          val = val_node && host ? host.stage_constant_node(id, name, val_node).as(Macros::Value | Syntax::Node | Nil) : nil
+          {val, digest}
+        end
+      elsif child = def_map[id].types[name]?
+        digest = StableHash.hash("constant\0#{def_map[id].full_name}\0type\0#{name}\0#{def_map[child].full_name}\0#{def_map[child].type_params.join(",")}")
+        val = host ? Macros::TypeNodeV.new(DeclTypeRef.new(def_map, child, false, host)).as(Macros::Value | Syntax::Node | Nil) : nil
+        {val, digest}
+      else
+        {nil, digest_node_opt(def_map, id, "constant", nil)}
+      end
+    end
+
+    # Value-constant digests distinguish committed macro container values,
+    # unmutated CST literals, nested types, and missing entries.
     def self.digest_constant(
       def_map : DefMap,
       id : TypeId,
       name : String,
       node_loader : Site -> Syntax::Node?,
     ) : UInt64
-      if constant_sites(def_map, id).any? { |s| s.item.name == name }
-        digest_node_opt(def_map, id, "constant", constant_value(def_map, id, name, node_loader))
-      elsif child = def_map[id].types[name]?
-        StableHash.hash("constant\0#{def_map[id].full_name}\0type\0#{name}\0#{def_map[child].full_name}\0#{def_map[child].type_params.join(",")}")
-      else
-        digest_node_opt(def_map, id, "constant", nil)
-      end
+      _, digest = resolve_direct_constant(def_map, id, name, node_loader, nil)
+      digest
     end
 
     def self.digest_annotation_opt(def_map : DefMap, id : TypeId, match_id : TypeId, node : Syntax::Node?) : UInt64
@@ -707,6 +726,7 @@ module ClearLS::Semantics
     getter flags : Set(String)
     getter reads = [] of HostRead
     getter node_loader : Site -> Syntax::Node?
+    @staged_constants = {} of {TypeId, String} => {Macros::Value, UInt64}
 
     def initialize(
       @def_map : DefMap,
@@ -716,6 +736,65 @@ module ClearLS::Semantics
       @crystal_version : String? = nil,
       @node_loader : Site -> Syntax::Node? = ->(_s : Site) { nil.as(Syntax::Node?) },
     )
+    end
+
+    def self.container_syntax_node?(node : Syntax::Node) : Bool
+      case node.kind
+      when .array_node?, .tuple_node?, .hash_node?, .named_tuple?
+        true
+      when .begin?
+        children = node.named_children
+        children.size == 1 && container_syntax_node?(children[0])
+      else
+        false
+      end
+    end
+
+    def stage_constant_value(owner : TypeId, name : String, committed : Macros::Value) : Macros::Value
+      key = {owner, name}
+      if existing = @staged_constants[key]?
+        return existing[0]
+      end
+      init_digest = Macros.value_digest(committed)
+      copy = committed.deep_clone
+      @staged_constants[key] = {copy, init_digest}
+      copy
+    end
+
+    def stage_constant_node(owner : TypeId, name : String, val_node : Syntax::Node) : Macros::Value | Syntax::Node
+      key = {owner, name}
+      if existing = @staged_constants[key]?
+        return existing[0]
+      end
+      return val_node unless DeclHost.container_syntax_node?(val_node)
+      converted = Macros::Converter.new(self, "", 1).convert(val_node)
+      return val_node unless converted.mutable_container?
+      init_digest = Macros.value_digest(converted)
+      @staged_constants[key] = {converted, init_digest}
+      converted
+    end
+
+    def mutated_constants? : Bool
+      @staged_constants.any? do |_, (working, init_digest)|
+        Macros.value_digest(working) != init_digest
+      end
+    end
+
+    # Atomically commits all mutated staged constants to `@def_map.constant_values`.
+    # Computes all digests before writing so a cyclic value fails closed cleanly.
+    def commit_constants : Bool
+      return false if @staged_constants.empty?
+      changed = [] of { {TypeId, String}, Macros::Value }
+      @staged_constants.each do |key, (working, init_digest)|
+        if Macros.value_digest(working) != init_digest
+          changed << {key, working}
+        end
+      end
+      return false if changed.empty?
+      changed.each do |key, working|
+        @def_map.constant_values[key] = working
+      end
+      true
     end
 
     def at_type : Macros::Value?
@@ -746,7 +825,7 @@ module ClearLS::Semantics
       @crystal_version
     end
 
-    def resolve_path(text : String) : Macros::TypeRef | Syntax::Node | Nil
+    def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
       result, digest = DeclHost.resolve_path_internal(@def_map, @scope, text, @node_loader, self)
       @reads << PathRead.new(@def_map[@scope].full_name, text, digest)
       result
@@ -816,16 +895,13 @@ module ClearLS::Semantics
       text : String,
       node_loader : Site -> Syntax::Node?,
       host : DeclHost?,
-    ) : {Macros::TypeRef | Syntax::Node | Nil, UInt64}
+    ) : {Macros::TypeRef | Macros::Value | Syntax::Node | Nil, UInt64}
       t = text.strip
       return {nil, 0_u64} if t.empty? || t.ends_with?('?') || t.ends_with?('*')
 
       # 1. An in-scope constant shadows an outer type of the same name.
       if owner = def_map.shadowing_constant_owner(t, scope)
-        if node = load_constant_in(def_map, owner, t, node_loader)
-          return {node, StableHash.hash("C\0#{node.text}")}
-        end
-        return {nil, 0_u64}
+        return resolve_constant_in(def_map, owner, t, node_loader, host) || {nil.as(Macros::TypeRef | Macros::Value | Syntax::Node | Nil), 0_u64}
       end
 
       # 2. Unbound type parameter of the current scope (`class Box(T)`).
@@ -849,31 +925,32 @@ module ClearLS::Semantics
       end
 
       # 4. Constant lookup (`A::C`, `::C`, or bare `C` walking enclosing scopes).
-      if !metaclass && (node = lookup_constant(def_map, t, scope, node_loader))
-        return {node, StableHash.hash("C\0#{node.text}")}
+      if !metaclass && (res = resolve_constant(def_map, t, scope, node_loader, host))
+        return res
       end
 
       {nil, 0_u64}
     end
 
-    private def self.lookup_constant(
+    private def self.resolve_constant(
       def_map : DefMap,
       text : String,
       scope : TypeId,
       node_loader : Site -> Syntax::Node?,
-    ) : Syntax::Node?
+      host : DeclHost?,
+    ) : {Macros::TypeRef | Macros::Value | Syntax::Node | Nil, UInt64}?
       if idx = text.rindex("::")
         prefix = text[0, idx]
         name = text[idx + 2..]
         return nil if name.empty?
         owner = prefix.empty? ? DefMap::PROGRAM : def_map.lookup_path(prefix, scope)
         return nil unless owner
-        load_constant_in(def_map, owner, name, node_loader)
+        resolve_constant_in(def_map, owner, name, node_loader, host)
       else
         cur = scope.as(TypeId?)
         while c = cur
-          if node = load_constant_in(def_map, c, text, node_loader)
-            return node
+          if res = resolve_constant_in(def_map, c, text, node_loader, host)
+            return res
           end
           cur = def_map[c].namespace
         end
@@ -881,15 +958,24 @@ module ClearLS::Semantics
       end
     end
 
-    private def self.load_constant_in(
+    private def self.resolve_constant_in(
       def_map : DefMap,
       owner : TypeId,
       name : String,
       node_loader : Site -> Syntax::Node?,
-    ) : Syntax::Node?
-      site = def_map.lookup_member(owner, name).find(&.item.kind.constant?) || return nil
-      node = node_loader.call(site) || return nil
-      DeclTypeRef.constant_value_node(node)
+      host : DeclHost?,
+    ) : {Macros::TypeRef | Macros::Value | Syntax::Node | Nil, UInt64}?
+      declaring_owner, site = def_map.lookup_constant_site(owner, name) || return nil
+      if committed = def_map.constant_values[{declaring_owner, name}]?
+        digest = StableHash.hash("CV\0#{def_map[declaring_owner].full_name}\0#{name}\0#{Macros.value_digest(committed)}")
+        val = host ? host.stage_constant_value(declaring_owner, name, committed).as(Macros::TypeRef | Macros::Value | Syntax::Node | Nil) : nil
+        return {val, digest}
+      end
+      raw = node_loader.call(site) || return nil
+      val_node = DeclTypeRef.constant_value_node(raw) || return nil
+      digest = StableHash.hash("C\0#{def_map[declaring_owner].full_name}\0#{name}\0#{val_node.text}")
+      val = host ? host.stage_constant_node(declaring_owner, name, val_node).as(Macros::TypeRef | Macros::Value | Syntax::Node | Nil) : nil
+      {val, digest}
     end
   end
 end

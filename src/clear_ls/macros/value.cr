@@ -1,3 +1,5 @@
+require "../base/stable_hash"
+
 module ClearLS::Macros
   # Nesting limit for `macro_to_s` and `value_equals?`. A cycle or a
   # deeper tree fails closed instead of overflowing the stack.
@@ -54,6 +56,14 @@ module ClearLS::Macros
 
     def to_macro_id : String
       to_s
+    end
+
+    def mutable_container? : Bool
+      false
+    end
+
+    def deep_clone : Value
+      self
     end
 
     # `is_a?` against compiler macro class names (see TYPE_PARENTS).
@@ -257,6 +267,18 @@ module ClearLS::Macros
     def class_desc : String
       "ArrayLiteral"
     end
+
+    def mutable_container? : Bool
+      true
+    end
+
+    def deep_clone : Value
+      copy : ArrV? = nil
+      Macros.guard_container(self) do
+        copy = ArrV.new(@elems.map(&.deep_clone), @of.try(&.deep_clone))
+      end
+      copy.not_nil!
+    end
   end
 
   class TupV < Value
@@ -278,6 +300,18 @@ module ClearLS::Macros
 
     def class_desc : String
       "TupleLiteral"
+    end
+
+    def mutable_container? : Bool
+      true
+    end
+
+    def deep_clone : Value
+      copy : TupV? = nil
+      Macros.guard_container(self) do
+        copy = TupV.new(@elems.map(&.deep_clone))
+      end
+      copy.not_nil!
     end
   end
 
@@ -331,6 +365,21 @@ module ClearLS::Macros
     def class_desc : String
       "HashLiteral"
     end
+
+    def mutable_container? : Bool
+      true
+    end
+
+    def deep_clone : Value
+      copy : HashV? = nil
+      Macros.guard_container(self) do
+        copy = HashV.new(
+          @entries.map { |e| PairV.new(e.key.deep_clone, e.value.deep_clone) },
+          @of.try { |o| PairV.new(o.key.deep_clone, o.value.deep_clone) },
+        )
+      end
+      copy.not_nil!
+    end
   end
 
   class NTupV < Value
@@ -354,6 +403,18 @@ module ClearLS::Macros
     def class_desc : String
       "NamedTupleLiteral"
     end
+
+    def mutable_container? : Bool
+      true
+    end
+
+    def deep_clone : Value
+      copy : NTupV? = nil
+      Macros.guard_container(self) do
+        copy = NTupV.new(@entries.map { |e| NamedV.new(e.name, e.value.deep_clone) })
+      end
+      copy.not_nil!
+    end
   end
 
   class RangeV < Value
@@ -374,6 +435,14 @@ module ClearLS::Macros
 
     def class_desc : String
       "RangeLiteral"
+    end
+
+    def deep_clone : Value
+      copy : RangeV? = nil
+      Macros.guard_container(self) do
+        copy = RangeV.new(@from.deep_clone, @to.deep_clone, @exclusive)
+      end
+      copy.not_nil!
     end
 
     # Expands to the covered elements (Int or Char ranges only), like the
@@ -446,6 +515,14 @@ module ClearLS::Macros
 
     def class_desc : String
       "StringInterpolation"
+    end
+
+    def deep_clone : Value
+      copy : StringInterpV? = nil
+      Macros.guard_container(self) do
+        copy = StringInterpV.new(@pieces.map { |p| p.is_a?(Value) ? p.deep_clone.as(String | Value) : p })
+      end
+      copy.not_nil!
     end
   end
 
@@ -624,6 +701,124 @@ module ClearLS::Macros
       a.nil? && b.nil?
     else
       value_equals?(a, b, depth + 1)
+    end
+  end
+
+  # Deterministic content digest of a macro `Value`. Raises `Failed` on
+  # cyclic or excessively deep containers (via `guard_container`).
+  def self.value_digest(value : Value) : UInt64
+    StableHash.hash(String.build { |io| write_value_digest(value, io) })
+  end
+
+  private def self.write_value_digest(v : Value, io : IO) : Nil
+    case v
+    when NopV
+      io << "nop"
+    when NilV
+      io << "nil"
+    when BoolV
+      io << "bool:" << v.value
+    when NumV
+      io << "num:" << (v.int? ? 'i' : 'f') << ':' << v.text.bytesize << ':' << v.text
+    when CharV
+      io << "char:" << v.value.ord
+    when StrV
+      io << "str:" << v.value.bytesize << ':' << v.value
+    when SymV
+      io << "sym:" << v.name.bytesize << ':' << v.name
+    when MacroIdV
+      io << "id:" << v.text.bytesize << ':' << v.text
+    when RegexV
+      io << "re:" << v.text.bytesize << ':' << v.text
+    when NodeV
+      text = v.node.text
+      io << "node:" << v.desc.bytesize << ':' << v.desc << ':' << text.bytesize << ':' << text
+    when TypeNodeV
+      s = v.ref.to_s
+      io << "type:" << s.bytesize << ':' << s
+    when ArrV
+      guard_container(v) do
+        io << "arr:" << v.elems.size << '['
+        v.elems.each_with_index do |e, i|
+          io << ',' if i > 0
+          write_value_digest(e, io)
+        end
+        io << ']'
+        if of = v.of
+          io << ";of:"
+          write_value_digest(of, io)
+        else
+          io << ";noof"
+        end
+      end
+    when TupV
+      guard_container(v) do
+        io << "tup:" << v.elems.size << '['
+        v.elems.each_with_index do |e, i|
+          io << ',' if i > 0
+          write_value_digest(e, io)
+        end
+        io << ']'
+      end
+    when HashV
+      guard_container(v) do
+        io << "hash:" << v.entries.size << '['
+        v.entries.each_with_index do |e, i|
+          io << ',' if i > 0
+          io << '('
+          write_value_digest(e.key, io)
+          io << "=>"
+          write_value_digest(e.value, io)
+          io << ')'
+        end
+        io << ']'
+        if of = v.of
+          io << ";of:("
+          write_value_digest(of.key, io)
+          io << "=>"
+          write_value_digest(of.value, io)
+          io << ')'
+        else
+          io << ";noof"
+        end
+      end
+    when NTupV
+      guard_container(v) do
+        io << "ntup:" << v.entries.size << '['
+        v.entries.each_with_index do |e, i|
+          io << ',' if i > 0
+          io << '(' << e.name.bytesize << ':' << e.name << ':'
+          write_value_digest(e.value, io)
+          io << ')'
+        end
+        io << ']'
+      end
+    when RangeV
+      guard_container(v) do
+        io << "range:" << v.exclusive << '['
+        write_value_digest(v.from, io)
+        io << ','
+        write_value_digest(v.to, io)
+        io << ']'
+      end
+    when StringInterpV
+      guard_container(v) do
+        io << "interp:" << v.pieces.size << '['
+        v.pieces.each_with_index do |p, i|
+          io << ',' if i > 0
+          case p
+          when String
+            io << "s:" << p.bytesize << ':' << p
+          else
+            io << "v:"
+            write_value_digest(p, io)
+          end
+        end
+        io << ']'
+      end
+    else
+      s = v.to_s
+      io << "other:" << v.class_desc.bytesize << ':' << v.class_desc << ':' << s.bytesize << ':' << s
     end
   end
 end

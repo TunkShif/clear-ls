@@ -181,6 +181,17 @@ changing it. Grammar quirks are in
   depth-0 successful expansions whose `HostRead` log is empty or
   `FlagRead`/`VersionRead`-only (never `PathRead` or `TypeMetaRead`) and
   whose non-virtual paths all lie inside the same stdlib or shard pack root.
+- **Compile-time constant container mutations.** Key `DefMap#constant_values`
+  by `{declaring_type_id, name}` via `DefMap#lookup_constant_site` (never by
+  lookup scope, so inherited accumulators share the declaring owner while
+  redeclared subclass constants stay isolated). Stage working copies on
+  `DeclHost` and commit atomically before `walk_scope` and before the
+  `body.strip.empty?` early returns in `process_inline_macro` and
+  `expand_hook`. Resolve the active `DeclHost` from `interp.host` inside
+  `DeclTypeRef#call` so stored `TypeNodeV`s log reads on the running
+  expansion, exclude mutating expansions from `ExpansionCache` and
+  `try_update_in_place`, and keep expression-macro mutations local via
+  `ConstantStager`.
 - **`CompilerFacts.filter_source_defs` guardrails.** Never drop a method
   fact when its file's `ItemTree` had parse recovery (`tree.recovered`) or
   when the fact's byte offset falls inside any `MacroCall` (including

@@ -910,3 +910,185 @@ describe "DeclHost @top_level and nested constants" do
     DeclHost.validate_reads?(after_host.reads, map, Set(String).new, nil, loader).should be_true
   end
 end
+
+describe "DeclHost staged constant mutations" do
+  it "stages and commits Array, Hash, NamedTuple, and Tuple mutations across hosts" do
+    src = <<-CR
+      class Box
+        ARR = [] of Nil
+        HSH = {:items => [] of Nil}
+        NT = {prefix: ""}
+        TUP = {1, 2}
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    box = map.lookup_path("Box").not_nil!
+
+    h1 = DeclHost.new(map, box, f0, node_loader: loader)
+    res1 = expand_snippet(<<-CR, "m1", h1, f0)
+      macro m1
+        {% ARR << :a %}
+        {% HSH[:items] << :x %}
+        {% HSH[:k] = 9 %}
+        {% NT[:prefix] = "/v1" %}
+        {% TUP << 3 %}
+        ok
+      end
+      CR
+    res1.ok?.should be_true, res1.failure.try(&.message)
+    h1.mutated_constants?.should be_true
+    # Not committed yet:
+    map.constant_values.empty?.should be_true
+
+    h1.commit_constants.should be_true
+    map.constant_values.size.should eq 4
+
+    # Subsequent host reads committed values and invalidates old pre-mutation reads:
+    flags = Set(String).new
+    DeclHost.validate_reads?(h1.reads, map, flags, nil, loader).should be_false
+
+    h2 = DeclHost.new(map, box, f0, node_loader: loader)
+    res2 = expand_snippet(<<-CR, "m2", h2, f0)
+      macro m2
+        arr={{ARR}}
+        nested={{HSH[:items]}}
+        k={{HSH[:k]}}
+        nt={{NT[:prefix]}}
+        tup={{TUP}}
+      end
+      CR
+    res2.ok?.should be_true, res2.failure.try(&.message)
+    MacroSpec.normalize(res2.text.not_nil!).should eq(
+      %(arr=[:a] of Nil nested=[:x] of Nil k=9 nt="/v1" tup={1, 2, 3})
+    )
+    h2.mutated_constants?.should be_false
+    h2.commit_constants.should be_false
+    DeclHost.validate_reads?(h2.reads, map, flags, nil, loader).should be_true
+  end
+
+  it "rolls back staged mutations on discarded hosts or cyclic commits" do
+    src = <<-CR
+      class Box
+        A = [] of Nil
+        B = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    box = map.lookup_path("Box").not_nil!
+
+    # Discarded host leaves DefMap untouched:
+    h_fail = DeclHost.new(map, box, f0, node_loader: loader)
+    res_fail = expand_snippet("macro m\n{% A << :bad %}\n{% raise \"boom\" %}\nend", "m", h_fail, f0)
+    res_fail.ok?.should be_false
+    map.constant_values.empty?.should be_true
+
+    # Cyclic mutation fails atomically without committing B either:
+    h_cyc = DeclHost.new(map, box, f0, node_loader: loader)
+    res_cyc = expand_snippet("macro m\n{% B << :good %}\n{% A << A %}\nok\nend", "m", h_cyc, f0)
+    res_cyc.ok?.should be_true
+    expect_raises(Macros::Failed, "cyclic macro value") do
+      h_cyc.commit_constants
+    end
+    map.constant_values.empty?.should be_true
+  end
+
+  it "shares inherited constants by declaring owner and isolates redeclared subclass constants" do
+    src = <<-CR
+      class Base
+        SHARED = [] of Nil
+        OWN = [] of Nil
+      end
+      class Sub1 < Base
+      end
+      class Sub2 < Base
+        OWN = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    base = map.lookup_path("Base").not_nil!
+    sub1 = map.lookup_path("Sub1").not_nil!
+    sub2 = map.lookup_path("Sub2").not_nil!
+
+    h1 = DeclHost.new(map, sub1, f0, node_loader: loader)
+    expand_snippet("macro m\n{% SHARED << :from_sub1 %}\n{% OWN << :from_sub1 %}\nend", "m", h1, f0).ok?.should be_true
+    h1.commit_constants.should be_true
+
+    h2 = DeclHost.new(map, sub2, f0, node_loader: loader)
+    res2 = expand_snippet(<<-CR, "m", h2, f0)
+      macro m
+        {% SHARED << :from_sub2 %}
+        {% OWN << :from_sub2 %}
+        shared={{SHARED}} own={{OWN}} base_own={{Base::OWN}}
+      end
+      CR
+    res2.ok?.should be_true, res2.failure.try(&.message)
+    h2.commit_constants.should be_true
+
+    MacroSpec.normalize(res2.text.not_nil!).should eq(
+      "shared=[:from_sub1, :from_sub2] of Nil own=[:from_sub2] of Nil base_own=[:from_sub1] of Nil"
+    )
+    map.constant_values.has_key?({base, "SHARED"}).should be_true
+    map.constant_values.has_key?({sub1, "SHARED"}).should be_false
+    map.constant_values.has_key?({sub2, "OWN"}).should be_true
+  end
+
+  it "records TypeNode reads on the active host even when TypeNodeV was stored by an earlier host" do
+    src = <<-CR
+      class Registry
+        TYPES = [] of Nil
+      end
+      class Item
+        DATA = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    reg = map.lookup_path("Registry").not_nil!
+    item = map.lookup_path("Item").not_nil!
+
+    # Host 1 stores TypeNodeV(Item) inside Registry::TYPES
+    h1 = DeclHost.new(map, reg, f0, node_loader: loader)
+    expand_snippet("macro track\n{% TYPES << Item %}\nend", "track", h1, f0).ok?.should be_true
+    h1.commit_constants.should be_true
+
+    # Host 2 mutates Item::DATA
+    h2 = DeclHost.new(map, item, f0, node_loader: loader)
+    expand_snippet("macro add\n{% DATA << :col1 %}\nend", "add", h2, f0).ok?.should be_true
+    h2.commit_constants.should be_true
+
+    # Host 3 reads TYPES and invokes type.constant(:DATA); TypeMetaRead must go to h3.reads
+    h1_reads_before = h1.reads.size
+    h3 = DeclHost.new(map, reg, f0, node_loader: loader)
+    res3 = expand_snippet(<<-CR, "dump", h3, f0)
+      macro dump
+        {% for t in TYPES %}{{t.name}}={{t.constant(:DATA)}}{% end %}
+      end
+      CR
+    res3.ok?.should be_true, res3.failure.try(&.message)
+    MacroSpec.normalize(res3.text.not_nil!).should eq "Item=[:col1] of Nil"
+    h1.reads.size.should eq h1_reads_before
+    h3.reads.any? do |r|
+      r.is_a?(TypeMetaRead) && r.type_name == "Item" && r.query == "constant" && r.arg == "DATA"
+    end.should be_true
+
+    flags = Set(String).new
+    DeclHost.validate_reads?(h3.reads, map, flags, nil, loader).should be_true
+
+    # Mutating Item::DATA further invalidates h3's TypeMetaRead("constant")
+    h4 = DeclHost.new(map, item, f0, node_loader: loader)
+    expand_snippet("macro add\n{% DATA << :col2 %}\nend", "add", h4, f0).ok?.should be_true
+    h4.commit_constants.should be_true
+    DeclHost.validate_reads?(h3.reads, map, flags, nil, loader).should be_false
+  end
+end
