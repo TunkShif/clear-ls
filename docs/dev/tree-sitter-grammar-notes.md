@@ -57,6 +57,7 @@ What fails today (the deferred list C of Phase 19 in
 | Escaped macro tag with a nested macro expression (C3) | `\{% if Int{{n}} == LibGMP::SI %}` (`big/big_int.cr`, the one stdlib failure) | `\{%` is literal text to Crystal's macro lexer, but the grammar reads `{%` as a macro statement; a scanner try (consume `\{%` as content) broke the corpus's "escaped macro expression" tree and still left the `{% end %}` pairs unbalanced. Needs a model of escaped tags in the macro grammar |
 | Keywords as names outside accessors (C5) | `def select`, `x.end`, named args `begin:` | upstream #132's scanner route; A3 covers `getter begin : T`. No failing file in the stdlib or external set |
 | Error recovery for half-typed code (C6) | `@[` alone, `@[JSON::` eating the next `def`, unclosed `def foo(` | recovery tuning; clear-ls works around (below) |
+| Command-style macro call taking `def` | `memoize def foo(x : Int32); x; end` | `def` parses as `(call (identifier "def") ...)` rather than `method_def` (`test/corpus/todo.txt:70-79`), and `memoize(def ...)` fails to parse |
 
 Not grammar bugs (the compiler rejects them too): mixed hash/named-tuple
 keys `{1 => 2, b: 3}` (C1), `{{` as two tuple braces (C2),
@@ -112,3 +113,15 @@ grammar". Upstream PRs are not offered for now.
 
 - Keyword accessor names (`getter begin : T`) arrive as one `var` token
   `begin : ` (keyword and separator); lowering trims it.
+
+- `heredoc_body` sits in `extras` after the line containing
+  `heredoc_start`; `Syntax.heredoc_body_for` pairs the `k`-th start on a
+  line with the `k`-th following body in FIFO order, and `Items::Lower`
+  extends `MacroCall#range` / `text_hash` through trailing `heredoc_body`
+  siblings.
+
+- Parameterless `macro_def`s without `;` stay outside macro mode until
+  the first body token, so leading `#` lines attach as direct `(comment)`
+  siblings of `macro_def` before `body`;
+  `Macros::Interpreter#write_macro_def_body` emits those after the header
+  newline while skipping header inline and parameter comments.

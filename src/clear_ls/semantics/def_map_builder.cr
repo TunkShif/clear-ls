@@ -375,7 +375,7 @@ module ClearLS::Semantics
                       end
           return false unless macro_def && macro_def.kind.macro_def?
 
-          call_node = parse_node_from_text(new_text, new_line_index, new_call.range)
+          call_node = parse_call_from_text(new_text, new_line_index, new_call.range)
           return false unless call_node
 
           host = DeclHost.new(
@@ -1282,9 +1282,9 @@ module ClearLS::Semantics
       if text.nil? || composed_span_map.nil?
         macro_def = load_macro_def(macro_site) || return false
         call_node = if pt = parent_tree
-                      node_in_tree(pt, call.range)
+                      call_node_in_tree(pt, call.range)
                     else
-                      parse_node_at(call_file, call.range)
+                      parse_call_at(call_file, call.range)
                     end
         return false unless call_node
 
@@ -2089,6 +2089,40 @@ module ClearLS::Semantics
       return nil if range.empty? || range.start > range.end || range.end > text.bytesize
       tree = @parser.parse_ranges(text, [range], line_index)
       node_in_tree(tree, range)
+    end
+
+    private def parse_call_at(file : FileId, range : TextRange) : Syntax::Node?
+      key = {file, range}
+      return @node_cache[key] if @node_cache.has_key?(key)
+      text = read_file_text(file)
+      unless text
+        @node_cache[key] = nil
+        return nil
+      end
+      @node_cache[key] = parse_call_from_text(text, line_index_for(file, text), range)
+    end
+
+    private def parse_call_from_text(text : String, line_index : LineIndex, range : TextRange) : Syntax::Node?
+      return nil if range.empty? || range.start > range.end || range.end > text.bytesize
+      tree = @parser.parse_ranges(text, [range], line_index)
+      call_node_in_tree(tree, range)
+    end
+
+    private def call_node_in_tree(tree : Syntax::Tree, range : TextRange) : Syntax::Node?
+      if exact = node_in_tree(tree, range)
+        return exact
+      end
+      return nil if range.start >= range.end || range.end > tree.text.bytesize
+      node = tree.node_at(range.start, range.start, named: true)
+      best : Syntax::Node? = nil
+      while n = node
+        break if n == tree.root
+        if n.start_byte == range.start && range.covers?(n.range) && (n.kind.call? || n.kind.index_call?)
+          best = n
+        end
+        node = n.parent
+      end
+      best
     end
 
     private def node_in_tree(tree : Syntax::Tree, range : TextRange) : Syntax::Node?

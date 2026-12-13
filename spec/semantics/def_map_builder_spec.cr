@@ -3617,3 +3617,265 @@ describe "hook expansion range shifts" do
     prog(map, "from_b").size.should eq 1
   end
 end
+
+describe "DefMapBuilder macro evaluator parity" do
+  it "forwards typed ArrayLiteral values across macro calls without extra parens" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Model
+        COLUMNS = [{name: :email, type: String}] of Nil
+
+        macro forward_cols
+          consume_cols({{ COLUMNS }})
+        end
+
+        macro consume_cols(columns)
+          {% for col in columns %}
+            def {{ col[:name].id }} : {{ col[:type] }}
+            end
+          {% end %}
+        end
+
+        forward_cols
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    methods = mem(map, "Model", "email")
+    methods.size.should eq 1
+    methods.first.item.signature.not_nil!.return_type.should eq "String"
+  end
+
+  it "keeps MacroId return type when transforming @type.name in declarations" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class MyTask
+        macro gen
+          def self.task_name : String
+            "{{ @type.name.gsub(/::/, ".").underscore }}"
+          end
+        end
+        gen
+      end
+      CR
+    map, _, ids, _ = build_in_memory({path => src}, [path])
+    fid = ids[path]
+    methods = mem(map, "MyTask", "self.task_name")
+    methods.size.should eq 1
+    methods.first.item.signature.not_nil!.receiver.should eq "self"
+    methods.first.item.signature.not_nil!.return_type.should eq "String"
+    exp = map.expansions.for_file(fid).find! { |e| e.macro_name == "gen" }
+    exp.text.should contain %("my_task")
+  end
+
+  it "expands declarations using &. with arguments, index chains, and command-style is_a?" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      macro add_route(path)
+        {% parts = path.split('/').reject(&.empty?) %}
+        {% params = parts.select(&.starts_with?(':')) %}
+        {% for p in params %}
+          def param_{{ p[1..].id }} : String
+            ""
+          end
+        {% end %}
+      end
+
+      macro check_cols(cols)
+        {% if cols.map(&.[:name].stringify).includes?(":updated_at") %}
+          def has_updated_at : Bool
+            true
+          end
+        {% end %}
+      end
+
+      class Router
+        add_route("/users/:id")
+        check_cols([{name: :updated_at}])
+
+        macro method_added(method)
+          {% raise "missing type" if method.args.any? &.restriction.is_a?(Nop) %}
+          def {{ method.name.id }}_checked : Bool
+            true
+          end
+        end
+
+        def find_user(id : Int32) : String
+          ""
+        end
+
+        def bad_memo(x) : String
+          ""
+        end
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+    mem(map, "Router", "param_id").size.should eq 1
+    mem(map, "Router", "has_updated_at").size.should eq 1
+    mem(map, "Router", "find_user_checked").size.should eq 1
+    mem(map, "Router", "bad_memo_checked").should be_empty
+  end
+
+  it "expands macro calls with plain and interpolated heredoc arguments" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Task
+        macro help_message(help_text)
+          def self.task_help_message : String
+            {{ help_text }}
+          end
+        end
+
+        macro pair(a, b)
+          def self.first_doc : String
+            {{ a }}
+          end
+          def self.second_doc : String
+            {{ b }}
+          end
+        end
+
+        help_message <<-TEXT
+          hello world
+        TEXT
+
+        private pair <<-A, <<-B
+          alpha
+        A
+          beta
+        B
+      end
+
+      class AvramTask
+        def self.task_summary : String
+          "Drop, recreate, and run migrations."
+        end
+
+        macro help_message(help_text)
+          def self.task_help_message : String
+            {{ help_text }}
+          end
+        end
+
+        help_message <<-TEXT
+          \#{task_summary}
+
+          Example:
+
+            lucky db.reset
+
+        TEXT
+      end
+      CR
+    map, _, ids, _ = build_in_memory({path => src}, [path])
+    fid = ids[path]
+
+    task_help = mem(map, "Task", "self.task_help_message")
+    task_help.size.should eq 1
+    task_help.first.item.signature.not_nil!.return_type.should eq "String"
+    mem(map, "Task", "self.first_doc").size.should eq 1
+    mem(map, "Task", "self.second_doc").size.should eq 1
+    mem(map, "Task", "self.first_doc").first.item.visibility.should eq Items::Visibility::Private
+
+    avram_help = mem(map, "AvramTask", "self.task_help_message")
+    avram_help.size.should eq 1
+    exps = map.expansions.for_file(fid)
+    avram_exp = exps.find! { |e| e.macro_name == "help_message" && e.text.includes?("task_summary") }
+    avram_exp.text.should contain %("  \#{task_summary}\\n\\n  Example:\\n\\n    lucky db.reset\\n")
+    call_line = src.byte_index("help_message <<-TEXT\n    \#{task_summary}").not_nil!
+    call_end = src.byte_index("help_message <<-TEXT", call_line).not_nil! + "help_message <<-TEXT".bytesize
+    avram_exp.span_map.call_range.should eq TextRange.new(call_line.to_u32, call_end.to_u32)
+  end
+
+  it "invalidates fingerprint and updates heredoc expansions in place and with warm cache" do
+    path = "/proj/main.cr"
+    old_src = <<-CR
+      class Task
+        macro help_message(help_text)
+          def self.task_help_message : String
+            {{ help_text }}
+          end
+        end
+
+        help_message <<-TEXT
+          hello old
+        TEXT
+      end
+      CR
+    new_src = old_src.sub("hello old", "hello new")
+
+    parser = Syntax::Parser.new
+    old_tree = Items::Lower.lower(parser.parse(old_src))
+    new_tree = Items::Lower.lower(parser.parse(new_src))
+    old_tree.fingerprint.should_not eq new_tree.fingerprint
+    old_tree.items.first.macro_calls.first.text_hash.should_not eq new_tree.items.first.macro_calls.first.text_hash
+
+    cache = ExpansionCache.new
+    map, builder, ids, trees = build_in_memory({path => old_src}, [path], cache: cache)
+    fid = ids[path]
+    map.expansions.for_file(fid).first.text.should contain "hello old"
+
+    builder.try_update_in_place(map, fid, trees[fid], new_tree, new_src).should be_true
+    map.expansions.for_file(fid).first.text.should contain "hello new"
+
+    map2, _, ids2, _ = build_in_memory({path => new_src}, [path], cache: cache)
+    map2.expansions.for_file(ids2[path]).first.text.should contain "hello new"
+  end
+
+  # Leading doc comments inside parameterless macros and finished hooks (#31).
+  it "preserves leading doc comments inside parameterless macros and finished hooks" do
+    path = "/proj/main.cr"
+    src = <<-CR
+      class Habitat
+        macro finished
+          # Raises an error when a required setting is missing.
+          #
+          # More details.
+          def self.raise_if_missing_settings! : Nil
+          end
+        end
+
+        macro m_doc
+          # Attached doc
+          def self.with_doc : Int32
+            1
+          end
+        end
+
+        macro m_blank
+          # Detached comment
+
+          def self.without_doc : Int32
+            2
+          end
+        end
+
+        macro m_header # header comment
+          def self.header_only : Int32
+            3
+          end
+        end
+
+        m_doc
+        m_blank
+        m_header
+      end
+      CR
+    map, _, _, _ = build_in_memory({path => src}, [path])
+
+    habitat_def = mem(map, "Habitat", "self.raise_if_missing_settings!")
+    habitat_def.size.should eq 1
+    habitat_def.first.item.doc.should eq "Raises an error when a required setting is missing.\n\nMore details."
+
+    with_doc = mem(map, "Habitat", "self.with_doc")
+    with_doc.size.should eq 1
+    with_doc.first.item.doc.should eq "Attached doc"
+
+    without_doc = mem(map, "Habitat", "self.without_doc")
+    without_doc.size.should eq 1
+    without_doc.first.item.doc.should be_nil
+
+    header_only = mem(map, "Habitat", "self.header_only")
+    header_only.size.should eq 1
+    header_only.first.item.doc.should be_nil
+  end
+end

@@ -212,3 +212,47 @@ describe "Syntax::Tree#node_at" do
     tree.node_at(text.index!("class").to_u32).not_nil!.tree.should be tree
   end
 end
+
+describe "Syntax.heredoc_body_for" do
+  parser = Syntax::Parser.new
+
+  it "pairs single and multi-heredoc starts to their bodies in FIFO order and returns nil when missing" do
+    single_src = "help <<-TEXT\n  hello\nTEXT\n"
+    single_tree = parser.parse(single_src)
+    starts = [] of Node
+    single_tree.root.walk do |n|
+      starts << n if n.kind.heredoc_start?
+      true
+    end
+    starts.size.should eq 1
+    body = Syntax.heredoc_body_for(starts[0]).not_nil!
+    body.kind.heredoc_body?.should be_true
+    body.text.should contain "hello"
+
+    pair_src = "pair(<<-A, <<-B)\n  first\nA\n  second\nB\n"
+    pair_tree = parser.parse(pair_src)
+    pair_starts = [] of Node
+    pair_tree.root.walk do |n|
+      pair_starts << n if n.kind.heredoc_start?
+      true
+    end
+    pair_starts.size.should eq 2
+    first_body = Syntax.heredoc_body_for(pair_starts[0]).not_nil!
+    second_body = Syntax.heredoc_body_for(pair_starts[1]).not_nil!
+    first_body.text.should contain "first"
+    first_body.text.should_not contain "second"
+    second_body.text.should contain "second"
+    second_body.text.should_not contain "first"
+
+    missing_src = "pair(<<-A, <<-B)\n  first\nA\n"
+    missing_tree = parser.parse(missing_src)
+    missing_starts = [] of Node
+    missing_tree.root.walk do |n|
+      missing_starts << n if n.kind.heredoc_start?
+      true
+    end
+    missing_starts.size.should eq 2
+    Syntax.heredoc_body_for(missing_starts[0]).should_not be_nil
+    Syntax.heredoc_body_for(missing_starts[1]).should be_nil
+  end
+end

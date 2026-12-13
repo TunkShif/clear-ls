@@ -178,16 +178,16 @@ module ClearLS::Macros
   end
 
   # A `do ... end` / `{ |x| ... }` block attached to a macro call or a
-  # method call inside macro code. `&.meth` shorthand stores the method
-  # name in `implicit` instead of a body.
+  # method call inside macro code. `&.expr` shorthand stores the inner
+  # implicit-object expression in `implicit_node` instead of a body.
   struct CallBlock
     getter params : Array(String)
     getter splat_index : Int32?
     getter body : Syntax::Node?
-    getter implicit : String?
+    getter implicit_node : Syntax::Node?
     getter yield_range : TextRange?
 
-    def initialize(@params : Array(String), @splat_index : Int32?, @body : Syntax::Node?, @implicit : String? = nil, @yield_range : TextRange? = nil)
+    def initialize(@params : Array(String), @splat_index : Int32?, @body : Syntax::Node?, @implicit_node : Syntax::Node? = nil, @yield_range : TextRange? = nil)
     end
   end
 
@@ -229,6 +229,7 @@ module ClearLS::Macros
     @io : IO::Memory
     @call_block : CallBlock?
     @call_block_range : TextRange? = nil
+    @implicit_obj : Value? = nil
     @converter : Converter
     @parser = Syntax::Parser.new
     @recorder : SpanRecorder?
@@ -258,10 +259,7 @@ module ClearLS::Macros
     def run(macro_def : Syntax::Node) : String
       @macro_range = macro_def.range
       bind(macro_def)
-      body = macro_def.field(Syntax::Field::Body)
-      if body
-        write_body(body)
-      end
+      write_macro_def_body(macro_def)
       @io.to_s
     end
 
@@ -293,9 +291,7 @@ module ClearLS::Macros
     def run_hook(macro_def : Syntax::Node, args : Array(Value)) : String
       @macro_range = macro_def.range
       bind_hook_args(macro_def, args)
-      if body = macro_def.field(Syntax::Field::Body)
-        write_body(body)
-      end
+      write_macro_def_body(macro_def)
       @io.to_s
     end
 
@@ -625,6 +621,55 @@ module ClearLS::Macros
       Syntax::Kind::MacroVerbatim, Syntax::Kind::MacroVar,
     }
 
+    private def leading_body_comments(macro_def : Syntax::Node, body : Syntax::Node?) : {UInt32, Array(Syntax::Node)}?
+      # Macros with `(...)` or `;` enter macro body mode right after `)` / `;`,
+      # so leading body comments already live inside `body` (and any direct
+      # comment child belongs inside multiline parameters).
+      return nil if macro_def.children.any? { |c| !c.named? && (c.type == ")" || c.type == ";") }
+      name = macro_def.field(Syntax::Field::Name) || return nil
+      bytes = macro_def.tree.text.to_slice
+      limit = macro_def.end_byte.to_i
+      i = name.end_byte.to_i
+      while i < limit && bytes[i] != '\n'.ord
+        i += 1
+      end
+      return nil if i >= limit
+      sig_end = (i + 1).to_u32
+      body_start = body.try(&.start_byte)
+      comments = macro_def.children.select do |c|
+        c.kind.comment? && c.start_byte >= sig_end && (body_start.nil? || c.end_byte <= body_start)
+      end
+      return nil if comments.empty?
+      {sig_end, comments}
+    end
+
+    # Parameterless macros without `;` stay in normal Crystal mode until the
+    # first body token, so leading `#` lines attach to `macro_def` as `comment`
+    # siblings before `body`. Emit them (after the header line) ahead of `body`.
+    private def write_macro_def_body(macro_def : Syntax::Node) : Nil
+      body = macro_def.field(Syntax::Field::Body)
+      if leading = leading_body_comments(macro_def, body)
+        sig_end, comments = leading
+        text = macro_def.tree.text
+        if comments[0].start_byte > sig_end
+          gap = TextRange.new(sig_end, comments[0].start_byte)
+          write(text.byte_slice(gap.start, gap.size), SpanKind::MacroDef, @macro_file, gap)
+        end
+        comments.each_with_index do |c, idx|
+          step!(c)
+          emit_spliced(c)
+          next_start = idx + 1 < comments.size ? comments[idx + 1].start_byte : body.try(&.start_byte)
+          if next_start && next_start > c.end_byte
+            gap = TextRange.new(c.end_byte, next_start)
+            write(text.byte_slice(gap.start, gap.size), SpanKind::MacroDef, @macro_file, gap)
+          elsif next_start.nil?
+            write("\n", SpanKind::MacroDef, @macro_file, c.range)
+          end
+        end
+      end
+      write_body(body) if body
+    end
+
     private def write_body(body : Syntax::Node) : Nil
       children = body.named_children
       # Precompute escapes: a macro node right after macro_content whose
@@ -706,7 +751,13 @@ module ClearLS::Macros
         when .macro_var?
           write(fresh_name(c), SpanKind::CallSite, @call_file, @call.range)
         when .comment?
-          # skip
+          emit_spliced(c)
+          if (nxt = children[i + 1]?) && nxt.start_byte > c.end_byte
+            gap = TextRange.new(c.end_byte, nxt.start_byte)
+            write(c.tree.text.byte_slice(gap.start, gap.size), SpanKind::MacroDef, @macro_file, gap)
+          elsif nxt.nil?
+            write("\n", SpanKind::MacroDef, @macro_file, c.range)
+          end
         else
           if MACRO_NODES.includes?(c.kind)
             write_verbatim_escaped(c.text, c.range) if escaped.includes?(i)
@@ -1133,8 +1184,6 @@ module ClearLS::Macros
       tree.root.named_children.each { |c| exec_stmt(c) }
     end
 
-    # A literal with an `of` type is emitted in parens: `{{e}}.m` would
-    # otherwise give `[] of T.m`, where `.m` continues the type.
     private def emit_value(v : Value) : Nil
       if v.is_a?(NodeV) && from_caller?(v.node)
         text = format_value(v, @max_output.to_i64 - @io.size)
@@ -1147,14 +1196,9 @@ module ClearLS::Macros
       elsif v.is_a?(MacroIdV) && (sr = v.source_range) && v.text.bytesize == sr.size
         write(v.text, SpanKind::Exact, @call_file, sr, from_yield: false)
       else
-        typed = (v.is_a?(ArrV) && v.of) || (v.is_a?(HashV) && v.of)
         remaining = @max_output.to_i64 - @io.size
         remaining = 0_i64 if remaining < 0
-        buf = BoundedOutput.new(remaining, @max_output)
-        buf << '(' if typed
-        v.macro_to_s(buf)
-        buf << ')' if typed
-        write(buf.to_s, SpanKind::CallSite, @call_file, @call.range)
+        write(format_value(v, remaining), SpanKind::CallSite, @call_file, @call.range)
       end
     end
 
@@ -1347,17 +1391,13 @@ module ClearLS::Macros
           resolve_path(node)
         end
       when .heredoc_start?
-        eval_string_pieces(heredoc_children(node))
+        eval_heredoc(node)
       when .heredoc_body?
-        eval_string_pieces(node.named_children.reject(&.kind.heredoc_end?))
+        eval_heredoc_body(nil, node)
       when .call?, .implicit_object_call?
         eval_call(node)
       when .index_call?
-        recv_node = node.named_child(0)
-        fail!("malformed index call", node) unless recv_node
-        recv = eval_for_receiver(recv_node)
-        args = index_call_args(node).map { |a| eval(a) }
-        interpret(recv, "[]", args, nil, nil, node)
+        eval_index_call(node)
       when .assign?
         eval_assign(node)
       when .op_assign?
@@ -1435,24 +1475,24 @@ module ClearLS::Macros
       StrV.new(buf.to_s)
     end
 
-    # A heredoc's `heredoc_body` node is a sibling of the statement holding
-    # `heredoc_start`, not a child of the argument list.
-    private def heredoc_children(node : Syntax::Node) : Array(Syntax::Node)
-      anc = node
-      parent = node.parent
-      while parent && !parent.kind.expressions?
-        anc = parent
-        parent = parent.parent
-      end
-      if parent
-        siblings = parent.named_children
-        if (idx = siblings.index(anc))
-          if (body = siblings[idx + 1..].find(&.kind.heredoc_body?))
-            return body.named_children
-          end
+    private def eval_heredoc(node : Syntax::Node) : Value
+      body = Syntax.heredoc_body_for(node) || fail!("unterminated heredoc", node)
+      eval_heredoc_body(node, body)
+    end
+
+    private def eval_heredoc_body(start_node : Syntax::Node?, body : Syntax::Node) : Value
+      pieces = Converter.heredoc_pieces(start_node, body) || fail!("unterminated heredoc", start_node || body)
+      buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+      pieces.each do |p|
+        case p
+        when String
+          buf << p
+        else
+          inner = p.named_children.first?
+          (inner ? eval(inner) : NilV.new).macro_to_s(buf)
         end
       end
-      [] of Syntax::Node
+      StrV.new(buf.to_s)
     end
 
     private def eval_collection(node : Syntax::Node) : Value
@@ -1567,19 +1607,29 @@ module ClearLS::Macros
       when .identifier?, .underscore?
         @vars[lhs.text] = value
       when .index_call?
-        recv_node = lhs.named_child(0).not_nil!
-        recv = eval(recv_node)
-        args = index_call_args(lhs).map { |a| eval(a) }
+        recv_node, recv = index_call_receiver(lhs)
+        args = index_call_args(lhs, recv_node).map { |a| eval(a) }
         interpret(recv, "[]=", args + [value], nil, nil, node)
       when .call?, .implicit_object_call?
-        recv_node = lhs.field(Syntax::Field::Receiver)
-        if recv_node
-          recv = eval(recv_node)
-          name = (lhs.field_text(Syntax::Field::Method) || "") + "="
-          interpret(recv, name, [value], nil, nil, node)
-        else
-          fail!("can't assign to #{lhs.text} in a macro", lhs)
+        if lhs.kind.implicit_object_call? && lhs.field(Syntax::Field::Method).nil?
+          if idx = lhs.named_children.find(&.kind.index_call?)
+            recv_node, recv = index_call_receiver(idx, implicit: true, outer_receiver: lhs.field(Syntax::Field::Receiver))
+            args = index_call_args(idx, recv_node).map { |a| eval(a) }
+            interpret(recv, "[]=", args + [value], nil, nil, node)
+            return
+          end
         end
+        recv_node = lhs.field(Syntax::Field::Receiver)
+        recv = if recv_node
+                 eval(recv_node)
+               elsif lhs.kind.implicit_object_call?
+                 @implicit_obj || fail!("implicit object call outside block", lhs)
+               else
+                 fail!("can't assign to #{lhs.text} in a macro", lhs)
+               end
+        raw_name = lhs.field_text(Syntax::Field::Method) || ""
+        raw_name = raw_name.lchop('.').lstrip if lhs.kind.implicit_object_call?
+        interpret(recv, raw_name + "=", [value], nil, nil, node)
       else
         fail!("can't assign to #{lhs.text} in a macro", lhs)
       end
@@ -1596,14 +1646,47 @@ module ClearLS::Macros
       value
     end
 
+    private def index_call_op(node : Syntax::Node) : String
+      close = node.children.reverse_each.find { |c| !c.named? && c.type.starts_with?(']') }
+      "[]#{close.try(&.type.lchop(']'))}"
+    end
+
+    private def index_call_receiver(node : Syntax::Node, *, implicit : Bool = false, outer_receiver : Syntax::Node? = nil) : {Syntax::Node?, Value}
+      recv_node = node.field(Syntax::Field::Receiver) || outer_receiver
+      if recv_node.nil? && !implicit
+        first = node.named_child(0)
+        recv_node = first if first && !first.kind.operator? && !first.kind.argument_list?
+      end
+      recv = if recv_node
+               eval_for_receiver(recv_node)
+             elsif implicit
+               @implicit_obj || fail!("implicit object call outside block", node)
+             else
+               fail!("malformed index call", node)
+             end
+      {recv_node, recv}
+    end
+
+    private def eval_index_call(node : Syntax::Node, *, implicit : Bool = false, outer_receiver : Syntax::Node? = nil) : Value
+      recv_node, recv = index_call_receiver(node, implicit: implicit, outer_receiver: outer_receiver)
+      args = index_call_args(node, recv_node).map { |a| eval(a) }
+      interpret(recv, index_call_op(node), args, nil, nil, node)
+    end
+
     # Argument nodes of an `index_call` (`recv[a, k: v]`): receiver skipped,
     # the `operator` token skipped, `argument_list` flattened.
-    private def index_call_args(node : Syntax::Node) : Array(Syntax::Node)
+    private def index_call_args(node : Syntax::Node, recv_node : Syntax::Node? = nil) : Array(Syntax::Node)
+      skip = recv_node || node.field(Syntax::Field::Receiver)
+      if skip.nil?
+        first = node.named_child(0)
+        skip = first if first && !first.kind.operator? && !first.kind.argument_list?
+      end
       args = [] of Syntax::Node
-      (node.named_children[1..]? || [] of Syntax::Node).each do |ch|
+      node.named_children.each do |ch|
+        next if ch == skip || ch.kind.operator? || ch.kind.comment?
         if ch.kind.argument_list?
           ch.named_children.each { |c| args << c unless c.kind.comment? }
-        elsif !ch.kind.operator? && !ch.kind.comment?
+        else
           args << ch
         end
       end
@@ -1613,7 +1696,14 @@ module ClearLS::Macros
     private def eval_call(node : Syntax::Node) : Value
       receiver_node = node.field(Syntax::Field::Receiver)
       method_node = node.field(Syntax::Field::Method)
+      if node.kind.implicit_object_call? && method_node.nil?
+        if idx = node.named_children.find(&.kind.index_call?)
+          return eval_index_call(idx, implicit: true, outer_receiver: receiver_node)
+        end
+      end
       name = method_node.try(&.text) || (receiver_node ? "call" : node.named_child(0).try(&.text) || "")
+      name = name.lchop('.').lstrip if node.kind.implicit_object_call?
+      implicit_recv = node.kind.implicit_object_call? && receiver_node.nil?
 
       args_node = node.field(Syntax::Field::Arguments)
       positional_nodes = [] of Syntax::Node
@@ -1625,34 +1715,42 @@ module ClearLS::Macros
 
       # `x.is_a?(T)` / `x.responds_to?(T)`: the type arg is a macro class
       # name resolved here, not through the host.
-      if receiver_node && name == "is_a?" && positional_nodes.size == 1
-        recv = eval(receiver_node)
+      if (receiver_node || implicit_recv) && name == "is_a?" && positional_nodes.size == 1
+        recv = receiver_node ? eval(receiver_node) : (@implicit_obj || fail!("implicit object call outside block", node))
         return BoolV.new(macro_type_check(recv, positional_nodes[0]))
       end
 
       block_node = node.field(Syntax::Field::Block)
       block = block_node ? make_block(block_node) : nil
       if block.nil?
-        # `&.meth` shorthand
+        # `&.expr` shorthand
         ba = node.named_children.find(&.kind.block_argument?) ||
              args_node.try(&.named_children).try(&.find(&.kind.block_argument?))
         if ba
-          if (ioc = ba.named_children.find(&.kind.implicit_object_call?))
-            mname = (ioc.field_text(Syntax::Field::Method) || ioc.text).lchop('&').lchop('.')
-            block = CallBlock.new([""], nil, nil, mname)
+          inner = ba.named_children.find { |c| !c.kind.comment? }
+          short_assign = inner && (inner.kind.assign? || inner.kind.op_assign?) &&
+                         inner.field(Syntax::Field::Lhs).try(&.kind.implicit_object_call?)
+          if inner && (inner.kind.implicit_object_call? || short_assign)
+            block = CallBlock.new([] of String, nil, nil, implicit_node: inner)
           else
             fail!("unsupported block argument #{ba.text} in a macro", ba)
           end
         end
       end
 
-      args = positional_nodes.map { |a| eval(a) }
-      named_args = named_nodes.map { |e| NamedV.new(e[0], eval(e[1])) }
-
       if receiver_node
         recv = eval_for_receiver(receiver_node)
+        args = positional_nodes.map { |a| eval(a) }
+        named_args = named_nodes.map { |e| NamedV.new(e[0], eval(e[1])) }
+        interpret(recv, name, args, named_args, block, node)
+      elsif implicit_recv
+        recv = @implicit_obj || fail!("implicit object call outside block", node)
+        args = positional_nodes.map { |a| eval(a) }
+        named_args = named_nodes.map { |e| NamedV.new(e[0], eval(e[1])) }
         interpret(recv, name, args, named_args, block, node)
       else
+        args = positional_nodes.map { |a| eval(a) }
+        named_args = named_nodes.map { |e| NamedV.new(e[0], eval(e[1])) }
         eval_top_level(name, args, node, named_args, block)
       end
     end
@@ -1661,6 +1759,11 @@ module ClearLS::Macros
       # `x.is_a?(A | B)` — union of macro types
       if arg.kind.union_type?
         return arg.named_children.any? { |c| macro_type_check(recv, c) }
+      end
+      if arg.kind.call? && arg.field_text(Syntax::Field::Method) == "|"
+        lhs = arg.field(Syntax::Field::Receiver)
+        rhs = arg.field(Syntax::Field::Arguments).try(&.named_children.first?)
+        return (lhs ? macro_type_check(recv, lhs) : false) || (rhs ? macro_type_check(recv, rhs) : false)
       end
       name = arg.kind.constant? ? arg.text : (convert(arg).is_a?(NodeV) ? arg.text : nil)
       return false unless name
@@ -1675,8 +1778,7 @@ module ClearLS::Macros
     private def eval_top_level(name : String, args : Array(Value), node : Syntax::Node, named_args = nil, block = nil) : Value
       case name
       when "raise"
-        msg = args.first?.try { |v| format_value(v) } || "macro raise"
-        fail!(msg, node)
+        fail!(macro_raise_message(args), node)
       when "flag?"
         flag_name = args.first?.try { |a| a.is_a?(SymV) ? check_string_size(a.name) : format_value(a) } || ""
         if (v = @host.flag?(flag_name)).nil?
@@ -1702,6 +1804,23 @@ module ClearLS::Macros
       else
         fail!("undefined macro variable or method '#{name}'", node)
       end
+    end
+
+    private def macro_raise_message(args : Array(Value)) : String
+      return "macro raise" if args.empty?
+      buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+      args.each_with_index do |arg, i|
+        buf << ' ' if i > 0
+        case arg
+        when StrV     then buf << arg.value
+        when SymV     then buf << arg.name
+        when MacroIdV then buf << arg.text
+        when CharV    then buf << arg.value
+        else               arg.macro_to_s(buf)
+        end
+      end
+      msg = buf.to_s
+      msg.empty? ? "macro raise" : msg
     end
 
     private def string_arg(v : Value) : String?

@@ -40,6 +40,15 @@ module ClearLS::Macros
         return NilV.new
       when "resolve", "resolve?"
         return resolve_value(recv, optional: name == "resolve?", node: node)
+      when "raise"
+        msg = macro_raise_message(args)
+        if recv.is_a?(NodeV) && from_caller?(recv.node)
+          fail!(msg, recv.node, in_caller: true)
+        else
+          fail!(msg, node)
+        end
+      when "warning"
+        return NilV.new
       end
 
       case recv
@@ -70,6 +79,11 @@ module ClearLS::Macros
         end
       when NodeV
         return interpret_node(recv, name, args, block, node)
+      when StringInterpV
+        if name == "pieces" || name == "expressions"
+          no_args!(name, args, node)
+          return ArrV.new(recv.pieces.map { |p| p.is_a?(String) ? StrV.new(p).as(Value) : p })
+        end
       when TypeNodeV
         if v = recv.ref.call(name, args, named, block, self)
           return v
@@ -209,16 +223,29 @@ module ClearLS::Macros
     end
 
     private def interpret_string(recv : Value, name : String, args : Array(Value), named : Array(NamedV), node : Syntax::Node?) : Value
+      res = interpret_string_raw(recv, name, args, named, node)
+      if res.is_a?(StrV)
+        case recv
+        when MacroIdV then MacroIdV.new(res.value)
+        when SymV     then SymV.new(res.value)
+        else               res
+        end
+      else
+        res
+      end
+    end
+
+    private def interpret_string_raw(recv : Value, name : String, args : Array(Value), named : Array(NamedV), node : Syntax::Node?) : Value
       s = string_text(recv)
-      sym = recv.is_a?(SymV)
-      mk = ->(t : String) { sym ? SymV.new(t).as(Value) : StrV.new(t).as(Value) }
       arg0 = -> { args.first? || fail!("wrong number of arguments for '#{name}'", node) }
       str0 = -> { string_text(arg0.call) }
+      char_or_str = ->(v : Value) { v.is_a?(CharV) ? v.value.to_s : string_text(v) }
+      char_or_str0 = -> { char_or_str.call(arg0.call) }
       case name
       when "size", "bytesize" then NumV.new(s.size.to_i64)
       when "empty?"           then BoolV.new(s.empty?)
       when "+"
-        rhs = str0.call
+        rhs = char_or_str0.call
         fail!("macro expansion exceeded #{@max_output} bytes", node) if s.bytesize.to_i64 + rhs.bytesize.to_i64 > @max_output
         StrV.new(s + rhs)
       when "*"
@@ -232,7 +259,7 @@ module ClearLS::Macros
         end
         StrV.new(bytes == 0 || count == 0 ? "" : s * count.to_i)
       when "<<"
-        rhs = str0.call
+        rhs = char_or_str0.call
         fail!("macro expansion exceeded #{@max_output} bytes", node) if s.bytesize.to_i64 + rhs.bytesize.to_i64 > @max_output
         StrV.new(s + rhs)
       when "<=>" then NumV.new((s <=> str0.call).to_i64)
@@ -246,23 +273,24 @@ module ClearLS::Macros
         else
           BoolV.new(false)
         end
-      when "starts_with?" then BoolV.new(s.starts_with?(str0.call))
-      when "ends_with?"   then BoolV.new(s.ends_with?(str0.call))
-      when "includes?"    then BoolV.new(s.includes?(str0.call))
-      when "upcase"       then mk.call(s.upcase)
-      when "downcase"     then mk.call(s.downcase)
-      when "capitalize"   then mk.call(s.capitalize)
-      when "titleize"     then mk.call(s.split(/\b/).map(&.capitalize).join)
+      when "starts_with?" then BoolV.new(s.starts_with?(char_or_str0.call))
+      when "ends_with?"   then BoolV.new(s.ends_with?(char_or_str0.call))
+      when "includes?"    then BoolV.new(s.includes?(char_or_str0.call))
+      when "upcase"       then StrV.new(s.upcase)
+      when "downcase"     then StrV.new(s.downcase)
+      when "capitalize"   then StrV.new(s.capitalize)
+      when "titleize"     then StrV.new(s.split(/\b/).map(&.capitalize).join)
       when "camelcase"
         lower = named.find { |e| e.name == "lower" }.try(&.value.truthy?) || false
         parts = s.split('_')
         t = parts.map_with_index { |p, i| i == 0 && lower ? p : p.capitalize }.join
-        mk.call(t)
+        StrV.new(t)
       when "underscore"
         t = s.gsub(/([A-Z]+)([A-Z][a-z])/) { "#{$1}_#{$2}" }
           .gsub(/([a-z\d])([A-Z])/) { "#{$1}_#{$2}" }
           .gsub('-', '_').downcase
-        mk.call(t)
+        StrV.new(t)
+      when "identify" then StrV.new(s.tr(":", "_"))
       when "gsub"
         case (a = arg0.call)
         when RegexV
@@ -280,28 +308,31 @@ module ClearLS::Macros
         if args.empty?
           ArrV.new(s.split.map { |p| StrV.new(p).as(Value) })
         else
-          sep = str0.call
-          ArrV.new(s.split(sep).map { |p| StrV.new(p).as(Value) })
+          a = arg0.call
+          parts = a.is_a?(RegexV) ? s.split(to_regex(a)) : s.split(char_or_str.call(a))
+          ArrV.new(parts.map { |p| StrV.new(p).as(Value) })
         end
-      when "strip" then mk.call(s.strip)
+      when "strip" then StrV.new(s.strip)
       when "ljust", "rjust"
         raw = args[0]?.try(&.as?(NumV)).try(&.num.to_i64) || 0_i64
         fail!("macro expansion exceeded #{@max_output} bytes", node) if raw > @max_output
         n = raw <= 0 ? 0 : raw.to_i
         pad = args[1]?.try { |v| string_text(v).each_char.first? || ' ' } || ' '
         name == "ljust" ? StrV.new(s.ljust(n, pad)) : StrV.new(s.rjust(n, pad))
-      when "lstrip"  then mk.call(s.lstrip)
-      when "rstrip"  then mk.call(s.rstrip)
+      when "lstrip"  then StrV.new(s.lstrip)
+      when "rstrip"  then StrV.new(s.rstrip)
       when "chars"   then ArrV.new(s.each_char.to_a.map { |c| CharV.new(c).as(Value) })
       when "lines"   then ArrV.new(s.lines.map { |l| StrV.new(l).as(Value) })
       when "to_i"    then s.to_i64?.try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Int64", node)
       when "to_f"    then s.to_f64?.try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Float64", node)
       when "to_sym"  then SymV.new(s)
-      when "chomp"   then mk.call(s.chomp)
-      when "reverse" then mk.call(s.reverse)
-      when "index"   then s.index(str0.call).try { |i| NumV.new(i.to_i64).as(Value) } || NilV.new
-      when "rindex"  then s.rindex(str0.call).try { |i| NumV.new(i.to_i64).as(Value) } || NilV.new
-      when "count"   then NumV.new(s.count { |c| c.to_s == str0.call }.to_i64)
+      when "chomp"   then StrV.new(s.chomp)
+      when "reverse" then StrV.new(s.reverse)
+      when "index"   then s.index(char_or_str0.call).try { |i| NumV.new(i.to_i64).as(Value) } || NilV.new
+      when "rindex"  then s.rindex(char_or_str0.call).try { |i| NumV.new(i.to_i64).as(Value) } || NilV.new
+      when "count"
+        target = char_or_str0.call
+        NumV.new(s.count { |c| c.to_s == target }.to_i64)
       when "sub"
         rep = args[1]?.try { |v| string_text(v) } || ""
         StrV.new(s.sub(str0.call, rep))
@@ -610,9 +641,14 @@ module ClearLS::Macros
 
     def eval_block(blk : CallBlock?, values : Array(Value)) : Value
       block = blk || fail!("block required")
-      if (implicit = block.implicit)
-        recv = values[0]? || NilV.new
-        return interpret(recv, implicit, values[1..]? || [] of Value)
+      if (implicit = block.implicit_node)
+        prev = @implicit_obj
+        @implicit_obj = values[0]? || NilV.new
+        begin
+          return eval(implicit)
+        ensure
+          @implicit_obj = prev
+        end
       end
       names = block.params
       if si = block.splat_index

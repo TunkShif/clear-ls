@@ -417,6 +417,38 @@ module ClearLS::Macros
     end
   end
 
+  # A `StringInterpolation` value built from an interpolated heredoc
+  # (`<<-TEXT ... #{expr} ... TEXT`). Stores alternating dedented literal
+  # strings (`String`) and converted interpolation expressions (`Value`) so
+  # it prints as a valid double-quoted interpolated string.
+  class StringInterpV < Value
+    getter pieces : Array(String | Value)
+
+    def initialize(@pieces : Array(String | Value))
+    end
+
+    def macro_to_s(io : IO) : Nil
+      Macros.guard_container(self) do
+        io << '"'
+        @pieces.each do |piece|
+          case piece
+          when String
+            piece.inspect_unquoted(io)
+          else
+            io << "\#{"
+            piece.macro_to_s(io)
+            io << '}'
+          end
+        end
+        io << '"'
+      end
+    end
+
+    def class_desc : String
+      "StringInterpolation"
+    end
+  end
+
   # A type known to the host (the compiler's `TypeNode` receiver). The
   # macros layer knows nothing about the type system: the host implements
   # name printing, equality, and the TypeNode method set through `call`,

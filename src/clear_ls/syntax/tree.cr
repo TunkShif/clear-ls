@@ -34,6 +34,43 @@ module ClearLS::Syntax
     end
   end
 
+  # Matches a `heredoc_start` node (`<<-END` / `<<-'END'`) to its
+  # sibling `heredoc_body` in Crystal's FIFO per-line order.
+  def self.heredoc_body_for(hs : Node) : Node?
+    return nil unless hs.kind.heredoc_start?
+    tree = hs.tree
+    hs_line = hs.lines[0]
+    line_range = tree.line_index.line_range(hs_line)
+
+    k = 0
+    tree.root.walk do |n|
+      next false if n.end_byte <= line_range.start || n.start_byte >= line_range.end
+      k += 1 if n.kind.heredoc_start? && n.start_byte < hs.start_byte
+      true
+    end
+
+    expected_line = hs_line + 1
+    seen = 0
+    found : Node? = nil
+    tree.root.walk do |n|
+      next false if found
+      next false if n.end_byte <= line_range.end
+      if n.kind.heredoc_body? && n.start_byte > line_range.end
+        if n.lines[0] == expected_line
+          if seen == k
+            found = n
+          else
+            seen += 1
+            expected_line = n.lines[1] + 1
+          end
+        end
+        next false
+      end
+      true
+    end
+    found
+  end
+
   # An immutable parse of one text revision.
   #
   # Owns the native tree, its source text, and the line index used to

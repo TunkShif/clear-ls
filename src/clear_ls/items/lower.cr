@@ -526,12 +526,14 @@ module ClearLS::Items
       builtin = recv.nil? && lower_builtin_call(node, dest, owner, vis, ord)
       block = node.field(Syntax::Field::Block)
       pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
+      call_range = call_range_with_heredocs(node)
+      call_text = call_range == node.range ? node.text : @tree.text.byte_slice(call_range.start, call_range.size)
 
       macro_dest = owner ? owner.macro_calls : @macro_calls
       macro_dest << MacroCall.new(
         receiver: recv.try(&.text),
         name: method_name,
-        range: node.range,
+        range: call_range,
         name_range: method_node.range,
         block_range: block.try(&.range),
         has_block: !block.nil? || has_block_arg,
@@ -543,7 +545,7 @@ module ClearLS::Items
         doc: doc_for(node),
         annotations: [] of String,
         conditions: @conds.dup,
-        text_hash: StableHash.hash(node.text),
+        text_hash: StableHash.hash(call_text),
         order: ord,
         builtin: builtin
       )
@@ -559,12 +561,14 @@ module ClearLS::Items
       method_node = node.field(Syntax::Field::Method)
       block = node.field(Syntax::Field::Block)
       pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
+      call_range = call_range_with_heredocs(node)
+      call_text = call_range == node.range ? node.text : @tree.text.byte_slice(call_range.start, call_range.size)
 
       macro_dest = owner ? owner.macro_calls : @macro_calls
       macro_dest << MacroCall.new(
         receiver: recv.text,
         name: name,
-        range: node.range,
+        range: call_range,
         name_range: (method_node || node).range,
         block_range: block.try(&.range),
         has_block: !block.nil? || has_block_arg,
@@ -576,10 +580,25 @@ module ClearLS::Items
         doc: doc_for(node),
         annotations: [] of String,
         conditions: @conds.dup,
-        text_hash: StableHash.hash(node.text),
+        text_hash: StableHash.hash(call_text),
         order: next_order,
         builtin: false
       )
+    end
+
+    private def call_range_with_heredocs(node : Syntax::Node) : TextRange
+      return node.range unless node.text.includes?("<<-")
+      max_end = node.end_byte
+      node.walk do |n|
+        next false if n.kind.block?
+        if n.kind.heredoc_start?
+          if body = Syntax.heredoc_body_for(n)
+            max_end = body.end_byte if body.end_byte > max_end
+          end
+        end
+        true
+      end
+      max_end > node.end_byte ? TextRange.new(node.start_byte, max_end) : node.range
     end
 
     private def lower_bare_macro_call(node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
