@@ -9,6 +9,8 @@ describe Settings do
     s = Settings.new
     s.bool("compiler.enabled").should be_true
     s.float("budgets.references").should eq 5.0
+    s.int("budgets.maxExpansions").should eq 50_000
+    s.float("budgets.macroExpansion").should eq 30.0
     s.string?("compiler.path").should be_nil
     changed = s.apply(JSON.parse(%({"compiler": {"enabled": false, "path": "/x/crystal"}, "budgets": {"references": 2}})))
     changed.sort.should eq ["budgets.references", "compiler.enabled", "compiler.path"]
@@ -74,6 +76,47 @@ describe "inlay hint settings" do
       c.server_messages("workspace/inlayHint/refresh").size.should eq 1
       c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {enabled: false}}}})
       hints.call.should be_empty
+    ensure
+      c.cleanup
+    end
+  end
+end
+
+describe "macro expansion budgets" do
+  it "warns once when capped and rebuilds when budgets.maxExpansions increases" do
+    src = <<-CR
+      macro make(name)
+        class {{name}}; end
+      end
+      make A
+      make B
+      make C
+      CR
+    c = FeatureClient.new({"shard.yml" => "name: app\nversion: 0.1.0\n", "src/a.cr" => src}, budgets: {maxExpansions: 1})
+    begin
+      map = c.server.primary_index.def_map
+      map.stats.capped?.should be_true
+      map.lookup_path("A").should_not be_nil
+      map.lookup_path("B").should be_nil
+      map.lookup_path("C").should be_nil
+
+      msgs = c.notifications("window/showMessage")
+      msgs.size.should eq 1
+      msgs[0]["type"].as_i.should eq 2
+      msgs[0]["message"].as_s.should contain("budgets.maxExpansions")
+
+      u = c.open("src/a.cr")
+      c.notify("textDocument/didChange", {textDocument: {uri: u, version: 2}, contentChanges: [{text: "#{src}\nclass Extra; end\n"}]})
+      c.server.primary_index.def_map.stats.capped?.should be_true
+      c.notifications("window/showMessage").size.should eq 1
+
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {budgets: {maxExpansions: 0}}}})
+      rebuilt = c.server.primary_index.def_map
+      rebuilt.stats.capped?.should be_false
+      rebuilt.lookup_path("A").should_not be_nil
+      rebuilt.lookup_path("B").should_not be_nil
+      rebuilt.lookup_path("C").should_not be_nil
+      rebuilt.lookup_path("Extra").should_not be_nil
     ensure
       c.cleanup
     end

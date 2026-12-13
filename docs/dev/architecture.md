@@ -19,7 +19,7 @@ above it in this table):
 | vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree) |
 | items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations, `MacroCall`, `InlineMacro`, statement `order`); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; selective built-in accessors/record/`forward_missing_to`; `fingerprint` / `structural_fingerprint` |
 | cache | `cache/pack.cr`, `store.cr`, `local.cr`, `facts.cr` | binary packs (`SCHEMA = 8`: string table, checksum, atomic write); global stdlib/shard item packs, stdlib facts pack, and `PackKind::Expansions` sibling packs; project-local packs with word sets and residual compiler facts |
-| semantics | `semantics/def_map.cr`, `def_map_builder.cr`, `decl_host.cr`, `decl_type_expr.cr`, `expansion_store.cr`, `build_stats.cr`, `def_id.cr` | program-order `DefMapBuilder` (declaration macro & hook expansion via `DeclHost`/`DeclTypeRef`/`UnionTypeRef` + `DeclTypeExpr` + `HostRead` log); `ExpansionStore` (lazy CST LRU, max 256) & `ExpansionCache` (16,384 entries / 64 MiB); `BuildStats` (stored expansions, bytes, failures, cap flags) on `DefMap#stats`; merged types, `lookup_path`, ancestors, `namespace_at` (`mapped_namespaces`), `attached_facts`, `add_synthetic` |
+| semantics | `semantics/def_map.cr`, `def_map_builder.cr`, `decl_host.cr`, `decl_type_expr.cr`, `expansion_store.cr`, `build_stats.cr`, `def_id.cr` | program-order `DefMapBuilder` (declaration macro & hook expansion via `DeclHost`/`DeclTypeRef`/`UnionTypeRef` + `DeclTypeExpr` + `HostRead` log); `ExpansionStore` (lazy CST LRU, max 256) & `ExpansionCache` (65,536 entries / 64 MiB); `BuildStats` (stored expansions, bytes, failures, cap flags) on `DefMap#stats`; merged types, `lookup_path`, ancestors, `namespace_at` (`mapped_namespaces`), `attached_facts`, `add_synthetic` |
 | workspace | `workspace/project.cr`, `require_resolver.cr`, `index.cr`, `compiler_facts.cr` | `crystal env` detection, `CrystalPath`-compatible requires, parallel indexing, session `ExpansionCache`, incremental early cutoff for DSL macro blocks (reads-covered), one DefMap per program view (`Index::View`), residual `CompilerFacts` (`filter_source_defs`, ivar dedup) |
 | hir | `hir/expr.cr`, `body.cr`, `lower_body.cr`, `dump.cr` | def/file body → arena HIR with scopes, bindings, read/write refs; `{% if %}` chains as `MacroIf` with a `Cond` per branch |
 | flow | `flow/builder.cr`, `cfg.cr` | HIR → CFG of evaluation-ordered ops, branches, merges, rescue edges |
@@ -62,10 +62,18 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
   recorded expansions shift their source spans (`DefMapBuilder.shift_expansions`).
   Edits inside DSL macro blocks also avoid a rebuild via
   `Index#try_early_cutoff`: when `structural_fingerprint` and requires match,
-  only the changed `MacroCall`s re-expand in place and update spans/offsets
-  when the expansion's `ItemTree#fingerprint` is unchanged and its
-  reflection reads are covered by the recorded ones
-  (`DeclHost.reads_covered?`).
+  only the changed `MacroCall` subtrees re-expand in place and update spans
+  and offsets when each expansion's `ItemTree#fingerprint` is unchanged and
+  its reflection reads are covered by the recorded ones
+  (`DeclHost.reads_covered?`). Unchanged sibling nested subtrees (such as
+  `add_route`/`enforce_route_uniqueness` or `ECR.def_to_s`) are shifted and
+  reused without re-evaluating constant mutations. Adding, editing, or
+  removing non-macro constant-receiver calls also stays in place via
+  `try_update_non_macro_calls_in_place` when declaration fingerprints and
+  relative statement order match. When an incomplete `.` or `::` before a
+  keyword (`end`, `if`, etc.) unbalances outer blocks,
+  `Index#try_dangling_member_cutoff` retries with a byte-length-preserving
+  sanitized copy so completion keystrokes keep downstream declarations intact.
 - **A file sees what its program sees.** One DefMap per view: the
   project (prelude + closure of shard targets, else `src/`), each nested
   project, each spec program, and each other workspace file (scripts,

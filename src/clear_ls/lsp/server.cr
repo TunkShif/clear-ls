@@ -54,6 +54,7 @@ module ClearLS::LSP
     # `clear-ls lsp` allows both (`--no-cache` disallows the cache).
     property cache_allowed = false
     property warmup_allowed = false
+    @warned_capped_roots = Set(String).new
 
     def initialize(@transport : Transport)
     end
@@ -460,6 +461,7 @@ module ClearLS::LSP
       # A job on the dropped index answers from stale views.
       @jobs.each_value { |j| j.cancel(ErrorCode::ContentModified, "workspace folder removed during #{j.method.split('/').last}") }
       forget_root(root)
+      @warned_capped_roots.delete(root)
       # Open buffers of the root now belong to the index that answers
       # for them (a view of their own, or another root's).
       @vfs.snapshot.files.each do |f|
@@ -482,6 +484,8 @@ module ClearLS::LSP
       elapsed = Time.measure do
         project = @project_factory.call(root)
         i = Workspace::Index.new(project, @vfs)
+        apply_expansion_budgets(i)
+        i.on_def_map_capped = ->(stats : Semantics::BuildStats) { warn_def_map_capped(root, stats) }
         attach_cache(i, project) if cache_enabled?
         unless @indexes.empty?
           seed = {} of String => {Int64, Int64, Items::ItemTree}
@@ -528,7 +532,7 @@ module ClearLS::LSP
       exp_total = e.hits + e.persistent_hits + e.misses
       exp_part = "expansions #{e.hits} mem + #{e.persistent_hits} disk / #{exp_total} (#{e.size} entries, #{format_bytes(e.total_bytes)})"
       stats = idx.def_map_stats
-      decl_part = ", def map: #{stats}" if stats.expansions > 0 || stats.failed > 0 || stats.capped? || stats.hooks_capped?
+      decl_part = ", def map: #{stats}" if stats.expansions > 0 || stats.failed > 0 || stats.any_capped?
       body = if g || l
                "cache: global #{g.try(&.hits) || 0}/#{(g.try(&.hits) || 0) + (g.try(&.misses) || 0)}, " \
                "local #{l.try(&.hits) || 0}/#{(l.try(&.hits) || 0) + (l.try(&.misses) || 0)}, " \
@@ -568,6 +572,7 @@ module ClearLS::LSP
       @indexes.clear
       @last_index = nil
       @typings.clear
+      @warned_capped_roots.clear
       load_index
       warmup_restart
       # This session's facts are current: keep them in the new index.
@@ -599,12 +604,45 @@ module ClearLS::LSP
       settings_changed(changed)
     end
 
-    # Hook for settings that apply immediately (inlay hints, warm-up).
+    # Hook for settings that apply immediately (inlay hints, warm-up, budgets).
     private def settings_changed(changed : Array(String)) : Nil
       refresh_views(["inlayHint"]) if changed.any?(&.starts_with?("inlayHints."))
       if changed.includes?("warmup.enabled")
         @settings.bool("warmup.enabled") ? warmup_restart : (@warmup_generation += 1)
       end
+      if changed.includes?("budgets.maxExpansions") || changed.includes?("budgets.macroExpansion")
+        @warned_capped_roots.clear
+        @indexes.each { |idx| apply_expansion_budgets(idx) }
+        warmup_restart
+      end
+    end
+
+    private def apply_expansion_budgets(idx : Workspace::Index) : Nil
+      raw_max = @settings.int("budgets.maxExpansions")
+      max_exp = raw_max <= 0 ? 0 : Math.min(raw_max, Int32::MAX.to_i64).to_i32
+      secs = @settings.float("budgets.macroExpansion")
+      max_time = secs <= 0 ? nil : secs.seconds
+      idx.set_expansion_budgets(max_exp, max_time)
+    end
+
+    private def warn_def_map_capped(root : String, stats : Semantics::BuildStats) : Nil
+      return unless @warned_capped_roots.add?(root)
+      reasons = [] of String
+      reasons << "expansion limit (#{@settings.int("budgets.maxExpansions")})" if stats.capped? && !stats.bytes_capped? && !stats.timed_out?
+      reasons << "finished-hook limit" if stats.hooks_capped?
+      reasons << "expansion memory limit" if stats.bytes_capped?
+      reasons << "expansion time limit (#{@settings.float("budgets.macroExpansion")}s)" if stats.timed_out?
+      reasons << "nested fan-out limit on a macro call" if stats.root_capped?
+      detail = reasons.empty? ? "expansion budget" : reasons.join(", ")
+      hint = if stats.timed_out?
+               " Raise `budgets.macroExpansion` (or set to 0) if this project needs more time."
+             elsif stats.capped? || stats.hooks_capped?
+               " Raise `budgets.maxExpansions` (or set to 0) if this project needs more expansions."
+             else
+               ""
+             end
+      msg = "clear-ls: declaration macro expansion hit #{detail} (#{stats}); some macro-generated declarations may be missing.#{hint}"
+      @transport.write(JsonRpc.notification("window/showMessage", {type: 2, message: msg}))
     end
 
     # -- text sync ----------------------------------------------------------

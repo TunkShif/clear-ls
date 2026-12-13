@@ -180,9 +180,10 @@ module ClearLS::Items
     conditions : Array(Cond),
     text_hash : UInt64,
     order : UInt32 = 0_u32 do
-    def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
+    def fingerprint(io : IO, *, include_text_hash : Bool = true, include_order : Bool = true) : Nil
       io << kind << '\0' << visibility << '\0' << doc << '\0'
-      io << annotations.join(',') << '\0' << conditions.join(',') << '\0' << order << '\0'
+      io << annotations.join(',') << '\0' << conditions.join(',') << '\0'
+      io << order << '\0' if include_order
       io << text_hash << '\0' if include_text_hash
     end
   end
@@ -360,6 +361,7 @@ module ClearLS::Items
     def move_to(other : Item) : Nil
       @range = other.range
       @name_range = other.name_range
+      @order = other.order
       if (s = @signature) && (o = other.signature)
         @signature = s.copy_with(params: s.params.map_with_index { |p, i| o.params[i]?.try { |op| p.copy_with(range: op.range) } || p })
       end
@@ -396,6 +398,34 @@ module ClearLS::Items
       io << '>'
       io << '['
       children.each(&.fingerprint(io, include_text_hash: include_text_hash))
+      io << ']'
+    end
+
+    # Stable digest of non-macro-call declarations and inline macros, ignoring
+    # statement order and `MacroCall`s so non-macro call edits can be checked
+    # selectively without rebuilding.
+    def declaration_fingerprint(io : IO) : Nil
+      io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0'
+      io << body_hash << '\0'
+      io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
+      if h = header
+        io << h.path.join("::") << h.global << h.type_params.join(',') << h.splat_index
+        io << h.superclass << h.is_abstract << h.base_type
+      end
+      signature.to_s(io)
+      if s = signature
+        io << s.receiver << s.is_abstract << s.real_name
+      end
+      io << '\0' << detail << '\0' << initializer? << '\0'
+      @mixins.each do |m|
+        io << (m.extend ? "extend " : "include ") << m.path << '\0'
+        io << m.conditions.join(',') << '\0'
+      end
+      io << '<'
+      inline_macros.each(&.fingerprint(io, include_text_hash: true, include_order: false))
+      io << '>'
+      io << '['
+      children.each(&.declaration_fingerprint(io))
       io << ']'
     end
   end

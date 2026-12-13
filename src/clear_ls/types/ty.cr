@@ -84,6 +84,7 @@ module ClearLS::Types
     end
 
     @aliases = {} of Semantics::TypeId => TyId
+    @generic_bindings_cache = {} of {Semantics::TypeId, Array(TyId)} => {Hash(String, TyId), Hash(Semantics::TypeId, Hash(String, TyId))}
 
     # Expansion of an alias, computed once; while computing (recursive
     # aliases) the alias stays a nominal type.
@@ -275,28 +276,91 @@ module ClearLS::Types
     end
 
     # Generic params of *def_id* bound to *args* (`Array(T)` + `[String]`
-    # → T = String), plus bindings inherited through generic superclasses
-    # and includes such as `Indexable(T)`.
+    # → T = String), plus bindings inherited transitively through
+    # superclasses and includes (`UserQuery < User::BaseQuery` →
+    # `include Avram::Queryable(User)` → `include Enumerable(T)` → T = User).
     def generic_bindings(def_id : Semantics::TypeId, args : Array(TyId)) : Hash(String, TyId)
-      bindings = {} of String => TyId
-      info = @def_map[def_id]
-      info.type_params.each_with_index { |p, i| bindings[p] = args[i]? || unknown }
-      # Propagate through `include Enumerable(T)` / `< Base(T)` refs.
-      refs = info.include_refs.map(&.[0]) + info.superclass_refs.map(&.[0])
-      refs.each do |text|
-        next unless text.includes?('(')
-        pattern = TypeExprParser.parse(text, self, info.namespace || Semantics::DefMap::PROGRAM, info.type_params)
-        pt = self[pattern]
-        next unless pt.kind.named?
-        target = @def_map[pt.def_id.not_nil!]
-        target.type_params.each_with_index do |tp, i|
-          next if bindings.has_key?(tp)
-          if a = pt.args[i]?
-            bindings[tp] = Subst.apply(self, a, bindings)
-          end
+      cached_generic_bindings(def_id, args)[0]
+    end
+
+    # Generic bindings specific to *ancestor* as inherited by *def_id*(*args*).
+    # Preserves ancestor-specific bindings even when a type parameter name is
+    # shadowed (e.g. `class Outer(T); include Parent(Array(T))`).
+    def generic_bindings_for(def_id : Semantics::TypeId, args : Array(TyId), ancestor : Semantics::TypeId) : Hash(String, TyId)
+      flat, by_anc = cached_generic_bindings(def_id, args)
+      anc = by_anc[ancestor]? || return flat
+      return flat if anc.all? { |k, v| flat[k]? == v }
+      flat.merge(anc)
+    end
+
+    private def cached_generic_bindings(
+      def_id : Semantics::TypeId,
+      args : Array(TyId),
+    ) : {Hash(String, TyId), Hash(Semantics::TypeId, Hash(String, TyId))}
+      key = {def_id, args}
+      if cached = @generic_bindings_cache[key]?
+        return cached
+      end
+      flat = {} of String => TyId
+      by_anc = {} of Semantics::TypeId => Hash(String, TyId)
+      visited = Set(Semantics::TypeId).new
+      walk_generic_bindings(def_id, args, visited, flat, by_anc)
+      @generic_bindings_cache[key] = {flat, by_anc}
+    end
+
+    private def walk_generic_bindings(
+      cur_id : Semantics::TypeId,
+      cur_args : Array(TyId),
+      visited : Set(Semantics::TypeId),
+      flat : Hash(String, TyId),
+      by_anc : Hash(Semantics::TypeId, Hash(String, TyId)),
+    ) : Nil
+      return unless visited.add?(cur_id)
+      info = @def_map[cur_id]
+      local = {} of String => TyId
+      info.type_params.each_with_index do |p, i|
+        val = cur_args[i]? || unknown
+        local[p] = val
+        flat[p] = val unless flat.has_key?(p)
+      end
+      by_anc[cur_id] = local unless local.empty?
+
+      ns = info.namespace || Semantics::DefMap::PROGRAM
+      info.include_refs.each do |(text, _)|
+        if parent = resolve_generic_ref(text, cur_id, ns, info.type_params, local)
+          walk_generic_bindings(parent[0], parent[1], visited, flat, by_anc)
         end
       end
-      bindings
+      info.superclass_refs.each do |(text, _)|
+        if parent = resolve_generic_ref(text, ns, ns, info.type_params, local)
+          walk_generic_bindings(parent[0], parent[1], visited, flat, by_anc)
+        end
+      end
+    end
+
+    private def resolve_generic_ref(
+      text : String,
+      primary_ns : Semantics::TypeId,
+      fallback_ns : Semantics::TypeId,
+      type_params : Array(String),
+      local : Hash(String, TyId),
+    ) : {Semantics::TypeId, Array(TyId)}?
+      if text.includes?('(')
+        pattern = TypeExprParser.parse(text, self, primary_ns, type_params)
+        pt = self[pattern]
+        if (!pt.kind.named? || pt.def_id.nil?) && primary_ns != fallback_ns
+          pattern = TypeExprParser.parse(text, self, fallback_ns, type_params)
+          pt = self[pattern]
+        end
+        return nil unless pt.kind.named? && (tid = pt.def_id)
+        mapped = pt.args.map { |a| Subst.apply(self, a, local) }
+        {tid, mapped}
+      else
+        tid = @def_map.lookup_path(text, primary_ns) ||
+              (primary_ns != fallback_ns ? @def_map.lookup_path(text, fallback_ns) : nil) ||
+              return nil
+        {tid, [] of TyId}
+      end
     end
 
     # Same-size tuples merge element by element and same-key named tuples

@@ -850,10 +850,14 @@ module ClearLS::Macros
       when "Path"
         case name
         when "names"
+          return ArrV.new([MacroIdV.new("Nil").as(Value)]) if n.kind.nilable_type? || n.kind.nilable_constant?
           names = n.text.split("::").reject(&.empty?)
           return ArrV.new(names.map { |s| MacroIdV.new(s).as(Value) })
-        when "global?" then return BoolV.new(n.text.starts_with?("::"))
-        when "name"    then return MacroIdV.new(n.text.split("::").reject(&.empty?).last? || n.text)
+        when "global?"
+          return BoolV.new(n.kind.nilable_type? || n.kind.nilable_constant? ? true : n.text.starts_with?("::"))
+        when "name"
+          return MacroIdV.new("Nil") if n.kind.nilable_type? || n.kind.nilable_constant?
+          return MacroIdV.new(n.text.split("::").reject(&.empty?).last? || n.text)
         end
       when "Generic"
         case name

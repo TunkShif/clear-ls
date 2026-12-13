@@ -28,6 +28,10 @@ module ClearLS::Semantics
     # Namespace the expansion was installed into (`ns` in `DefMapBuilder`).
     getter owner_ns : TypeId = DefMap::PROGRAM
     getter? mutates_constants : Bool = false
+    property raw_structural_fingerprint : UInt64 = 0_u64
+    getter parent_id : UInt32? = nil
+    property call_text_hash : UInt64 = 0_u64
+    getter call_order : UInt32? = nil
 
     def initialize(
       @id : UInt32,
@@ -45,6 +49,10 @@ module ClearLS::Semantics
       @eval_scope : TypeId? = nil,
       @owner_ns : TypeId = DefMap::PROGRAM,
       @mutates_constants : Bool = false,
+      @raw_structural_fingerprint : UInt64 = 0_u64,
+      @parent_id : UInt32? = nil,
+      @call_text_hash : UInt64 = 0_u64,
+      @call_order : UInt32? = nil,
     )
     end
 
@@ -97,6 +105,10 @@ module ClearLS::Semantics
       eval_scope : TypeId? = nil,
       owner_ns : TypeId = DefMap::PROGRAM,
       mutates_constants : Bool = false,
+      raw_structural_fingerprint : UInt64 = 0_u64,
+      parent_id : UInt32? = nil,
+      call_text_hash : UInt64 = 0_u64,
+      call_order : UInt32? = nil,
     ) : Expansion
       id = @expansions.size.to_u32
       exp = Expansion.new(
@@ -115,6 +127,10 @@ module ClearLS::Semantics
         eval_scope,
         owner_ns,
         mutates_constants,
+        raw_structural_fingerprint,
+        parent_id,
+        call_text_hash,
+        call_order,
       )
       @expansions << exp
       @by_file[call_file] << exp

@@ -36,6 +36,10 @@ private def build_in_memory(
   stdlib_paths : Set(String) = Set(String).new,
   max_expansions : Int32 = DefMapBuilder::MAX_EXPANSIONS,
   max_finished_hooks : Int32 = DefMapBuilder::MAX_FINISHED_HOOKS,
+  max_finished_expansions : Int32? = nil,
+  max_nested_per_root : Int32 = DefMapBuilder::MAX_NESTED_PER_ROOT,
+  max_expansion_bytes : Int64 = DefMapBuilder::MAX_EXPANSION_BYTES,
+  max_expansion_time : Time::Span? = DefMapBuilder::MAX_EXPANSION_TIME,
 ) : {DefMap, DefMapBuilder, Hash(String, FileId), Hash(FileId, Items::ItemTree)}
   parser = Syntax::Parser.new
   path_to_id = {} of String => FileId
@@ -75,6 +79,10 @@ private def build_in_memory(
     stdlib_file: ->(id : FileId) { (p = id_to_path[id]?) ? stdlib_paths.includes?(p) : false },
     max_expansions: max_expansions,
     max_finished_hooks: max_finished_hooks,
+    max_finished_expansions: max_finished_expansions,
+    max_nested_per_root: max_nested_per_root,
+    max_expansion_bytes: max_expansion_bytes,
+    max_expansion_time: max_expansion_time,
   )
   map = builder.build(roots.map { |r| path_to_id[r] })
   {map, builder, path_to_id, id_to_tree}
@@ -1396,7 +1404,7 @@ describe DefMapBuilder do
     end
 
     it "evicts by byte budget and skips an entry larger than the budget" do
-      ExpansionCache::MAX_ENTRIES.should eq 16_384
+      ExpansionCache::MAX_ENTRIES.should eq 65_536
       ExpansionCache::MAX_BYTES.should eq 64 * 1024 * 1024
       cache = ExpansionCache.new(max_entries: 10, max_bytes: 100)
       k1 = cache_key(1)
@@ -2463,6 +2471,189 @@ describe "reflected def range remap" do
       map.lookup_member(a, "a_done").size.should eq 1
       map.lookup_member(b, "b_done").should be_empty
     end
+
+    it "does not starve finished hooks when the main walk hits max_expansions" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+
+        class HookHost
+          macro finished
+            def finished_ok; end
+          end
+        end
+
+        make A
+        make B
+        CR
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_expansions: 1)
+      map.stats.capped?.should be_true
+      map.stats.hooks_capped?.should be_false
+      map.lookup_path("A").should_not be_nil
+      map.lookup_path("B").should be_nil
+      host = map.lookup_path("HookHost").not_nil!
+      map.lookup_member(host, "finished_ok").size.should eq 1
+    end
+
+    it "caps finished-hook expansions with max_finished_expansions independently of the main walk" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+
+        class HookHost
+          macro finished
+            make Done1
+            make Done2
+          end
+        end
+        CR
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_finished_expansions: 2)
+      map.stats.hooks_capped?.should be_true
+      map.stats.capped?.should be_false
+      map.lookup_path("HookHost::Done1").should_not be_nil
+      map.lookup_path("HookHost::Done2").should be_nil
+    end
+
+    it "does not charge failed attempts or empty inline/hook outputs against max_expansions on cold or warm builds" do
+      cache = ExpansionCache.new
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+
+        macro broken
+          {% raise "no" %}
+        end
+
+        class Base
+          macro inherited
+          end
+        end
+
+        class Kid < Base
+          {% if @type.name == "Nope" %}
+            def never; end
+          {% end %}
+        end
+
+        broken
+        make A
+        make B
+        CR
+      2.times do
+        map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], cache: cache, max_expansions: 1)
+        map.stats.expansions.should eq 1
+        map.stats.failed.should eq 1
+        map.stats.capped?.should be_true
+        map.lookup_path("A").should_not be_nil
+        map.lookup_path("B").should be_nil
+      end
+    end
+
+    it "isolates runaway nested fan-out per root without capping later roots or required files" do
+      files = {
+        "/proj/other.cr" => <<-CR,
+          macro other_chain(n)
+            {% if n > 0 %}
+              def other_step_{{n}}; end
+              other_chain({{n - 1}})
+            {% end %}
+          end
+          other_chain(2)
+          CR
+        "/proj/main.cr" => <<-CR,
+          macro req_and_nest
+            require "./other"
+            chain(3)
+          end
+
+          macro chain(n)
+            {% if n > 0 %}
+              def chain_step_{{n}}; end
+              chain({{n - 1}})
+            {% end %}
+          end
+
+          macro bomb(n)
+            {% if n > 0 %}
+              def step_{{n}}; end
+              bomb({{n - 1}})
+            {% end %}
+          end
+
+          macro make(name)
+            class {{name}}; end
+          end
+
+          req_and_nest
+          bomb(5)
+          make After
+          CR
+      }
+      map, _, _, _ = build_in_memory(files, ["/proj/main.cr"], max_nested_per_root: 2)
+      map.stats.root_capped?.should be_true
+      map.stats.capped?.should be_false
+      prog(map, "other_step_2").size.should eq 1
+      prog(map, "other_step_1").size.should eq 1
+      prog(map, "chain_step_3").size.should eq 1
+      prog(map, "chain_step_2").size.should eq 1
+      prog(map, "chain_step_1").should be_empty
+      prog(map, "step_5").size.should eq 1
+      prog(map, "step_4").size.should eq 1
+      prog(map, "step_3").size.should eq 1
+      prog(map, "step_2").should be_empty
+      map.lookup_path("After").should_not be_nil
+    end
+
+    it "caps total expansion bytes with max_expansion_bytes" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}
+            def very_long_generated_method_name_to_exceed_fifty_bytes; end
+          end
+        end
+        make First
+        make Second
+        CR
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_expansion_bytes: 50_i64)
+      map.stats.bytes_capped?.should be_true
+      map.stats.capped?.should be_true
+      map.lookup_path("First").should_not be_nil
+      map.lookup_path("Second").should be_nil
+    end
+
+    it "caps build wall-clock time with max_expansion_time" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+        make First
+        make Second
+        CR
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_expansion_time: 1.nanosecond)
+      map.stats.timed_out?.should be_true
+      map.stats.capped?.should be_true
+      map.lookup_path("Second").should be_nil
+    end
+
+    it "treats max_expansions: 0 as unlimited" do
+      src = <<-CR
+        macro make(name)
+          class {{name}}; end
+        end
+        make A
+        make B
+        make C
+        make D
+        make E
+        CR
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], max_expansions: 0)
+      map.stats.expansions.should eq 5
+      map.stats.capped?.should be_false
+      %w(A B C D E).each { |name| map.lookup_path(name).should_not be_nil }
+    end
   end
 end
 
@@ -3052,7 +3243,7 @@ describe "DefMapBuilder macro hooks" do
 
     cap = <<-CR
       macro burst
-        {% for i in 1..501 %}
+        {% for i in 1..11 %}
           macro finished
             F_{{i}} = 1
           end
@@ -3060,11 +3251,12 @@ describe "DefMapBuilder macro hooks" do
       end
       burst
       CR
-    capped, builder, _, _ = build_in_memory({"/proj/cap.cr" => cap}, ["/proj/cap.cr"])
+    capped, builder, _, _ = build_in_memory({"/proj/cap.cr" => cap}, ["/proj/cap.cr"], max_finished_hooks: 10)
     prog(capped, "F_1").size.should eq 1
-    prog(capped, "F_500").size.should eq 1
-    prog(capped, "F_501").should be_empty
-    builder.expansion_count.should eq 501
+    prog(capped, "F_10").size.should eq 1
+    prog(capped, "F_11").should be_empty
+    builder.expansion_count.should eq 11
+    capped.stats.hooks_capped?.should be_true
   end
 end
 
@@ -4338,5 +4530,597 @@ describe "nilable, union, alias, and instantiated generic resolution" do
     mem(map2, "Handler", "handle_int32").should be_empty
     mem(map2, "Handler", "handle_bool").size.should eq 1
     mem(map2, "Handler", "handle_string").size.should eq 1
+  end
+end
+
+describe "DefMapBuilder macro-expression call arguments" do
+  it "evaluates {{ ... }} arguments in the caller's scope (Habitat pattern)" do
+    habitat_src = <<-'CR'
+      class Object; end
+      class Reference < Object; end
+      struct Value < Object; end
+      struct Nil < Value; end
+      struct Int32 < Value; end
+      class String < Reference; end
+      struct Proc(*T, R) < Value; end
+
+      class Habitat
+        TYPES_WITH_HABITAT = [] of Nil
+
+        macro track(type)
+          {% TYPES_WITH_HABITAT << type %}
+        end
+
+        macro finished
+          def self.raise_if_missing_settings!
+            {% for type in TYPES_WITH_HABITAT %}
+              {% for setting in type.constant(:HABITAT_SETTINGS) %}
+                {% if !setting[:decl].type.is_a?(Union) ||
+                        (setting[:decl].type.is_a?(Union) && !setting[:decl].type.types.any? { |t| (t.is_a?(ProcNotation) || t.is_a?(Generic)) ? false : t.names.includes?(Nil.id) }) %}
+                  if {{ type }}.settings.{{ setting[:decl].var }}?.nil?
+                    raise "{{ setting[:decl].var }}"
+                  end
+                {% end %}
+              {% end %}
+            {% end %}
+          end
+        end
+
+        macro create
+          Habitat.track(\{{ @type }})
+          HABITAT_SETTINGS = [] of Nil
+          macro setting(decl, example = nil)
+            \{% HABITAT_SETTINGS << {decl: decl, example: example} %}
+          end
+          def self.settings; self; end
+          {{ yield }}
+        end
+      end
+      CR
+    main_src = <<-CR
+      require "./habitat"
+
+      class MyServer
+        Habitat.create do
+          setting required_str : String
+          setting opt_str : String?
+          setting opt_proc : (Int32 -> Int32)?
+        end
+      end
+      CR
+    map, _, _, _ = build_in_memory(
+      {"/proj/habitat.cr" => habitat_src, "/proj/main.cr" => main_src},
+      ["/proj/main.cr"],
+    )
+    map.stats.failed.should eq 0
+    raised = mem(map, "Habitat", "self.raise_if_missing_settings!")
+    raised.size.should eq 1
+    exp = map.expansions.expansions.find { |e| e.text.includes?("raise_if_missing_settings!") }.not_nil!
+    exp.text.should contain(%(raise "required_str"))
+    exp.text.should_not contain(%(raise "opt_str"))
+    exp.text.should_not contain(%(raise "opt_proc"))
+  end
+
+  it "evaluates {{ ... }} in positional, named, and container args and caches per caller scope" do
+    src = <<-CR
+      class Box
+        macro show(a, b, items, c = nil)
+          def info_{{a.name.downcase.id}} : String
+            "{{a.name.id}}_{{b}}_{{items.first.name.id}}_{{c.id}}"
+          end
+        end
+      end
+
+      class CallerA
+        Box.show({{ @type }}, {{ 1 + 2 }}, items: [{{ @type }}], c: {{ "hi" }})
+      end
+
+      class CallerB
+        Box.show({{ @type }}, {{ 1 + 2 }}, items: [{{ @type }}], c: {{ "hi" }})
+      end
+      CR
+    cache = ExpansionCache.new
+    2.times do
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], cache: cache)
+      map.stats.failed.should eq 0
+      mem(map, "CallerA", "info_callera").size.should eq 1
+      mem(map, "CallerB", "info_callerb").size.should eq 1
+      exp_a = map.expansions.expansions.find { |e| e.text.includes?("info_callera") }.not_nil!
+      exp_b = map.expansions.expansions.find { |e| e.text.includes?("info_callerb") }.not_nil!
+      exp_a.text.should contain("CallerA_3_CallerA_hi")
+      exp_b.text.should contain("CallerB_3_CallerB_hi")
+    end
+  end
+end
+
+describe "DefMapBuilder incremental non-macro calls and nested DSL blocks" do
+  it "skips rebuild when adding, editing, or removing non-macro constant-receiver calls" do
+    initial = <<-CR
+      class UserQuery
+        def self.new : self
+          allocate
+        end
+
+        def email : self
+          self
+        end
+      end
+
+      macro make(name)
+        class {{name}}; end
+      end
+
+      make A
+      CR
+
+    with_temp_project({
+      "shard.yml"  => "name: non_macro\ntargets:\n  non_macro:\n    main: src/app.cr\n",
+      "src/app.cr" => initial,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      idx = Workspace::Index.new(proj, vfs)
+      idx.load(workers: 1)
+
+      map = idx.def_map
+      idx.rebuilds.should eq 1
+      map.lookup_path("A").should_not be_nil
+
+      app_path = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app_path)
+      state = vfs.open(uri, initial, 1)
+      idx.update(state).should be_false
+
+      old_a_call = map.expansions.for_file(state.id).find!(&.macro_name.== "make").call_range
+
+      # Edit 1: add `UserQuery.new` before `make A` -> 0 rebuilds, `make A` shifts down.
+      prefix = "UserQuery.new\n"
+      e1_text = initial.sub("make A", "#{prefix}make A")
+      edit1 = vfs.change(uri, 2, [{nil, nil, e1_text}], PositionEncoding::UTF16)
+      idx.update(edit1).should be_false
+      idx.rebuilds.should eq 1
+      new_a_call = map.expansions.for_file(state.id).find!(&.macro_name.== "make").call_range
+      new_a_call.start.should eq old_a_call.start + prefix.bytesize
+
+      # Edit 2: edit `UserQuery.new` -> `UserQuery.new.email` -> 0 rebuilds.
+      e2_text = e1_text.sub("UserQuery.new", "UserQuery.new.email")
+      edit2 = vfs.change(uri, 3, [{nil, nil, e2_text}], PositionEncoding::UTF16)
+      idx.update(edit2).should be_false
+      idx.rebuilds.should eq 1
+
+      # Edit 3: remove `UserQuery.new.email` -> 0 rebuilds, `make A` shifts back.
+      edit3 = vfs.change(uri, 4, [{nil, nil, initial}], PositionEncoding::UTF16)
+      idx.update(edit3).should be_false
+      idx.rebuilds.should eq 1
+      map.expansions.for_file(state.id).find!(&.macro_name.== "make").call_range.should eq old_a_call
+
+      # Edit 4: add a real macro call `make B` -> rebuilds and installs `B`.
+      edit4 = vfs.change(uri, 5, [{nil, nil, "#{initial}\nmake B\n"}], PositionEncoding::UTF16)
+      idx.update(edit4).should be_true
+      rebuilt4 = idx.def_map
+      idx.rebuilds.should eq 2
+      rebuilt4.lookup_path("B").should_not be_nil
+
+      # Edit 5: remove `make A` -> rebuilds and drops `A`.
+      edit5 = vfs.change(uri, 6, [{nil, nil, edit4.text.sub("make A\n", "")}], PositionEncoding::UTF16)
+      idx.update(edit5).should be_true
+      rebuilt5 = idx.def_map
+      idx.rebuilds.should eq 3
+      rebuilt5.lookup_path("A").should be_nil
+      rebuilt5.lookup_path("B").should_not be_nil
+    end
+  end
+
+  it "updates nested DSL blocks in place when unchanged sibling expansions keep call text" do
+    routable = <<-'CR'
+      module Routable
+        NORMALIZED_ROUTES = {} of Nil => Nil
+
+        {% for http_method in [:get] %}
+          macro {{ http_method.id }}(path)
+            match(:{{ http_method.id }}, \{{ path }}) do
+              \{{ yield }}
+            end
+            setup_path_aliases(:{{ http_method.id }}, \{{ path }})
+          end
+        {% end %}
+
+        macro setup_path_aliases(method, path)
+          def alias_ok; end
+        end
+
+        macro match(method, path)
+          add_route({{ method }}, {{ path }})
+          setup_call_method({{ yield }})
+        end
+
+        macro add_route(method, path)
+          enforce_route_uniqueness({{ method }}, {{ path }})
+          def route_ok; end
+        end
+
+        macro enforce_route_uniqueness(method, path)
+          {% key = "#{method.id} #{path.id}" %}
+          {% if NORMALIZED_ROUTES[key] %}
+            {% raise "duplicate route" %}
+          {% else %}
+            {% NORMALIZED_ROUTES[key] = true %}
+          {% end %}
+        end
+
+        macro setup_call_method(body)
+          private def action_call_body : Int32
+            {{ body }}
+          end
+        end
+      end
+      CR
+    initial_action = <<-CR
+      require "./routable"
+
+      class ShowAction
+        include Routable
+
+        get "/users" do
+          1
+        end
+      end
+
+      class After
+        def tail; end
+      end
+      CR
+
+    with_temp_project({
+      "shard.yml"       => "name: lucky_like\ntargets:\n  lucky_like:\n    main: src/app.cr\n",
+      "src/routable.cr" => routable,
+      "src/app.cr"      => initial_action,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      idx = Workspace::Index.new(proj, vfs)
+      idx.load(workers: 1)
+
+      map = idx.def_map
+      idx.rebuilds.should eq 1
+      show = map.lookup_path("ShowAction").not_nil!
+      map.lookup_member(show, "action_call_body").size.should eq 1
+      map.lookup_member(show, "route_ok").size.should eq 1
+      map.lookup_member(show, "alias_ok").size.should eq 1
+
+      app_path = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app_path)
+      state = vfs.open(uri, initial_action, 1)
+      idx.update(state).should be_false
+
+      old_body_range = map.lookup_member(show, "action_call_body").first.item.range
+      old_after_range = map[map.lookup_path("After").not_nil!].sites.first.item.range
+
+      # Edit inside `get "/users" do ... end` (`1` -> `100 + 200`): 0 rebuilds!
+      edit1_text = initial_action.sub("    1", "    100 + 200")
+      edit1 = vfs.change(uri, 2, [{nil, nil, edit1_text}], PositionEncoding::UTF16)
+      idx.update(edit1).should be_false
+      idx.rebuilds.should eq 1
+      idx.def_map.should be map
+      map.stats.failed.should eq 0
+
+      new_body_range = map.lookup_member(show, "action_call_body").first.item.range
+      new_body_range.start.should eq old_body_range.start
+      new_body_range.end.should eq old_body_range.end + 8_u32
+      new_after_range = map[map.lookup_path("After").not_nil!].sites.first.item.range
+      new_after_range.start.should eq old_after_range.start + 8_u32
+      expr_offset = edit1_text.byte_index("100 + 200").not_nil!.to_u32
+      map.namespace_at(state.id, expr_offset).should eq show
+
+      # Changing the route path changes `add_route` arguments -> rebuilds cleanly.
+      edit2_text = edit1_text.sub(%("/users"), %("/members"))
+      edit2 = vfs.change(uri, 3, [{nil, nil, edit2_text}], PositionEncoding::UTF16)
+      idx.update(edit2).should be_true
+      rebuilt2 = idx.def_map
+      idx.rebuilds.should eq 2
+      rebuilt2.lookup_member(rebuilt2.lookup_path("ShowAction").not_nil!, "action_call_body").size.should eq 1
+    end
+  end
+
+  it "updates outer namespace macros containing unchanged sibling nested calls in place" do
+    initial = <<-CR
+      macro gen_extra
+        def extra; end
+      end
+
+      macro make_box(name, &block)
+        struct {{name}}
+          {{yield}}
+        end
+      end
+
+      make_box Box do
+        def bar
+          1
+        end
+        gen_extra
+      end
+      CR
+
+    with_temp_project({
+      "shard.yml"  => "name: box_app\ntargets:\n  box_app:\n    main: src/app.cr\n",
+      "src/app.cr" => initial,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      idx = Workspace::Index.new(proj, vfs)
+      idx.load(workers: 1)
+
+      map = idx.def_map
+      idx.rebuilds.should eq 1
+      box = map.lookup_path("Box").not_nil!
+      map.lookup_member(box, "bar").size.should eq 1
+      map.lookup_member(box, "extra").size.should eq 1
+
+      app_path = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app_path)
+      state = vfs.open(uri, initial, 1)
+      idx.update(state).should be_false
+
+      old_bar = map.lookup_member(box, "bar").first.item.range
+      old_gen = map.expansions.for_file(state.id).find!(&.macro_name.== "gen_extra").call_range
+
+      edit1_text = initial.sub("    1", "    12345")
+      edit1 = vfs.change(uri, 2, [{nil, nil, edit1_text}], PositionEncoding::UTF16)
+      idx.update(edit1).should be_false
+      idx.rebuilds.should eq 1
+
+      new_bar = map.lookup_member(box, "bar").first.item.range
+      new_bar.start.should eq old_bar.start
+      new_bar.end.should eq old_bar.end + 4_u32
+      new_gen = map.expansions.for_file(state.id).find!(&.macro_name.== "gen_extra").call_range
+      new_gen.start.should eq old_gen.start + 4_u32
+      new_gen.end.should eq old_gen.end + 4_u32
+    end
+  end
+
+  it "keeps def bodies and downstream defs intact across dangling . before end and if" do
+    initial = <<-CR
+      class UserQuery
+        def self.new
+          super
+        end
+      end
+
+      class Sample
+        def foo
+          if true
+            1
+          end
+        end
+
+        def bar
+          2
+        end
+      end
+      CR
+
+    with_temp_project({
+      "shard.yml"  => "name: sample\ntargets:\n  sample:\n    main: src/app.cr\n",
+      "src/app.cr" => initial,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      idx = Workspace::Index.new(proj, vfs)
+      idx.load(workers: 1)
+
+      map = idx.def_map
+      idx.rebuilds.should eq 1
+      sample = map.lookup_path("Sample").not_nil!
+      old_bar = map.lookup_member(sample, "bar").first.item.range
+
+      app_path = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app_path)
+      state = vfs.open(uri, initial, 1)
+      idx.update(state).should be_false
+
+      # Before `if true` inside `def foo`.
+      dot_before_if = initial.sub("    if true", "    UserQuery.new.\n    if true")
+      idx.update(vfs.change(uri, 2, [{nil, nil, dot_before_if}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      idx.def_map.should be map
+      delta = (dot_before_if.bytesize - initial.bytesize).to_u32
+      new_bar = map.lookup_member(sample, "bar").first.item.range
+      new_bar.start.should eq old_bar.start + delta
+      new_bar.end.should eq old_bar.end + delta
+
+      # Typing the next identifier character stays at 1 rebuild.
+      ident_before_if = dot_before_if.sub("    UserQuery.new.", "    UserQuery.new.e")
+      idx.update(vfs.change(uri, 3, [{nil, nil, ident_before_if}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      new_bar2 = map.lookup_member(sample, "bar").first.item.range
+      new_bar2.start.should eq old_bar.start + delta + 1_u32
+
+      # Before `end` at the bottom of `def foo`.
+      dot_before_end = initial.sub("    end\n  end", "    end\n    UserQuery.new.\n  end")
+      idx.update(vfs.change(uri, 4, [{nil, nil, dot_before_end}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      end_delta = (dot_before_end.bytesize - initial.bytesize).to_u32
+      bar_at_end = map.lookup_member(sample, "bar").first.item.range
+      bar_at_end.start.should eq old_bar.start + end_delta
+      bar_at_end.end.should eq old_bar.end + end_delta
+    end
+  end
+
+  it "avoids rebuilding inside Lucky-style DSL blocks on dangling . and ::" do
+    routable = <<-'CR'
+      module Routable
+        NORMALIZED_ROUTES = {} of Nil => Nil
+
+        macro get(path)
+          match(:get, {{ path }}) do
+            {{ yield }}
+          end
+        end
+
+        macro match(method, path)
+          add_route({{ method }}, {{ path }})
+          setup_call_method({{ yield }})
+        end
+
+        macro add_route(method, path)
+          enforce_route_uniqueness({{ method }}, {{ path }})
+        end
+
+        macro enforce_route_uniqueness(method, path)
+          {% key = "#{method.id} #{path.id}" %}
+          {% if NORMALIZED_ROUTES[key] %}
+            {% raise "duplicate route" %}
+          {% else %}
+            {% NORMALIZED_ROUTES[key] = true %}
+          {% end %}
+        end
+
+        macro setup_call_method(body)
+          private def call_body
+            {{ body }}
+          end
+        end
+      end
+      CR
+    initial = <<-CR
+      require "./routable"
+
+      class ShowAction
+        include Routable
+
+        get "/users" do
+          if show_more
+            1
+          end
+        end
+
+        private def helper
+          2
+        end
+      end
+      CR
+
+    with_temp_project({
+      "shard.yml"       => "name: lucky_dangling\ntargets:\n  lucky_dangling:\n    main: src/app.cr\n",
+      "src/routable.cr" => routable,
+      "src/app.cr"      => initial,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      idx = Workspace::Index.new(proj, vfs)
+      idx.load(workers: 1)
+
+      map = idx.def_map
+      idx.rebuilds.should eq 1
+      show = map.lookup_path("ShowAction").not_nil!
+      map.lookup_member(show, "helper").size.should eq 1
+      old_helper = map.lookup_member(show, "helper").first.item.range
+
+      app_path = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app_path)
+      state = vfs.open(uri, initial, 1)
+      idx.update(state).should be_false
+
+      edits = [
+        initial.sub("    if show_more", "    UserQuery.\n    if show_more"),
+        initial.sub("    if show_more", "    UserQuery.new.\n    if show_more"),
+        initial.sub("    if show_more", "    IO::\n    if show_more"),
+      ]
+
+      # Check sequence before `if`: `UserQuery.` -> `UserQuery.new.` -> `UserQuery.new.e`.
+      ver = 1
+      e1 = edits[0]
+      idx.update(vfs.change(uri, (ver += 1).to_i64, [{nil, nil, e1}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      idx.def_map.should be map
+      map.lookup_member(show, "helper").first.item.range.start.should eq old_helper.start + (e1.bytesize - initial.bytesize).to_u32
+      ns_offset1 = e1.byte_index("UserQuery.").not_nil!.to_u32
+      map.namespace_at(state.id, ns_offset1).should eq show
+
+      e2 = edits[1]
+      idx.update(vfs.change(uri, (ver += 1).to_i64, [{nil, nil, e2}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      e3 = e2.sub("UserQuery.new.", "UserQuery.new.e")
+      idx.update(vfs.change(uri, (ver += 1).to_i64, [{nil, nil, e3}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      ns_offset3 = e3.byte_index("UserQuery.new.e").not_nil!.to_u32
+      map.namespace_at(state.id, ns_offset3).should eq show
+
+      # Check `IO::` before `if`.
+      e4 = edits[2]
+      idx.update(vfs.change(uri, (ver += 1).to_i64, [{nil, nil, e4}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      map.lookup_member(show, "helper").first.item.range.start.should eq old_helper.start + (e4.bytesize - initial.bytesize).to_u32
+
+      # Check `UserQuery.new.` right before `end` of `get ... do ... end`.
+      e5 = initial.sub("    end\n  end", "    end\n    UserQuery.new.\n  end")
+      idx.update(vfs.change(uri, (ver += 1).to_i64, [{nil, nil, e5}], PositionEncoding::UTF16)).should be_false
+      idx.rebuilds.should eq 1
+      map.lookup_member(show, "helper").first.item.range.start.should eq old_helper.start + (e5.bytesize - initial.bytesize).to_u32
+    end
+  end
+
+  it "still rebuilds when deleting declarations, editing strings, or editing macro bodies with trailing ." do
+    initial = <<-CR
+      class Holder
+        S = "a 
+      end"
+
+        macro m
+          x
+        end
+
+        def foo
+          1
+        end
+
+        def bar
+          2
+        end
+      end
+      CR
+
+    with_temp_project({
+      "shard.yml"  => "name: neg_dangling\ntargets:\n  neg_dangling:\n    main: src/app.cr\n",
+      "src/app.cr" => initial,
+    }) do |root|
+      vfs = VFS.new
+      proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+      idx = Workspace::Index.new(proj, vfs)
+      idx.load(workers: 1)
+
+      idx.def_map
+      idx.rebuilds.should eq 1
+      app_path = File.join(root, "src/app.cr")
+      uri = VFS.uri_for(app_path)
+      state = vfs.open(uri, initial, 1)
+      idx.update(state).should be_false
+
+      # 1. Deleting `def bar` while adding `UserQuery.new.` before `end` must rebuild.
+      del_bar = initial.sub("    1", "    UserQuery.new.").sub("\n  def bar\n    2\n  end", "")
+      idx.update(vfs.change(uri, 2, [{nil, nil, del_bar}], PositionEncoding::UTF16)).should be_true
+      idx.def_map
+      idx.rebuilds.should eq 2
+
+      # Restore and settle before next guard.
+      idx.update(vfs.change(uri, 3, [{nil, nil, initial}], PositionEncoding::UTF16)).should be_true
+      idx.def_map
+      idx.rebuilds.should eq 3
+
+      # 2. Editing `S = "a \nend"` -> `S = "a.\nend"` inside a string literal must rebuild.
+      str_dot = initial.sub(%(S = "a ), %(S = "a.))
+      idx.update(vfs.change(uri, 4, [{nil, nil, str_dot}], PositionEncoding::UTF16)).should be_true
+      rebuilt_str = idx.def_map
+      idx.rebuilds.should eq 4
+      holder = rebuilt_str.lookup_path("Holder").not_nil!
+      rebuilt_str.lookup_member(holder, "S").first.item.detail.not_nil!.should contain("a.")
+
+      # 3. Editing a `macro` body to end a line in `.` before `end` must rebuild.
+      macro_dot = str_dot.sub("    x\n", "    x.\n")
+      idx.update(vfs.change(uri, 5, [{nil, nil, macro_dot}], PositionEncoding::UTF16)).should be_true
+      idx.def_map
+      idx.rebuilds.should eq 5
+    end
   end
 end

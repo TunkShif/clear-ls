@@ -202,6 +202,25 @@ changing it. Grammar quirks are in
   causes spurious cache misses in `DeclHost.validate_reads?`. Also check
   `uninstantiated_named?` in `IDE::MacroTypeRef` because `MacroTypeRef.normalize`
   populates `TypeParam`s on bare generics (`Array` → `Array(T)`).
+- **Macro-expression call arguments (`{{ ... }}`) and `Union#types` `Nil`.**
+  `{{ ... }}` in a macro call argument (e.g. `Habitat.track({{ @type }})`)
+  evaluates in the caller's scope (`caller_host`), not the receiver macro's
+  `eval_scope`; when `eval_scope != ns`, key `ExpansionCache` by
+  `"#{eval_scope}@#{ns}"` so two callers do not alias each other's cache entry.
+  Synthetic `Nil` nodes emitted by `Union#types` (`nilable_type?` /
+  `nilable_constant?`) must return `["Nil"]`, `"Nil"`, and `global? = true`
+  in `Path` macro methods instead of splitting the underlying type name.
+- **Dangling `.` / `::` before keywords during completion.** `tree-sitter-crystal`
+  parses `obj.\nend` and `obj.\nif` as `.end` / `.if` calls (often with
+  `has_error? == false`), unbalancing outer blocks and dropping downstream
+  defs. `Index#try_dangling_member_cutoff` masks dangling EOL `.` → `' '` and
+  `::` → `"  "` (identical byte length, zero offset shift), skips string,
+  comment, and macro CST nodes, and validates `reflected_def_bodies_changed?`
+  against raw `state.text`.
+- **Cached `TypeTable#generic_bindings`.** `generic_bindings` and
+  `generic_bindings_for` return cached hashes; callers extending the map (such
+  as `Infer#method_groups_all` binding `"R"` for `Proc`) must `.dup` before
+  mutating.
 - **`CompilerFacts.filter_source_defs` guardrails.** Never drop a method
   fact when its file's `ItemTree` had parse recovery (`tree.recovered`) or
   when the fact's byte offset falls inside any `MacroCall` (including

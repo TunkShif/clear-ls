@@ -16,17 +16,20 @@
   accessors and `forward_missing_to` use a fast path; `record`, bang
   accessors, and block-form accessors fall back to built-in rules if
   expansion fails). Expansions fail closed when they hit depth/step/output
-  budgets, `run`/`system`/`env`/`read_file`, `{% raise %}`, or unsupported
-  macro methods.
+  budgets, per-root fan-out or build-wide count/byte/time caps (configurable
+  via `budgets.maxExpansions` and `budgets.macroExpansion`),
+  `run`/`system`/`env`/`read_file`, `{% raise %}`, or unsupported macro
+  methods.
 - Editing inside a DSL macro block (`node X do ... end`) does not rebuild the
   declaration index when the edit keeps the generated declarations and the
   macro's reflection answers (`@type`, constants, paths, build flags, the
-  Crystal version) the same. The index is rebuilt when the edit makes the
-  macro ask something new, when an answer depends on a declaration that
-  comes later in the program, when the block also produces a nested macro
-  expansion (for example `ECR.def_to_s` inside `record ... do`), when the
-  macro runs `{% skip_file %}`, or when it mutates a compile-time constant
-  container.
+  Crystal version) the same; unchanged sibling nested macro subtrees (for
+  example `ECR.def_to_s` or Lucky's `add_route`/`enforce_route_uniqueness`) are
+  reused in place. The index is rebuilt when the edit makes the macro ask
+  something new, when an answer depends on a declaration that comes later in
+  the program, when a nested macro call's arguments change, when the macro runs
+  `{% skip_file %}`, or when a changed expansion mutates a compile-time
+  constant container.
 - Residual compiler facts fill in what owned expansion cannot: undeclared
   instance variable types (`@x = expr`, `out @x`), macro-generated def bodies
   that still contain type-dependent macro code (`@def`, `@type.instance_vars`,

@@ -76,6 +76,30 @@ module ClearLS::Workspace
     getter expansion_cache = Semantics::ExpansionCache.new
     # Members added from compiler facts in the last built DefMap.
     getter fact_members = 0
+    property max_expansions : Int32 = Semantics::DefMapBuilder::MAX_EXPANSIONS
+    property max_finished_hooks : Int32 = Semantics::DefMapBuilder::MAX_FINISHED_HOOKS
+    property max_expansion_time : Time::Span? = Semantics::DefMapBuilder::MAX_EXPANSION_TIME
+    property on_def_map_capped : Proc(Semantics::BuildStats, Nil)? = nil
+    @sanitize_parser : Syntax::Parser? = nil
+
+    private DANGLING_MEMBER_KEYWORDS = Set{
+      "end", "if", "unless", "else", "elsif", "case", "when", "in",
+      "while", "until", "begin", "rescue", "ensure", "select",
+      "def", "class", "module", "struct", "enum", "lib", "macro",
+      "annotation", "fun", "alias", "type", "union",
+      "private", "protected", "abstract", "include", "extend", "require",
+      "return", "break", "next", "yield", "raise",
+    }
+
+    def set_expansion_budgets(max_expansions : Int32, max_expansion_time : Time::Span?) : Nil
+      clamped = max_expansions < 0 ? 0 : max_expansions
+      finished_hooks = clamped == 0 ? 0 : Math.max(Semantics::DefMapBuilder::MAX_FINISHED_HOOKS, clamped // 10)
+      return if @max_expansions == clamped && @max_finished_hooks == finished_hooks && @max_expansion_time == max_expansion_time
+      @max_expansions = clamped
+      @max_finished_hooks = finished_hooks
+      @max_expansion_time = max_expansion_time
+      invalidate_maps
+    end
 
     getter facts
 
@@ -330,6 +354,9 @@ module ClearLS::Workspace
                 end
         builder = make_builder
         map = builder.build(roots, extra)
+        if map.stats.any_capped?
+          @on_def_map_capped.try &.call(map.stats)
+        end
         if view == @library_view
           unless builder.visited.subset_of?(visible)
             updated = visible.dup
@@ -389,6 +416,9 @@ module ClearLS::Workspace
         stdlib_file: ->(id : FileId) { stdlib_file?(id) },
         persistent_lookup: persistent_lookup,
         persistent_record: persistent_record,
+        max_expansions: @max_expansions,
+        max_finished_hooks: @max_finished_hooks,
+        max_expansion_time: @max_expansion_time,
       )
     end
 
@@ -815,9 +845,12 @@ module ClearLS::Workspace
       end
       if changed
         if old && !unsaved_changed &&
-           old.structural_fingerprint == entry.structural_fingerprint &&
            entry.requires == old.requires &&
            try_early_cutoff(state, path, old, items, entry)
+          return false
+        end
+        if old && !unsaved_changed &&
+           try_dangling_member_cutoff(state, path, old)
           return false
         end
         @entries[state.id] = entry
@@ -857,6 +890,8 @@ module ClearLS::Workspace
       old : Entry,
       new_items : Items::ItemTree,
       new_entry : Entry,
+      *,
+      text : String = state.text,
     ) : Bool
       live_maps = [] of Semantics::DefMap
       each_view do |v|
@@ -869,12 +904,124 @@ module ClearLS::Workspace
 
       builder = make_builder
       live_maps.each do |map|
-        return false unless builder.try_update_in_place(map, state.id, old.items, new_items, state.text, move_tree: false)
+        return false unless builder.try_update_in_place(map, state.id, old.items, new_items, text, move_tree: false)
       end
 
+      live_maps.each { |map| remap_reflected_def_bodies(map, state.id, old.items, new_items) }
       old.items.move_to(new_items)
       @entries[state.id] = Entry.new(path, old.items, new_entry.fingerprint, new_entry.structural_fingerprint, new_entry.requires, new_entry.resolved_requires)
       true
+    end
+
+    # When an incomplete `.` or `::` at the end of a line before a keyword
+    # (`end`, `if`, etc.) causes the parser to swallow the following block
+    # boundary, blanks those operators (keeping byte offsets identical) and
+    # checks whether declarations are unchanged or pass early cutoff.
+    private def try_dangling_member_cutoff(state : FileState, path : String, old : Entry) : Bool
+      sanitized = sanitize_dangling_member_access(state.text, state.tree) || return false
+      parser = (@sanitize_parser ||= Syntax::Parser.new)
+      sanitized_items = Items::Lower.lower(parser.parse(sanitized))
+      sanitized_entry = make_entry(path, sanitized_items)
+      return false unless sanitized_entry.requires == old.requires
+
+      if sanitized_entry.fingerprint == old.fingerprint &&
+         !reflected_def_bodies_changed?(state.id, state.text, old.items, sanitized_items)
+        each_map do |m|
+          remap_reflected_def_bodies(m, state.id, old.items, sanitized_items)
+          Semantics::DefMapBuilder.shift_expansions(m, state.id, old.items, sanitized_items)
+        end
+        old.items.move_to(sanitized_items)
+        @entries[state.id] = Entry.new(path, old.items, old.fingerprint, old.structural_fingerprint, sanitized_entry.requires, sanitized_entry.resolved_requires)
+        each_map(&.positions_changed)
+        return true
+      end
+
+      try_early_cutoff(state, path, old, sanitized_items, sanitized_entry, text: sanitized)
+    end
+
+    private def sanitize_dangling_member_access(text : String, tree : Syntax::Tree) : String?
+      n = text.bytesize
+      return nil if n == 0
+
+      edits = [] of {Int32, Int32}
+      line_start = 0
+      while line_start < n
+        line_end = text.byte_index('\n'.ord.to_u8, line_start) || n
+        p = line_end - 1
+        while p >= line_start && text.byte_at(p).in?('\r'.ord.to_u8, ' '.ord.to_u8, '\t'.ord.to_u8)
+          p -= 1
+        end
+        if p >= line_start
+          cand = if text.byte_at(p) == '.'.ord && (p == line_start || text.byte_at(p - 1) != '.'.ord)
+                   {p, 1}
+                 elsif p > line_start && text.byte_at(p) == ':'.ord && text.byte_at(p - 1) == ':'.ord &&
+                       (p - 1 == line_start || text.byte_at(p - 2) != ':'.ord)
+                   {p - 1, 2}
+                 end
+          if cand
+            pos, width = cand
+            if !protected_syntax_at?(tree, pos, width) &&
+               (tree.has_error? || next_token_breaks_structure?(text, line_end))
+              edits << cand
+            end
+          end
+        end
+        line_start = line_end + 1
+      end
+
+      return nil if edits.empty?
+
+      String.new(n) do |buf|
+        buf.copy_from(text.to_unsafe, n)
+        edits.each do |(pos, width)|
+          width.times { |k| buf[pos + k] = ' '.ord.to_u8 }
+        end
+        {n, n}
+      end
+    end
+
+    private def protected_syntax_at?(tree : Syntax::Tree, pos : Int32, width : Int32) : Bool
+      node = tree.root.descendant(pos.to_u32, (pos + width).to_u32)
+      while n = node
+        case n.kind
+        when .string_node?, .heredoc_body?, .regex_node?, .command?, .symbol_node?,
+             .char_node?, .comment?, .macro_def?, .macro_expression?,
+             .macro_statement?, .macro_for?, .macro_if?, .macro_unless?,
+             .macro_begin?, .macro_content?, .macro_verbatim?
+          return true
+        end
+        node = n.parent
+      end
+      false
+    end
+
+    private def next_token_breaks_structure?(text : String, line_end : Int32) : Bool
+      n = text.bytesize
+      j = line_end < n ? line_end + 1 : line_end
+      while j < n
+        b = text.byte_at(j)
+        if b.in?(' '.ord.to_u8, '\t'.ord.to_u8, '\r'.ord.to_u8, '\n'.ord.to_u8)
+          j += 1
+        elsif b == '#'.ord
+          nl = text.byte_index('\n'.ord.to_u8, j)
+          j = nl ? nl + 1 : n
+        else
+          break
+        end
+      end
+      return true if j >= n
+      return true if text.byte_at(j) == '@'.ord
+      word_start = j
+      while j < n
+        ch = text.byte_at(j)
+        break unless (ch >= 'a'.ord && ch <= 'z'.ord) ||
+                     (ch >= 'A'.ord && ch <= 'Z'.ord) ||
+                     (ch >= '0'.ord && ch <= '9'.ord) ||
+                     ch == '_'.ord
+        j += 1
+      end
+      return false if j == word_start
+      DANGLING_MEMBER_KEYWORDS.includes?(text.byte_slice(word_start, j - word_start))
     end
 
     # Removes a file (deleted from disk).

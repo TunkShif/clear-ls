@@ -71,10 +71,10 @@ module ClearLS::Macros
     # *call*: the caller's call CST node (`call`, `index_call` like `Di[X]`
     # whose args are direct children, a bare `identifier` call). Its
     # file/line give `__FILE__`/`__LINE__` defaults.
-    def expand(macro_def : Syntax::Node, call : Syntax::Node, file : String) : Result
+    def expand(macro_def : Syntax::Node, call : Syntax::Node, file : String, *, caller_host : Host? = nil) : Result
       interp : Interpreter? = nil
       begin
-        interp = Interpreter.new(@host, call, file, @step_limit, @max_output)
+        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, caller_host: caller_host)
         Result.new(text: interp.run(macro_def), failure: nil)
       rescue SkipFile
         Result.new(text: interp.not_nil!.current_output, failure: nil, skipped_file: true)
@@ -85,12 +85,12 @@ module ClearLS::Macros
       end
     end
 
-    def expand_with_spans(macro_def : Syntax::Node, call : Syntax::Node, file : String, call_file : FileId, macro_file : FileId = call_file) : SpanResult
+    def expand_with_spans(macro_def : Syntax::Node, call : Syntax::Node, file : String, call_file : FileId, macro_file : FileId = call_file, *, caller_host : Host? = nil) : SpanResult
       recorder : SpanRecorder? = nil
       interp : Interpreter? = nil
       begin
         recorder = SpanRecorder.new
-        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file)
+        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file, caller_host: caller_host)
         text = interp.run(macro_def)
         SpanResult.new(text: text, span_map: recorder.finish(call_file, call.range), failure: nil)
       rescue SkipFile
@@ -242,10 +242,11 @@ module ClearLS::Macros
     getter file : String
     getter line : Int32
     getter max_output : Int32
+    getter steps : Int32
 
     def initialize(@host : Host, @call : Syntax::Node, @file : String, @step_limit : Int32, @max_output : Int32,
                    *, @recorder : SpanRecorder? = nil, call_file : FileId = FileId.new(0_u32), macro_file : FileId = call_file,
-                   vars : Hash(String, Value)? = nil)
+                   vars : Hash(String, Value)? = nil, @caller_host : Host? = nil)
       @call_file = call_file
       @macro_file = macro_file
       @io = IO::Memory.new
@@ -459,11 +460,11 @@ module ClearLS::Macros
           if named.any? { |(k, _)| k == param.extern_name }
             fail!("argument for parameter '#{param.extern_name}' already specified", @call, in_caller: true)
           end
-          @vars[param.name] = convert(positional[ai])
+          @vars[param.name] = convert_arg(positional[ai])
           ai += 1
         elsif (entry = named.find { |(k, _)| k == param.extern_name })
           named.delete(entry)
-          @vars[param.name] = convert(entry[1])
+          @vars[param.name] = convert_arg(entry[1])
         elsif default = param.default
           @vars[param.name] = convert_default(default)
         else
@@ -472,7 +473,7 @@ module ClearLS::Macros
       end
 
       if splat_name
-        @vars[splat_name] = TupV.new(positional[ai..].map { |a| convert(a) })
+        @vars[splat_name] = TupV.new(positional[ai..].map { |a| convert_arg(a) })
         ai = positional.size
       elsif ai < positional.size
         fail!("wrong number of arguments (expected #{pre_splat.size}, got #{positional.size})", @call, in_caller: true)
@@ -482,7 +483,7 @@ module ClearLS::Macros
       post_splat.each do |param|
         if (entry = named.find { |(k, _)| k == param.extern_name })
           named.delete(entry)
-          @vars[param.name] = convert(entry[1])
+          @vars[param.name] = convert_arg(entry[1])
         elsif default = param.default
           @vars[param.name] = convert_default(default)
         else
@@ -492,13 +493,67 @@ module ClearLS::Macros
 
       # Leftover named args → double splat, else error.
       if double_name
-        @vars[double_name] = NTupV.new(named.map { |e| NamedV.new(e[0], convert(e[1])) })
+        @vars[double_name] = NTupV.new(named.map { |e| NamedV.new(e[0], convert_arg(e[1])) })
       elsif !named.empty?
         fail!("no parameter named '#{named.first[0]}'", @call, in_caller: true)
       end
 
       if block_name
         @vars[block_name] = block_node ? NodeV.new(block_node, "Block") : NopV.new.as(Value)
+      end
+    end
+
+    private def convert_arg(node : Syntax::Node) : Value
+      return convert(node) unless node.text.includes?("{{")
+
+      case node.kind
+      when .macro_expression?
+        inner = node.named_child(0) || fail!("empty MacroExpression", node, in_caller: true)
+        # Evaluate call-site `{{ ... }}` in a fresh sub-interpreter bound to the
+        # caller's scope (`@caller_host || @host`), isolated from callee params.
+        sub = Interpreter.new(@caller_host || @host, @call, @file, @step_limit - @steps, @max_output)
+        val = sub.eval(inner)
+        @steps += sub.steps
+        fail!("macro expansion exceeded #{@steps} steps (possible infinite loop)", node) if @steps > @step_limit
+        val
+      when .array_node?
+        of_node = node.field(Syntax::Field::Of)
+        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert_arg(c) },
+          of_node.try { |n| convert_arg(n) })
+      when .tuple_node?
+        TupV.new(node.named_children.map { |c| convert_arg(c) })
+      when .hash_node?
+        entries = [] of PairV
+        of_key = node.field(Syntax::Field::OfKey)
+        of_value = node.field(Syntax::Field::OfValue)
+        node.named_children.each do |entry|
+          next if entry == of_key || entry == of_value
+          if entry.kind.hash_entry?
+            entries << PairV.new(convert_arg(entry.named_child(0).not_nil!), convert_arg(entry.named_child(1).not_nil!))
+          else
+            entries << PairV.new(convert_arg(entry), NilV.new.as(Value))
+          end
+        end
+        of = of_key && of_value ? PairV.new(convert_arg(of_key), convert_arg(of_value)) : nil
+        HashV.new(entries, of)
+      when .named_tuple?
+        entries = [] of NamedV
+        node.named_children.each do |entry|
+          next unless entry.kind.named_expr?
+          entries << NamedV.new(Converter.named_key(entry), convert_arg(Converter.named_value(entry)))
+        end
+        NTupV.new(entries)
+      when .range_node?
+        from = node.field(Syntax::Field::Begin)
+        to = node.field(Syntax::Field::End)
+        f : Value = from ? convert_arg(from) : NilV.new
+        t : Value = to ? convert_arg(to) : NilV.new
+        RangeV.new(f, t, node.text.includes?("..."))
+      when .begin?
+        children = node.named_children
+        children.size == 1 ? convert_arg(children[0]) : convert(node)
+      else
+        convert(node)
       end
     end
 

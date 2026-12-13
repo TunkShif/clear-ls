@@ -251,8 +251,9 @@ These came up in the comparison but are not about inference. They stay in
   `:ditto:` and `:inherit:` doc directives are not handled.
 - `method_missing`, `forward_missing_to`, `delegate` (only compiler facts).
 - Locals and fresh variables inside macro bodies.
-- Iterator chain generics (`each_with_index.map` gives
-  `MapIterator(?, Int32, ?)`).
+- Iterator chain generics (`each_with_index.map` resolves the outer
+  iterator wrappers and only leaves `Indexable::ItemIterator`'s first type
+  argument `A` unknown, since module `self` stays `Indexable`).
 
 ## Accepted deviations
 
