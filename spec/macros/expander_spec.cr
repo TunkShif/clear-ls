@@ -229,7 +229,7 @@ describe "Macros::Expander binding" do
     expect_expansion "macro m(a, &block)\n{{a}}\nend", "m(1) { if }", "1"
   end
 
-  it "binds keyword-named arguments like as: in macro calls" do
+  it "binds keyword-named arguments in macro calls" do
     f = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(as: 3)", "no parameter named 'as'"
     f.in_caller.should be_true
 

@@ -243,22 +243,14 @@ describe "trailing comma after a parenless call" do
     Items::Lower.lower(tree).items.map(&.name).should eq ["f", "run", "after"]
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      c.hover("src/app.cr", "h = ").not_nil!.should start_with("```crystal\nh : Hash(String, Int32)\n```")
+      c.hover!("src/app.cr", "h = ").should start_with("```crystal\nh : Hash(String, Int32)\n```")
     end
   end
 end
 
-private def decode_tokens(data : Array(JSON::Any)) : Array({Int32, Int32, Int32, Int32, Int32})
-  line = col = 0
-  data.map(&.as_i).each_slice(5).map do |(dl, dc, len, t, m)|
-    line += dl
-    col = dl == 0 ? col + dc : dc
-    {line, col, len, t, m}
-  end.to_a
-end
-
-describe "keyword named call arguments and keyword type declarations" do
-  it "parses keyword named args (if:, unless:, with:) cleanly without breaking regexes or following defs" do
+# #29
+describe "keyword named call arguments" do
+  it "keeps regex arguments and following defs and types calls after them" do
     src = <<-'CR'
       class SaveUser
         def self.before_save(**opts, &block)
@@ -291,11 +283,14 @@ describe "keyword named call arguments and keyword type declarations" do
 
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      c.hover("src/app.cr", "r = ").not_nil!.should start_with("```crystal\nr : Int32\n```")
+      c.hover!("src/app.cr", "r = ").should start_with("```crystal\nr : Int32\n```")
     end
   end
+end
 
-  it "exposes clean keyword var names from TypeDeclaration in macros without trailing colons" do
+# #29
+describe "keyword-named fields in declaration macros" do
+  it "types methods generated from keyword-named fields" do
     src = <<-CR
       macro kw_fields(*props)
         {% for p in props %}
@@ -319,14 +314,15 @@ describe "keyword named call arguments and keyword type declarations" do
 
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int64\n```")
-      c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Int32\n```")
+      c.hover!("src/app.cr", "a = ").should start_with("```crystal\na : Int64\n```")
+      c.hover!("src/app.cr", "b = ").should start_with("```crystal\nb : Int32\n```")
     end
   end
 end
 
-describe "half-typed assignment before block end or clause keyword" do
-  it "keeps block param inlay hints and semantic tokens across u.foo = edits" do
+# #28
+describe "incomplete assignment before end or clause keywords" do
+  it "keeps block parameter inlay hints and semantic tokens across an incomplete assignment" do
     clean_src = <<-CR
       class User
         property foo : String = ""
@@ -370,7 +366,7 @@ describe "half-typed assignment before block end or clause keyword" do
     end
   end
 
-  it "keeps elsif branches intact after half-typed assignment" do
+  it "types locals in an elsif branch after an incomplete assignment" do
     src = <<-CR
       def check(a : Bool, b : Bool)
         if a
@@ -382,13 +378,14 @@ describe "half-typed assignment before block end or clause keyword" do
       CR
     with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      c.hover("src/app.cr", "z = ").not_nil!.should start_with("```crystal\nz : Int32\n```")
+      c.hover!("src/app.cr", "z = ").should start_with("```crystal\nz : Int32\n```")
     end
   end
 end
 
+# #29
 describe "declarations as macro call arguments" do
-  it "keeps enclosed and following methods and passes Def metadata to the macro" do
+  it "lists and types macro-wrapped and following methods in the class" do
     src = <<-CR
       macro memoize(method)
         def {{method.name}} : {{method.return_type}}
@@ -430,14 +427,15 @@ describe "declarations as macro call arguments" do
       srv_children.should contain("foo")
       srv_children.should contain("secret")
       srv_children.should contain("bar")
-      c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
-      c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : String\n```")
+      c.hover!("src/app.cr", "a = ").should start_with("```crystal\na : Int32\n```")
+      c.hover!("src/app.cr", "b = ").should start_with("```crystal\nb : String\n```")
     end
   end
 end
 
-describe "empty and half-typed collection literals" do
-  it "keeps class structure and infers empty Hash/Array without swallowing following defs" do
+# #23
+describe "empty and incomplete collection literals" do
+  it "types empty `{}` and `[]` and keeps following methods in the class" do
     ["{}", "[]"].each do |lit|
       expected = lit == "{}" ? "Hash(?, ?)" : "Array(?)"
       src = <<-CR
@@ -459,14 +457,14 @@ describe "empty and half-typed collection literals" do
         syms = c.request("textDocument/documentSymbol", {textDocument: {uri: u}}).as_a
         klass = syms.find! { |s| s["name"] == "A" }
         klass["children"].as_a.map(&.["name"].as_s).should eq ["m", "n"]
-        c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Int32\n```")
-        c.hover("src/app.cr", "e = ").not_nil!.should start_with("```crystal\ne : #{expected}\n```")
-        c.hover("src/app.cr", "def m", shift: 4).not_nil!.should contain("→ `#{expected}` (inferred)")
+        c.hover!("src/app.cr", "b = ").should start_with("```crystal\nb : Int32\n```")
+        c.hover!("src/app.cr", "e = ").should start_with("```crystal\ne : #{expected}\n```")
+        c.hover!("src/app.cr", "def m", shift: 4).should contain("→ `#{expected}` (inferred)")
       end
     end
   end
 
-  it "does not steal the next line's RHS for top-level empty {} or []" do
+  it "types top-level `{}` and `[]` separately from the following assignment" do
     ["{}", "[]"].each do |lit|
       expected = lit == "{}" ? "Hash(?, ?)" : "Array(?)"
       src = <<-CR
@@ -476,15 +474,15 @@ describe "empty and half-typed collection literals" do
         CR
       with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
         c.open("src/app.cr")
-        e_hover = c.hover("src/app.cr", "e = ").not_nil!
+        e_hover = c.hover!("src/app.cr", "e = ")
         e_hover.should start_with("```crystal\ne : #{expected}\n```")
         e_hover.should_not contain("Int32")
-        c.hover("src/app.cr", "y = ").not_nil!.should start_with("```crystal\ny : Int32\n```")
+        c.hover!("src/app.cr", "y = ").should start_with("```crystal\ny : Int32\n```")
       end
     end
   end
 
-  it "keeps surrounding defs and following statements intact for half-typed of clauses" do
+  it "keeps following locals and methods typed after incomplete `of` literals" do
     [
       "{} of",
       "{} of String",
@@ -508,10 +506,10 @@ describe "empty and half-typed collection literals" do
         syms = c.request("textDocument/documentSymbol", {textDocument: {uri: u}}).as_a
         klass = syms.find! { |s| s["name"] == "A" }
         klass["children"].as_a.map(&.["name"].as_s).should eq ["m", "n"]
-        c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
-        c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Int32\n```")
+        c.hover!("src/app.cr", "a = ").should start_with("```crystal\na : Int32\n```")
+        c.hover!("src/app.cr", "b = ").should start_with("```crystal\nb : Int32\n```")
         if lit == "{} of String =>"
-          c.hover("src/app.cr", "e = ").not_nil!.should start_with("```crystal\ne : Hash(String, ?)\n```")
+          c.hover!("src/app.cr", "e = ").should start_with("```crystal\ne : Hash(String, ?)\n```")
         end
       end
     end

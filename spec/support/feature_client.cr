@@ -237,3 +237,13 @@ def split_cursor(text : String, marker = "‸") : {String, NamedTuple(line: Int3
   before = text[0, off]
   {text.sub(marker, ""), {line: before.count('\n'), character: off - (before.rindex('\n').try(&.+(1)) || 0)}}
 end
+
+# Decodes LSP delta-encoded semantic token data into `{line, col, len, type, modifiers}`.
+def decode_tokens(data : Array(JSON::Any)) : Array({Int32, Int32, Int32, Int32, Int32})
+  line = col = 0
+  data.map(&.as_i).each_slice(5).map do |(dl, dc, len, t, m)|
+    line += dl
+    col = dl == 0 ? col + dc : dc
+    {line, col, len, t, m}
+  end.to_a
+end

@@ -75,7 +75,7 @@ describe Syntax::Parser do
     end
   end
 
-  it "recovers an unclosed parameter list without losing following defs" do
+  it "keeps following defs after an unclosed parameter list" do
     tree = parser.parse("class A\n  def foo(\n  end\n  def bar; end\nend\n")
     tree.has_error?.should be_true
     klass = tree.root.named_children.find! { |n| n.kind.class_def? }

@@ -2,15 +2,6 @@ require "../support/feature_client"
 require "../support/prelude"
 require "../support/fixtures"
 
-private def decode(data : Array(JSON::Any)) : Array({Int32, Int32, Int32, Int32, Int32})
-  line = col = 0
-  data.map(&.as_i).each_slice(5).map do |(dl, dc, len, t, m)|
-    line += dl
-    col = dl == 0 ? col + dc : dc
-    {line, col, len, t, m}
-  end.to_a
-end
-
 describe "server capabilities" do
   it "indexes the workspace" do
     with_client(APP) do |c|
@@ -69,7 +60,7 @@ describe "semantic tokens" do
     with_client(LOCALS_APP) do |c|
       u = c.open("src/app.cr")
       types = IDE::TokenType.names.map(&.camelcase(lower: true))
-      toks = decode(c.request("textDocument/semanticTokens/full", {textDocument: {uri: u}})["data"].as_a)
+      toks = decode_tokens(c.request("textDocument/semanticTokens/full", {textDocument: {uri: u}})["data"].as_a)
       text = File.read(File.join(c.root, "src/app.cr")).lines
       named = toks.map { |(l, col, len, t, m)| {text[l][col, len], types[t], m & 1 == 1} }
       named.should contain({"App", "namespace", true})
