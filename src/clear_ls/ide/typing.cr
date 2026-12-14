@@ -164,6 +164,10 @@ module ClearLS::IDE
     # -- macro expansion (issue #25, stage 2) -------------------------------
 
     private class MacroHost < Macros::Host
+      include ConstantStager
+
+      getter staged_constants : Hash({Semantics::TypeId, String}, Macros::Value) = {} of {Semantics::TypeId, String} => Macros::Value
+
       def initialize(@typing : Typing, @locals : Set(String), @scope : Types::TyId)
       end
 
@@ -185,9 +189,9 @@ module ClearLS::IDE
         Macros::TypeNodeV.new(type_ref(@scope))
       end
 
-      def resolve_path(text : String) : Macros::TypeRef | Syntax::Node | Nil
+      def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
         return nil if @typing.table[@scope].kind.unknown?
-        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope)
+        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope, staged: @staged_constants)
       end
 
       private def type_ref(ty : Types::TyId) : Macros::TypeRef

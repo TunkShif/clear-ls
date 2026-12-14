@@ -361,7 +361,7 @@ describe DeclHost do
     expand_snippet("macro m\n{{@type}}\nend", "m", prog_host, f0).text.not_nil!.strip.should eq "main"
 
     # 6. resolve_path: shadowing constant overrides outer type, qualified path reaches outer type,
-    #    constants resolve, and nilable/pointer suffixes fail closed.
+    #    constants resolve, and nilable/pointer suffixes fail closed when Nil/Pointer are absent.
     inner_host = DeclHost.new(map, inner, f0, node_loader: loader)
     path_res = expand_snippet(<<-CR, "inspect_paths", inner_host, f0)
       macro inspect_paths
@@ -908,5 +908,591 @@ describe "DeclHost @top_level and nested constants" do
       "x=1 outer=Outer inner=nil outer_consts=\"A,Inner\" has_a=true has_oi=true a=2 oi=Outer::Inner"
     )
     DeclHost.validate_reads?(after_host.reads, map, Set(String).new, nil, loader).should be_true
+  end
+end
+
+describe "DeclHost staged constant mutations" do
+  it "stages and commits Array, Hash, NamedTuple, and Tuple mutations across hosts" do
+    src = <<-CR
+      class Box
+        ARR = [] of Nil
+        HSH = {:items => [] of Nil}
+        NT = {prefix: ""}
+        TUP = {1, 2}
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    box = map.lookup_path("Box").not_nil!
+
+    h1 = DeclHost.new(map, box, f0, node_loader: loader)
+    res1 = expand_snippet(<<-CR, "m1", h1, f0)
+      macro m1
+        {% ARR << :a %}
+        {% HSH[:items] << :x %}
+        {% HSH[:k] = 9 %}
+        {% NT[:prefix] = "/v1" %}
+        {% TUP << 3 %}
+        ok
+      end
+      CR
+    res1.ok?.should be_true, res1.failure.try(&.message)
+    h1.mutated_constants?.should be_true
+    # Not committed yet:
+    map.constant_values.empty?.should be_true
+
+    h1.commit_constants.should be_true
+    map.constant_values.size.should eq 4
+
+    # Subsequent host reads committed values and invalidates old pre-mutation reads:
+    flags = Set(String).new
+    DeclHost.validate_reads?(h1.reads, map, flags, nil, loader).should be_false
+
+    h2 = DeclHost.new(map, box, f0, node_loader: loader)
+    res2 = expand_snippet(<<-CR, "m2", h2, f0)
+      macro m2
+        arr={{ARR}}
+        nested={{HSH[:items]}}
+        k={{HSH[:k]}}
+        nt={{NT[:prefix]}}
+        tup={{TUP}}
+      end
+      CR
+    res2.ok?.should be_true, res2.failure.try(&.message)
+    MacroSpec.normalize(res2.text.not_nil!).should eq(
+      %(arr=[:a] of Nil nested=[:x] of Nil k=9 nt="/v1" tup={1, 2, 3})
+    )
+    h2.mutated_constants?.should be_false
+    h2.commit_constants.should be_false
+    DeclHost.validate_reads?(h2.reads, map, flags, nil, loader).should be_true
+  end
+
+  it "rolls back staged mutations on discarded hosts or cyclic commits" do
+    src = <<-CR
+      class Box
+        A = [] of Nil
+        B = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    box = map.lookup_path("Box").not_nil!
+
+    # Discarded host leaves DefMap untouched:
+    h_fail = DeclHost.new(map, box, f0, node_loader: loader)
+    res_fail = expand_snippet("macro m\n{% A << :bad %}\n{% raise \"boom\" %}\nend", "m", h_fail, f0)
+    res_fail.ok?.should be_false
+    map.constant_values.empty?.should be_true
+
+    # Cyclic mutation fails atomically without committing B either:
+    h_cyc = DeclHost.new(map, box, f0, node_loader: loader)
+    res_cyc = expand_snippet("macro m\n{% B << :good %}\n{% A << A %}\nok\nend", "m", h_cyc, f0)
+    res_cyc.ok?.should be_true
+    expect_raises(Macros::Failed, "cyclic macro value") do
+      h_cyc.commit_constants
+    end
+    map.constant_values.empty?.should be_true
+  end
+
+  it "shares inherited constants by declaring owner and isolates redeclared subclass constants" do
+    src = <<-CR
+      class Base
+        SHARED = [] of Nil
+        OWN = [] of Nil
+      end
+      class Sub1 < Base
+      end
+      class Sub2 < Base
+        OWN = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    base = map.lookup_path("Base").not_nil!
+    sub1 = map.lookup_path("Sub1").not_nil!
+    sub2 = map.lookup_path("Sub2").not_nil!
+
+    h1 = DeclHost.new(map, sub1, f0, node_loader: loader)
+    expand_snippet("macro m\n{% SHARED << :from_sub1 %}\n{% OWN << :from_sub1 %}\nend", "m", h1, f0).ok?.should be_true
+    h1.commit_constants.should be_true
+
+    h2 = DeclHost.new(map, sub2, f0, node_loader: loader)
+    res2 = expand_snippet(<<-CR, "m", h2, f0)
+      macro m
+        {% SHARED << :from_sub2 %}
+        {% OWN << :from_sub2 %}
+        shared={{SHARED}} own={{OWN}} base_own={{Base::OWN}}
+      end
+      CR
+    res2.ok?.should be_true, res2.failure.try(&.message)
+    h2.commit_constants.should be_true
+
+    MacroSpec.normalize(res2.text.not_nil!).should eq(
+      "shared=[:from_sub1, :from_sub2] of Nil own=[:from_sub2] of Nil base_own=[:from_sub1] of Nil"
+    )
+    map.constant_values.has_key?({base, "SHARED"}).should be_true
+    map.constant_values.has_key?({sub1, "SHARED"}).should be_false
+    map.constant_values.has_key?({sub2, "OWN"}).should be_true
+  end
+
+  it "records TypeNode reads on the active host even when TypeNodeV was stored by an earlier host" do
+    src = <<-CR
+      class Registry
+        TYPES = [] of Nil
+      end
+      class Item
+        DATA = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    reg = map.lookup_path("Registry").not_nil!
+    item = map.lookup_path("Item").not_nil!
+
+    # Host 1 stores TypeNodeV(Item) inside Registry::TYPES
+    h1 = DeclHost.new(map, reg, f0, node_loader: loader)
+    expand_snippet("macro track\n{% TYPES << Item %}\nend", "track", h1, f0).ok?.should be_true
+    h1.commit_constants.should be_true
+
+    # Host 2 mutates Item::DATA
+    h2 = DeclHost.new(map, item, f0, node_loader: loader)
+    expand_snippet("macro add\n{% DATA << :col1 %}\nend", "add", h2, f0).ok?.should be_true
+    h2.commit_constants.should be_true
+
+    # Host 3 reads TYPES and invokes type.constant(:DATA); TypeMetaRead must go to h3.reads
+    h1_reads_before = h1.reads.size
+    h3 = DeclHost.new(map, reg, f0, node_loader: loader)
+    res3 = expand_snippet(<<-CR, "dump", h3, f0)
+      macro dump
+        {% for t in TYPES %}{{t.name}}={{t.constant(:DATA)}}{% end %}
+      end
+      CR
+    res3.ok?.should be_true, res3.failure.try(&.message)
+    MacroSpec.normalize(res3.text.not_nil!).should eq "Item=[:col1] of Nil"
+    h1.reads.size.should eq h1_reads_before
+    h3.reads.any? do |r|
+      r.is_a?(TypeMetaRead) && r.type_name == "Item" && r.query == "constant" && r.arg == "DATA"
+    end.should be_true
+
+    flags = Set(String).new
+    DeclHost.validate_reads?(h3.reads, map, flags, nil, loader).should be_true
+
+    # Mutating Item::DATA further invalidates h3's TypeMetaRead("constant")
+    h4 = DeclHost.new(map, item, f0, node_loader: loader)
+    expand_snippet("macro add\n{% DATA << :col2 %}\nend", "add", h4, f0).ok?.should be_true
+    h4.commit_constants.should be_true
+    DeclHost.validate_reads?(h3.reads, map, flags, nil, loader).should be_false
+  end
+end
+
+# Composite type resolution (#33).
+describe "DeclTypeExpr, UnionTypeRef, and instantiated DeclTypeRef" do
+  composite_src = <<-CR
+    class Object; end
+    class Reference < Object; end
+    struct Value < Object; end
+    struct Struct < Value; end
+    struct Nil < Value; end
+    struct Pointer(T); end
+    struct Union(*T); end
+    struct Tuple(*T); end
+    struct NamedTuple(**T); end
+    struct StaticArray(T, N); end
+    struct Int32 < Value; end
+    struct Int64 < Value; end
+    struct Bool < Value; end
+    class String; end
+    module Enumerable(T); end
+    class Array(T)
+      include Enumerable(T)
+      CONST_TAG = 1
+      def size; end
+      def self.empty; end
+    end
+    class Hash(K, V); end
+    class Box(T)
+      alias MaybeT = T?
+    end
+
+    class Parent; end
+    class Child1 < Parent; end
+    class Child2 < Parent; end
+
+    alias ValueUnion = String | Int32 | Nil
+    alias IntNil = Int32 | Nil
+    alias IntStr = Int32 | String
+    alias StrInt = String | Int32
+    alias IntStrBool = Int32 | String | Bool
+    alias IntObj = Int32 | Object
+    alias MyArr = Array
+    alias BoundArr = Array(Int32?)
+    alias Pair = Child1 | Child2
+    alias RecArray = Int32? | Array(RecArray)
+    alias DirectA = DirectB
+    alias DirectB = DirectA
+    alias SelfLoop = Int32 | SelfLoop
+    alias BadAlias = MissingType | Int32
+
+    module Ns
+      class Target; end
+      alias LocalPtr = Target*
+    end
+    CR
+
+  it "parses, formats, compares, and fails closed across composite type expressions" do
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => composite_src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    host = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+    box_id = map.lookup_path("Box").not_nil!
+    box_host = DeclHost.new(map, box_id, f0, node_loader: loader)
+
+    res = expand_snippet(<<-CR, "check_types", host, f0)
+      macro check_types
+        nil_shorthand={{Int32?}}
+        nil_name={{Int32?.name}}
+        nil_str={{String?}}
+        nil_union_types={{String?.union_types.map(&.name).join(",")}}
+        arr_str={{Array(String)}}
+        arr_name_t={{Array(String).name}}
+        arr_name_f={{Array(String).name(generic_args: false)}}
+        arr_tv={{Array(String).type_vars.map(&.name).join(",")}}
+        arr_cls_tv={{Array(String).class.type_vars.size}}
+        arr_nil={{Array(Int32?)}}
+        arr_nil_tv_nil={{Array(Int32?).type_vars.first.nilable?}}
+        hash_nested={{Hash(String, Array(Int32)?)}}
+        union_fn={{Union(Int32, String)}}
+        union_single={{Union(Int32)}}
+        union_single_u={{Union(Int32).union?}}
+        val_alias={{ValueUnion}}
+        val_alias_u={{ValueUnion.union?}}
+        val_alias_n={{ValueUnion.nilable?}}
+        val_alias_m={{ValueUnion.union_types.map(&.name).join(",")}}
+        my_arr={{MyArr(String)}}
+        bound_arr={{BoundArr}}
+        pair={{Pair}}
+        pair_u={{Pair.union?}}
+        ns_ptr={{Ns::LocalPtr}}
+        rec_arr={{RecArray}}
+        rec_arr_n={{RecArray.nilable?}}
+        rec_arr_u={{RecArray.union?}}
+        wrapped_rec={{Array(RecArray)}}
+        wrapped_rec_tv={{Array(RecArray).type_vars.first}}
+        wrapped_rec_tv_n={{Array(RecArray).type_vars.first.nilable?}}
+        wrapped_rec_tv_u={{Array(RecArray).type_vars.first.union?}}
+        nilable_nil={{Nil.nilable?}}
+        nilable_val={{Value.nilable?}}
+        nilable_obj={{Object.nilable?}}
+        nilable_i32={{Int32.nilable?}}
+        nilable_obj_u={{IntObj.nilable?}}
+        nilable_nil_cls={{Nil.class.nilable?}}
+        nilable_arr={{Array(String).nilable?}}
+        non_union_ut={{Int32.union_types.map(&.name).join(",")}}
+        union_preds={{ValueUnion.class?}},{{ValueUnion.struct?}},{{ValueUnion.module?}},{{ValueUnion.enum?}},{{ValueUnion.abstract?}},{{ValueUnion.private?}},{{ValueUnion.generic?}}
+        arr_has_size={{Array(String).has_method?(:size)}}
+        arr_cls_has_empty={{Array(String).class.has_method?(:empty)}}
+        arr_has_const={{Array(String).has_constant?(:CONST_TAG)}}
+        arr_const={{Array(String).constant(:CONST_TAG)}}
+        arr_is_class={{Array(String).class?}}
+        arr_is_gen={{Array(String).generic?}}
+      end
+      CR
+    res.ok?.should be_true, res.failure.try(&.message)
+    txt = res.text.not_nil!
+    txt.should contain("nil_shorthand=(Int32 | Nil)")
+    txt.should contain("nil_name=(Int32 | Nil)")
+    txt.should contain("nil_str=(String | Nil)")
+    txt.should contain(%(nil_union_types="String,Nil"))
+    txt.should contain("arr_str=Array(String)")
+    txt.should contain("arr_name_t=Array(String)")
+    txt.should contain("arr_name_f=Array")
+    txt.should contain(%(arr_tv="String"))
+    txt.should contain("arr_cls_tv=0")
+    txt.should contain("arr_nil=Array(Int32 | Nil)")
+    txt.should contain("arr_nil_tv_nil=true")
+    txt.should contain("hash_nested=Hash(String, Array(Int32) | Nil)")
+    txt.should contain("union_fn=(Int32 | String)")
+    txt.should contain("union_single=Int32")
+    txt.should contain("union_single_u=false")
+    txt.should contain("val_alias=(Int32 | String | Nil)")
+    txt.should contain("val_alias_u=true")
+    txt.should contain("val_alias_n=true")
+    txt.should contain(%(val_alias_m="Int32,String,Nil"))
+    txt.should contain("my_arr=Array(String)")
+    txt.should contain("bound_arr=Array(Int32 | Nil)")
+    txt.should contain("pair=(Child1 | Child2)")
+    txt.should contain("pair_u=true")
+    txt.should contain("ns_ptr=Pointer(Ns::Target)")
+    txt.should contain("rec_arr=(Array(RecArray) | Int32 | Nil)")
+    txt.should contain("rec_arr_n=true")
+    txt.should contain("rec_arr_u=true")
+    txt.should contain("wrapped_rec=Array(RecArray)")
+    txt.should contain("wrapped_rec_tv=RecArray")
+    txt.should contain("wrapped_rec_tv_n=true")
+    txt.should contain("wrapped_rec_tv_u=false")
+    txt.should contain("nilable_nil=true")
+    txt.should contain("nilable_val=true")
+    txt.should contain("nilable_obj=true")
+    txt.should contain("nilable_i32=false")
+    txt.should contain("nilable_obj_u=true")
+    txt.should contain("nilable_nil_cls=false")
+    txt.should contain("nilable_arr=false")
+    txt.should contain(%(non_union_ut="Int32"))
+    txt.should contain("union_preds=false,false,false,false,false,false,false")
+    txt.should contain("arr_has_size=true")
+    txt.should contain("arr_cls_has_empty=true")
+    txt.should contain("arr_has_const=true")
+    txt.should contain("arr_const=1")
+    txt.should contain("arr_is_class=true")
+    txt.should contain("arr_is_gen=true")
+
+    # Pointer, nilable-pointer, and metaclass-of-union syntax via TypeDeclaration `.type.resolve`
+    decl_macro = <<-CR
+      macro res_decl(d)
+        {% r = d.type.resolve %}
+        str={{r}}
+        u={{r.union?}}
+        n={{r.nilable?}}
+        inst={{r.instance}}
+      end
+      CR
+    expand_snippet(decl_macro, "res_decl(x : Int32*)", host, f0).text.not_nil!.should contain("str=Pointer(Int32)")
+    expand_snippet(decl_macro, "res_decl(x : Int32**)", host, f0).text.not_nil!.should contain("str=Pointer(Pointer(Int32))")
+    expand_snippet(decl_macro, "res_decl(x : Int32*?)", host, f0).text.not_nil!.should contain("str=(Pointer(Int32) | Nil)")
+    expand_snippet(decl_macro, "res_decl(x : Int32?*)", host, f0).text.not_nil!.should contain("str=Pointer(Int32 | Nil)")
+    expand_snippet(decl_macro, "res_decl(x : (Int32 | String)?)", host, f0).text.not_nil!.should contain("str=(Int32 | String | Nil)")
+    um_txt = expand_snippet(decl_macro, "res_decl(x : (Int32 | String).class)", host, f0).text.not_nil!
+    um_txt.should contain("str=(Int32 | String).class")
+    um_txt.should contain("u=false")
+    um_txt.should contain("n=false")
+    um_txt.should contain("inst=(Int32 | String)")
+
+    # Direct host.resolve_path checks on the remaining expressions
+    host.resolve_path("Int32*").not_nil!.to_s.should eq "Pointer(Int32)"
+    host.resolve_path("Int32**").not_nil!.to_s.should eq "Pointer(Pointer(Int32))"
+    host.resolve_path("Int32*?").not_nil!.to_s.should eq "(Pointer(Int32) | Nil)"
+    host.resolve_path("Int32?*").not_nil!.to_s.should eq "Pointer(Int32 | Nil)"
+    host.resolve_path("(Int32 | String)?").not_nil!.to_s.should eq "(Int32 | String | Nil)"
+    host.resolve_path("(Int32 | String).class").not_nil!.to_s.should eq "(Int32 | String).class"
+
+    # Inside Box(T): unbound type param + nilable param + Box == Box(T)
+    box_res = expand_snippet(<<-CR, "check_box", box_host, f0)
+      macro check_box
+        t_u={{T.union?}}
+        t_n={{T.nilable?}}
+        t_ut={{T.union_types.map(&.name).join(",")}}
+        box_eq={{Box == Box(T)}}
+        box_sub={{Box(Int32) < Box(T)}}
+        box_sup={{Box(T) > Box(Int32)}}
+        maybe={{Box::MaybeT}}
+        maybe_u={{Box::MaybeT.union?}}
+        maybe_n={{Box::MaybeT.nilable?}}
+      end
+      CR
+    box_res.ok?.should be_true, box_res.failure.try(&.message)
+    btxt = box_res.text.not_nil!
+    btxt.should contain("t_u=false")
+    btxt.should contain("t_n=false")
+    btxt.should contain(%(t_ut="T"))
+    btxt.should contain("box_eq=true")
+    btxt.should contain("box_sub=true")
+    btxt.should contain("box_sup=true")
+    btxt.should contain("maybe=(T | Nil)")
+    btxt.should contain("maybe_u=true")
+    btxt.should contain("maybe_n=true")
+
+    # Fail-closed syntax and unresolvable / cyclic cases
+    [
+      "Array(Int32, String)",
+      "Int32(String)",
+      "StaticArray(Int32, 8)",
+      "Tuple(Int32, String)",
+      "Tuple(Int32)",
+      "NamedTuple(a: Int32)",
+      "Int32 -> String",
+      "{Int32, String}",
+      "DirectA",
+      "Array(DirectA)",
+      "SelfLoop",
+      "Array(SelfLoop)",
+      "BadAlias",
+      "Missing?",
+      "Array(Missing)",
+      "Int32 | Missing",
+      "T.class",
+      "Array(String) extra",
+    ].each do |bad|
+      host.resolve_path(bad).should be_nil, "expected nil for #{bad}"
+    end
+
+    # Fail-closed methods on instantiated generics and unions
+    expand_snippet("macro m; {{Array(String).superclass}}; end", "m", host, f0).ok?.should be_false
+    expand_snippet("macro m; {{Array(String).ancestors}}; end", "m", host, f0).ok?.should be_false
+    expand_snippet("macro m; {{Array(String).subclasses}}; end", "m", host, f0).ok?.should be_false
+    expand_snippet("macro m; {{IntStr.superclass}}; end", "m", host, f0).ok?.should be_false
+    expand_snippet("macro m; {{IntStr.ancestors}}; end", "m", host, f0).ok?.should be_false
+  end
+
+  it "matches Crystal subtype comparisons (<, <=, >, >=) across generics and unions" do
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => composite_src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    host = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+
+    res = expand_snippet(<<-CR, "check_sub", host, f0)
+      macro check_sub
+        a1={{Array(String) < Array}}
+        a2={{Array(String) <= Array}}
+        a3={{Array < Array(String)}}
+        a4={{Array > Array(String)}}
+        a5={{Array(String) < Enumerable}}
+        a6={{Array(String) < Object}}
+        a7={{Array(String) < Array(Int32)}}
+        a8={{String < Array(String)}}
+        a9={{Box(Int32) < Box}}
+        a10={{Box > Box(Int32)}}
+        u1={{Int32 < IntNil}}
+        u2={{IntNil < Value}}
+        u3={{IntNil > Int32}}
+        u4={{Pair < Parent}}
+        u5={{IntStr < IntStrBool}}
+        u6={{IntStr <= StrInt}}
+        u7={{IntStr < StrInt}}
+      end
+      CR
+    res.ok?.should be_true, res.failure.try(&.message)
+    txt = res.text.not_nil!
+    txt.should contain("a1=true")
+    txt.should contain("a2=true")
+    txt.should contain("a3=false")
+    txt.should contain("a4=true")
+    txt.should contain("a5=true")
+    txt.should contain("a6=true")
+    txt.should contain("a7=false")
+    txt.should contain("a8=false")
+    txt.should contain("a9=true")
+    txt.should contain("a10=true")
+    txt.should contain("u1=true")
+    txt.should contain("u2=true")
+    txt.should contain("u3=true")
+    txt.should contain("u4=true")
+    txt.should contain("u5=true")
+    txt.should contain("u6=true")
+    txt.should contain("u7=false")
+
+    # Cross-type instantiated generic comparison fails closed
+    expand_snippet("macro m; {{Array(String) < Enumerable(String)}}; end", "m", host, f0).ok?.should be_false
+  end
+
+  it "validates HostReads cleanly and invalidates on alias edits or late Nil declaration" do
+    f0 = FileId.new(0_u32)
+    base_src = <<-CR
+      class Object; end
+      struct Value < Object; end
+      struct Int32; end
+      class String; end
+      module Enumerable(T); end
+      class Array(T)
+        include Enumerable(T)
+      end
+      alias V = Int32 | String
+      alias Rec = Int32? | Array(Rec)
+      CR
+    nil_src = "struct Nil < Value; end\n"
+
+    trees, loader = parse_and_loader({f0 => base_src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    flags = Set(String).new
+
+    # 1. No spurious misses on instantiated generics or unions
+    h1 = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+    r1 = expand_snippet(<<-CR, "m1", h1, f0)
+      macro m1
+        {{Array(String).name}}
+        {{Array(String).name(generic_args: false)}}
+        {{Array(String).type_vars.first.name}}
+        {{Array(String) < Array}}
+        {{Array(String) < Enumerable}}
+        {{V.union?}}
+        {{V.union_types.size}}
+        {{V.nilable?}}
+      end
+      CR
+    r1.ok?.should be_true, r1.failure.try(&.message)
+    DeclHost.validate_reads?(h1.reads, map, flags, nil, loader).should be_true
+
+    # 2. Recording nilable? on Value before Nil exists, then adding Nil invalidates
+    h2 = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+    r2 = expand_snippet("macro m2\n{{Value.nilable?}}\nend", "m2", h2, f0)
+    r2.ok?.should be_true
+    r2.text.not_nil!.strip.should eq "false"
+    DeclHost.validate_reads?(h2.reads, map, flags, nil, loader).should be_true
+
+    f1 = FileId.new(1_u32)
+    nil_tree = Items::Lower.lower(Syntax::Parser.new.parse(nil_src))
+    map.add_file(f1, nil_tree)
+    DeclHost.validate_reads?(h2.reads, map, flags, nil, loader).should be_false
+
+    # 3. Editing alias target invalidates PathRead (both regular and recursive alias)
+    h3 = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+    h3.resolve_path("V").should_not be_nil
+    h4 = DeclHost.new(map, DefMap::PROGRAM, f0, node_loader: loader)
+    h4.resolve_path("Array(Rec)").should_not be_nil
+    DeclHost.validate_reads?(h3.reads, map, flags, nil, loader).should be_true
+    DeclHost.validate_reads?(h4.reads, map, flags, nil, loader).should be_true
+
+    v_id = DeclHost.type_id_by_full_name(map, "V").not_nil!
+    v_site = map[v_id].sites[0]
+    edited_item = Items::Item.new(v_site.item.kind, v_site.item.name, v_site.item.range, v_site.item.name_range, detail: "Int32 | Object")
+    map[v_id].sites[0] = Site.new(v_site.file, edited_item)
+    DeclHost.validate_reads?(h3.reads, map, flags, nil, loader).should be_false
+
+    rec_id = DeclHost.type_id_by_full_name(map, "Rec").not_nil!
+    rec_site = map[rec_id].sites[0]
+    edited_rec = Items::Item.new(rec_site.item.kind, rec_site.item.name, rec_site.item.range, rec_site.item.name_range, detail: "Int32 | Array(Rec)")
+    map[rec_id].sites[0] = Site.new(rec_site.file, edited_rec)
+    DeclHost.validate_reads?(h4.reads, map, flags, nil, loader).should be_false
+  end
+
+  it "tracks HostReads on the active host when UnionTypeRef is stored in a constant" do
+    src = <<-CR
+      class Object; end
+      struct Value < Object; end
+      struct Nil < Value; end
+      struct Int32 < Value; end
+      alias IntObj = Int32 | Object
+      class Registry
+        TYPES = [] of Nil
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    reg = map.lookup_path("Registry").not_nil!
+
+    h1 = DeclHost.new(map, reg, f0, node_loader: loader)
+    r1 = expand_snippet("macro track\n{% TYPES << IntObj %}\nend", "track", h1, f0)
+    r1.ok?.should be_true, r1.failure.try(&.message)
+    h1.commit_constants.should be_true
+
+    h2 = DeclHost.new(map, reg, f0, node_loader: loader)
+    r2 = expand_snippet("macro check\n{{TYPES[0].nilable?}}\nend", "check", h2, f0)
+    r2.ok?.should be_true, r2.failure.try(&.message)
+    r2.text.not_nil!.strip.should eq "true"
+    h2.reads.any? do |r|
+      r.is_a?(TypeMetaRead) && r.type_name == "Object" && r.query == "nilable?"
+    end.should be_true
   end
 end

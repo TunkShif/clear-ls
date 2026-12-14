@@ -1,5 +1,6 @@
 require "../items"
 require "../syntax"
+require "../macros/interpreter"
 require "./build_stats"
 require "./expansion_store"
 
@@ -97,6 +98,9 @@ module ClearLS::Semantics
     # normal def-body edit still skips a rebuild. Keyed by the def item's
     # range; the value is `StableHash` of that def's source text.
     getter reflected_def_bodies = Hash(FileId, Hash(TextRange, UInt64)).new
+    # Committed macro values for constants mutated during declaration macro
+    # expansion, keyed by `{declaring_type_id, constant_name}`.
+    getter constant_values = {} of {TypeId, String} => Macros::Value
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
 
@@ -547,6 +551,24 @@ module ClearLS::Semantics
         end
       end
       result
+    end
+
+    # Nearest ancestor (starting at *owner*) declaring a constant named *name*,
+    # returning `{declaring_type_id, site}`.
+    def lookup_constant_site(owner : TypeId, name : String) : {TypeId, Site}?
+      ancestors(owner).each do |anc|
+        if sites = self[anc].members[name]?
+          if site = sites.find(&.item.kind.constant?)
+            return {anc, site}
+          end
+        end
+      end
+      nil
+    end
+
+    # Constant named *name* declared directly on *owner* (no ancestor lookup).
+    def direct_constant_site(owner : TypeId, name : String) : Site?
+      self[owner].members[name]?.try(&.find(&.item.kind.constant?))
     end
 
     # The target of `type T = ...` in a `lib` in Crystal form: `X*` →

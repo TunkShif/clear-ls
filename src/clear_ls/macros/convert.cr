@@ -15,6 +15,8 @@ module ClearLS::Macros
         NumV.new(self.class.parse_float(node.text), node.text)
       when .string_node?
         convert_string(node)
+      when .heredoc_start?
+        convert_heredoc(node)
       when .chained_string?
         StrV.new(node.named_children.map { |c| self.class.string_value(c) }.join)
       when .symbol_node?
@@ -67,10 +69,12 @@ module ClearLS::Macros
         NodeV.new(node, @host.local?(name) ? "Var" : "Call")
       when .constant?
         NodeV.new(node, "Path")
-      when .generic_instance_type?
+      when .generic_instance_type?, .generic_type?, .pointer_type?
         NodeV.new(node, "Generic")
       when .union_type?, .nilable_type?, .nilable_constant?
         NodeV.new(node, "Union")
+      when .class_type?
+        NodeV.new(node, "Metaclass")
       when .proc_type?
         NodeV.new(node, "ProcNotation")
       when .call?, .index_call?, .implicit_object_call?, .assign_call?
@@ -152,6 +156,27 @@ module ClearLS::Macros
       end
     end
 
+    private def convert_heredoc(node : Syntax::Node) : Value
+      body = Syntax.heredoc_body_for(node)
+      return NodeV.new(node, "HeredocStart") unless body
+      pieces = self.class.heredoc_pieces(node, body)
+      return NodeV.new(node, "HeredocStart") unless pieces
+      if pieces.any?(Syntax::Node)
+        converted = pieces.map do |p|
+          case p
+          when String
+            p.as(String | Value)
+          else
+            inner = p.named_children.first?
+            (inner ? convert(inner) : NopV.new.as(Value)).as(String | Value)
+          end
+        end
+        StringInterpV.new(converted)
+      else
+        StrV.new(pieces.join { |p| p.as(String) })
+      end
+    end
+
     private def convert_magic(node : Syntax::Node) : Value
       case node.text
       when "__FILE__"     then StrV.new(@file)
@@ -190,6 +215,95 @@ module ClearLS::Macros
       end
     end
 
+    # Extracts dedented literal strings and `interpolation` CST nodes from
+    # *body_node* using Crystal's closing-delimiter indentation rule.
+    def self.heredoc_pieces(start_node : Syntax::Node?, body_node : Syntax::Node) : Array(String | Syntax::Node)?
+      quoted = start_node ? start_node.text.ends_with?('\'') : false
+      raw = body_node.text
+      bytes = raw.to_slice
+      base = body_node.start_byte
+      end_node = body_node.named_children.reverse_each.find(&.kind.heredoc_end?) || return nil
+      end_rel = (end_node.start_byte - base).to_i
+
+      nl : Int32? = nil
+      j = end_rel - 1
+      while j >= 0
+        if bytes[j] == '\n'.ord
+          nl = j
+          break
+        end
+        j -= 1
+      end
+      return [] of String | Syntax::Node unless nl
+
+      indent = end_rel - (nl + 1)
+      content_end = nl
+      content_end -= 1 if content_end > 0 && bytes[content_end - 1] == '\r'.ord
+
+      interps = [] of {Int32, Int32, Syntax::Node}
+      unless quoted
+        body_node.named_children.each do |c|
+          next unless c.kind.interpolation?
+          # Tree-sitter includes leading indentation in the first line's `#{` token.
+          hash_off = c.text.byte_index("\#{") || 0
+          i_start = (c.start_byte - base).to_i + hash_off
+          i_end = (c.end_byte - base).to_i
+          next if i_start >= content_end
+          interps << {i_start, Math.min(i_end, content_end), c}
+        end
+      end
+
+      pieces = [] of String | Syntax::Node
+      at_line_start = true
+      pos = 0
+
+      emit_literal = ->(from : Int32, to : Int32) do
+        return if from >= to
+        built = String.build do |io|
+          p = from
+          while p < to
+            if at_line_start
+              if bytes[p] == '\n'.ord
+                io << '\n'
+                p += 1
+                next
+              elsif bytes[p] == '\r'.ord && p + 1 < to && bytes[p + 1] == '\n'.ord
+                io << "\r\n"
+                p += 2
+                next
+              end
+              stripped = 0
+              while p < to && stripped < indent && (bytes[p] == ' '.ord || bytes[p] == '\t'.ord)
+                p += 1
+                stripped += 1
+              end
+              at_line_start = false
+            end
+            chunk_start = p
+            while p < to && bytes[p] != '\n'.ord
+              p += 1
+            end
+            if p < to && bytes[p] == '\n'.ord
+              p += 1
+              at_line_start = true
+            end
+            io.write(bytes[chunk_start, p - chunk_start]) if p > chunk_start
+          end
+        end
+        cooked = quoted ? built : unescape(built)
+        pieces << cooked unless cooked.empty?
+      end
+
+      interps.each do |(i_start, i_end, interp_node)|
+        emit_literal.call(pos, i_start)
+        pieces << interp_node
+        pos = i_end
+        at_line_start = false
+      end
+      emit_literal.call(pos, content_end)
+      pieces
+    end
+
     def self.unescape(s : String) : String
       String.build do |io|
         i = 0
@@ -198,14 +312,26 @@ module ClearLS::Macros
           if c == '\\' && i + 1 < s.size
             n = s[i + 1]
             case n
+            when 'a'  then io << '\a'
+            when 'b'  then io << '\b'
+            when 'f'  then io << '\f'
             when 'n'  then io << '\n'
             when 't'  then io << '\t'
             when 'r'  then io << '\r'
+            when 'v'  then io << '\v'
             when '0'  then io << '\0'
             when 'e'  then io << '\e'
             when '\\' then io << '\\'
             when '"'  then io << '"'
             when '\'' then io << '\''
+            when '#'  then io << '#'
+            when '\n', '\r'
+              i += 2
+              i += 1 if n == '\r' && i < s.size && s[i] == '\n'
+              while i < s.size && (s[i] == ' ' || s[i] == '\t')
+                i += 1
+              end
+              next
             when 'u'
               if i + 2 < s.size && s[i + 2] == '{'
                 close = s.index('}', i + 3)

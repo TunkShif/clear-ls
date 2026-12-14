@@ -1593,4 +1593,71 @@ describe "Types::Infer over {% if %} branches" do
       CR
     r[3].to_s(r[0].return_type).should eq "Int32"
   end
+
+  it "resolves generic type parameters transitively across superclasses and includes" do
+    r = infer(<<-CR, line_of_def: -1)
+      module Enumerable(T)
+        def each(& : T ->) : Nil
+        end
+
+        def any?(&) : Bool
+          each { |e| return true if yield e }
+          false
+        end
+      end
+
+      module Queryable(T)
+        include Enumerable(T)
+      end
+
+      class User
+      end
+
+      class UserBaseQuery
+        include Queryable(User)
+      end
+
+      class UserQuery < UserBaseQuery
+      end
+
+      module BaseBox(A)
+        def take(&block : A ->) : Nil
+        end
+      end
+
+      class MidBox(B)
+        include BaseBox(B)
+      end
+
+      class IntBox < MidBox(Int32)
+      end
+
+      module ShadowParent(T)
+        def get : T
+          uninitialized T
+        end
+      end
+
+      class Outer(T)
+        include ShadowParent(Array(T))
+
+        def own : T
+          uninitialized T
+        end
+      end
+
+      def f
+        u = UserQuery.new.first
+        UserQuery.new.any? { |e| x = e; true }
+        IntBox.new.take { |v| y = v }
+        g = Outer(Int32).new.get
+        o = Outer(Int32).new.own
+      end
+      CR
+    type_of_local(r, "u").should eq "User"
+    type_of_local(r, "x").should eq "User"
+    type_of_local(r, "y").should eq "Int32"
+    type_of_local(r, "g").should eq "Array(Int32)"
+    type_of_local(r, "o").should eq "Int32"
+  end
 end

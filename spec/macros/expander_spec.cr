@@ -212,21 +212,29 @@ describe "Macros::Expander binding" do
   end
 
   it "fails closed when call arguments contain parse errors" do
-    f1 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(as: 3)", "parse error in call arguments"
+    f1 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(1 +)", "parse error in call arguments"
     f1.in_caller.should be_true
 
     f2 = expect_failure "module Di\n  macro provide(*deps, as name = nil, &block)\n{{deps.size}}\n  end\nend",
-      "Di.provide(as: :primary) { |x| x }", "parse error in call arguments"
+      "Di.provide(1 +) { |x| x }", "parse error in call arguments"
     f2.in_caller.should be_true
 
-    f3 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m as: 3", "parse error in call arguments"
+    f3 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m 1 +", "parse error in call arguments"
     f3.in_caller.should be_true
 
-    f4 = expect_failure "module Di\n  macro [](*args)\n{{args.size}}\n  end\nend", "Di[as: 3]", "parse error in call arguments"
+    f4 = expect_failure "module Di\n  macro [](*args)\n{{args.size}}\n  end\nend", "Di[1 +]", "parse error in call arguments"
     f4.in_caller.should be_true
 
     # A parse error isolated inside the block body must not reject valid call arguments.
     expect_expansion "macro m(a, &block)\n{{a}}\nend", "m(1) { if }", "1"
+  end
+
+  it "binds keyword-named arguments in macro calls" do
+    f = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(as: 3)", "no parameter named 'as'"
+    f.in_caller.should be_true
+
+    expect_expansion "module Di\n  macro provide(*deps, as name = nil, &block)\n{{deps.size}}|{{name}}\n  end\nend",
+      "Di.provide(as: :primary) { |x| x }", "0|:primary"
   end
 
   it "treats identifier args as calls unless host.local? says otherwise" do
@@ -455,7 +463,7 @@ describe "Macros::Expander methods" do
   end
 
   it "mutates collections in place" do
-    expect_expansion m("{% list = [] of Nil %}{% for x in [1, 2] %}{% list << x %}{% end %}{{ list }}"), "m", "([1, 2] of Nil)"
+    expect_expansion m("{% list = [] of Nil %}{% for x in [1, 2] %}{% list << x %}{% end %}{{ list }}"), "m", "[1, 2] of Nil"
     expect_expansion m("{% a = [1] %}{% a.push(2) %}{% a.unshift(0) %}{{ a }}"), "m", "[0, 1, 2]"
     expect_expansion m("{% a = [1] %}{% b = a %}{% a << 2 %}{{ b.size }}"), "m", "2"
     expect_expansion m("{% h = {:k => [] of Nil} %}{% h[:k] << 1 %}{{ h[:k].size }}"), "m", "1"
@@ -478,12 +486,12 @@ describe "Macros::Expander methods" do
 
   it "keeps the declared `of` type on collection literals" do
     em = ->(body : String) { "macro m(e)\n#{body}\nend" }
-    expect_expansion em.call("{{ e }}"), "m([] of Int32)", "([] of Int32)"
-    expect_expansion em.call("{{ e }}"), "m([1, 2] of Int32)", "([1, 2] of Int32)"
-    expect_expansion em.call("{{ e }}"), "m({} of String => Int32)", "({} of String => Int32)"
-    expect_expansion em.call("{{ e }}"), %(m({"a" => 1} of String => Int32)), %(({"a" => 1} of String => Int32))
-    expect_expansion m("{% a = [] of Nil %}{{ a }}"), "m", "([] of Nil)"
-    expect_expansion m("{% h = {} of String => Int32 %}{{ h }}"), "m", "({} of String => Int32)"
+    expect_expansion em.call("{{ e }}"), "m([] of Int32)", "[] of Int32"
+    expect_expansion em.call("{{ e }}"), "m([1, 2] of Int32)", "[1, 2] of Int32"
+    expect_expansion em.call("{{ e }}"), "m({} of String => Int32)", "{} of String => Int32"
+    expect_expansion em.call("{{ e }}"), %(m({"a" => 1} of String => Int32)), %({"a" => 1} of String => Int32)
+    expect_expansion m("{% a = [] of Nil %}{{ a }}"), "m", "[] of Nil"
+    expect_expansion m("{% h = {} of String => Int32 %}{{ h }}"), "m", "{} of String => Int32"
     # `of`/`of_key`/`of_value` (compiler: the `of` node or Nop).
     expect_expansion m("{% a = [] of Int32 %}{{ a.of }}"), "m", "Int32"
     expect_expansion m("{% a = [1] %}{{ a.of }}"), "m", ""
@@ -492,15 +500,14 @@ describe "Macros::Expander methods" do
     # (klass.new(elements) in interpret_array_or_tuple_method); in-place
     # mutation keeps it.
     expect_expansion m("{% a = [1, 2] of Int32 %}{{ a + [3] }}"), "m", "[1, 2, 3]"
-    expect_expansion m("{% a = [] of Int32 %}{% a << 1 %}{{ a }}"), "m", "([1] of Int32)"
+    expect_expansion m("{% a = [] of Int32 %}{% a << 1 %}{{ a }}"), "m", "[1] of Int32"
     # `of` participates in equality (compiler def_equals includes it).
     expect_expansion m("{{ [1] == [1] of Int32 }}"), "m", "false"
     expect_expansion m("{% a = [] of Int32 %}{% b = [] of Int32 %}{{ a == b }}"), "m", "true"
-    # Emitted typed literals are parenthesised: a trailing `.`/`[` would
-    # otherwise continue the `of` type.
-    expect_expansion em.call("{{ e }}.size"), "m([] of Int32)", "([] of Int32).size"
-    expect_expansion em.call("{{ e }}[0]"), "m([1] of Int32)", "([1] of Int32)[0]"
-    expect_expansion em.call("{{ e }} + {{ e }}"), "m([] of Int32)", "([] of Int32) + ([] of Int32)"
+    # Typed literals emit without wrapping parens (matching Crystal's to_s).
+    expect_expansion em.call("({{ e }}).size"), "m([] of Int32)", "([] of Int32).size"
+    expect_expansion em.call("({{ e }})[0]"), "m([1] of Int32)", "([1] of Int32)[0]"
+    expect_expansion em.call("{{ e }} + {{ e }}"), "m([] of Int32)", "[] of Int32 + [] of Int32"
   end
 
   it "evaluates literals fresh each time" do
@@ -1145,5 +1152,438 @@ describe "hook macro expansion" do
     strict = PathHost.new({"Foo" => "not-foo", "Ask" => "Foo"})
     strict_macro = "macro method_added(method)\n{{method.annotation(Ask).nil?}}\nend\n"
     norm(expand_hook(strict_macro, ext, ext.range, args: [Macros::NodeV.new(ext, "Def").as(Macros::Value)], host: strict)).should eq("true")
+  end
+end
+
+describe "Macros::Expander MacroId and SymbolLiteral string transforms" do
+  it "preserves MacroId across string-returning methods and adds StringLiteral#identify" do
+    src = <<-CR
+      macro m
+        {% mid = "Foo::Bar-baz".id %}
+        {{ mid.gsub(/::/, ".").is_a?(MacroId) }}
+        {{ mid.gsub(/::/, ".").underscore.is_a?(MacroId) }}
+        {{ mid.tr(":", "_").is_a?(MacroId) }}
+        {{ mid.sub("-", "_").is_a?(MacroId) }}
+        {{ mid.upcase.is_a?(MacroId) }}
+        {{ mid.downcase.is_a?(MacroId) }}
+        {{ mid.capitalize.is_a?(MacroId) }}
+        {{ "foo_bar".id.camelcase.is_a?(MacroId) }}
+        {{ "foo bar".id.titleize.is_a?(MacroId) }}
+        {{ " x ".id.strip.is_a?(MacroId) }}
+        {{ " x ".id.lstrip.is_a?(MacroId) }}
+        {{ " x ".id.rstrip.is_a?(MacroId) }}
+        {{ "x\n".id.chomp.is_a?(MacroId) }}
+        {{ "abc".id.reverse.is_a?(MacroId) }}
+        {{ "a".id.ljust(3, "_").is_a?(MacroId) }}
+        {{ "a".id.rjust(3, "_").is_a?(MacroId) }}
+        {{ (mid + "_x").is_a?(MacroId) }}
+        {{ ("a".id * 2).is_a?(MacroId) }}
+        {{ mid[0..2].is_a?(MacroId) }}
+        {{ mid.identify.is_a?(MacroId) }}
+        {{ "Foo::Bar".identify }}
+        "{{ "Foo::Bar".id.gsub(/::/, ".").underscore }}"
+        {{ mid.split("::")[0].is_a?(StringLiteral) }}
+        {{ mid.lines[0].is_a?(StringLiteral) }}
+        {{ "ab".id.chars[0].is_a?(CharLiteral) }}
+        {{ mid.stringify.is_a?(StringLiteral) }}
+      end
+      CR
+    lines = MacroSpec.expand!(src, "m").lines.map(&.strip).reject(&.empty?)
+    expected = ["true"] * 20 + [%("Foo__Bar"), %("foo.bar"), "true", "true", "true", "true"]
+    lines.should eq expected
+  end
+
+  it "preserves SymbolLiteral across string-returning methods" do
+    src = <<-CR
+      macro m
+        {% sym = :foo_bar %}
+        {{ sym.gsub(/_/, "-").is_a?(SymbolLiteral) }}
+        {{ sym.tr("_", "-").is_a?(SymbolLiteral) }}
+        {{ sym.sub("_", "-").is_a?(SymbolLiteral) }}
+        {{ sym.upcase.is_a?(SymbolLiteral) }}
+        {{ (sym + "_x").is_a?(SymbolLiteral) }}
+        {{ (:a * 2).is_a?(SymbolLiteral) }}
+        {{ sym[0..2].is_a?(SymbolLiteral) }}
+        {{ sym.upcase }}
+        {{ sym.split("_")[0].is_a?(StringLiteral) }}
+        {{ sym.stringify.is_a?(StringLiteral) }}
+      end
+      CR
+    lines = MacroSpec.expand!(src, "m").lines.map(&.strip).reject(&.empty?)
+    lines.should eq ["true", "true", "true", "true", "true", "true", "true", ":FOO_BAR", "true", "true"]
+  end
+end
+
+describe "Macros::Expander ASTNode#raise and #warning" do
+  it "fails closed with ASTNode#raise anchored on caller AST nodes" do
+    call_src = "check(foo)"
+    call_tree = MacroSpec.parse_root(call_src)
+    call_node = call_tree.named_child(0).not_nil!
+    foo_node = call_node.field(Syntax::Field::Arguments).not_nil!.named_child(0).not_nil!
+
+    macro_def = MacroSpec.find_macro_def("macro check(arg)\n  {% arg.raise \"invalid argument\" %}\nend")
+    res = Macros::Expander.new.expand(macro_def, call_node, "spec.cr")
+    res.ok?.should be_false
+    failure = res.failure.not_nil!
+    failure.message.should eq "invalid argument"
+    failure.in_caller.should be_true
+    failure.range.should eq foo_node.range
+  end
+
+  it "joins multiple arguments in ASTNode#raise and supports non-NodeV receivers" do
+    r1 = MacroSpec.expand("macro check(arg)\n  {% arg.raise \"bad:\", arg %}\nend", "check(foo)")
+    r1.ok?.should be_false
+    r1.failure.not_nil!.message.should eq "bad: foo"
+    r1.failure.not_nil!.in_caller.should be_true
+
+    ["\"x\"", "1", "nil"].each do |recv|
+      r = MacroSpec.expand("macro m\n  {% #{recv}.raise \"boom\" %}\nend", "m")
+      r.ok?.should be_false
+      r.failure.not_nil!.message.should eq "boom"
+      r.failure.not_nil!.in_caller.should be_false
+    end
+
+    r_type = MacroSpec.expand("macro m\n  {% @type.raise \"on type\" %}\nend", "m", host: TypeNodeHost.new)
+    r_type.ok?.should be_false
+    r_type.failure.not_nil!.message.should eq "on type"
+    r_type.failure.not_nil!.in_caller.should be_false
+  end
+
+  it "supports ASTNode#warning as a non-failing nil return" do
+    MacroSpec.normalize(MacroSpec.expand!("macro m(arg)\n  {{ arg.warning(\"careful\") }}\nend", "m(foo)")).should eq "nil"
+  end
+end
+
+describe "Macros::Expander short block syntax (&.)" do
+  it "evaluates implicit calls with arguments, named arguments, and chains" do
+    src = <<-CR
+      macro m
+        {% parts = "/users/:id".split('/').reject(&.empty?) %}
+        {% params = parts.select(&.starts_with?(':')) %}
+        {% lower = ["foo_bar"].map(&.camelcase(lower: true)) %}
+        {{ parts }}|{{ params }}|{{ lower }}|{{ "foo?".ends_with?('?') }}|{{ "bar".includes?('a') }}|{{ "a" + 'b' }}|{{ "aba".count('a') }}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "m")).should eq %{["users", ":id"]|[":id"]|["fooBar"]|true|true|"ab"|2}
+  end
+
+  it "evaluates implicit index calls, postfix indexes, and chains" do
+    src = <<-CR
+      macro m
+        {% cols = [{name: :updated_at}, {name: :id}] %}
+        {% settings = [{decl: "x : Int32"}] %}
+        {% nested = [{a: [1, 2]}] %}
+        {% chained = [{a: {b: 3}}] %}
+        {{ cols.map(&.[:name].stringify) }}|{{ settings.map(&.[:decl]) }}|{{ [[10, 20], [30, 40]].map(&.[1]) }}|{{ nested.map(&.[:a][1]) }}|{{ chained.map(&.[:a].[:b]) }}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "m")).should eq %{[":updated_at", ":id"]|["x : Int32"]|[20, 40]|[2]|[3]}
+  end
+
+  it "evaluates &.is_a? directly, chained, command-style, and with unions" do
+    direct = <<-CR
+      macro m
+        {{ [1, "a", :b].select(&.is_a?(NumberLiteral)) }}|{{ [1, "a", :b].select(&.is_a?(NumberLiteral | SymbolLiteral)) }}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(direct, "m")).should eq "[1]|[1, :b]"
+
+    hook = <<-CR
+      macro method_added(method)
+        {{ method.args.any? &.restriction.is_a?(Nop) }}|{{ method.args.all? &.restriction.is_a?(Nop | Path) }}
+      end
+      CR
+    defs = "def typed(a : Int32)\nend\ndef untyped(a : Int32, b)\nend\n"
+    typed_node = find_def(defs, "typed")
+    untyped_node = find_def(defs, "untyped")
+    norm(expand_hook(hook, untyped_node, untyped_node.range, args: [Macros::NodeV.new(untyped_node, "Def").as(Macros::Value)])).should eq "true|true"
+    norm(expand_hook(hook, typed_node, typed_node.range, args: [Macros::NodeV.new(typed_node, "Def").as(Macros::Value)])).should eq "false|true"
+  end
+
+  it "evaluates operators, unary negation, nested &., and block chains" do
+    src = <<-CR
+      macro m
+        {{ [1, 2, 3].map(&.+ 10) }}|
+        {{ [:a, :b, :a].select(&.==(:a)) }}|
+        {{ [true, false].map(&.!) }}|
+        {{ ["", "x"].select(&.empty?.!) }}|
+        {{ [["", "a"], ["b", ""]].map(&.reject(&.empty?)) }}|
+        {{ [["a"], ["b"]].select(&.includes?(["a", "c"].find(&.starts_with?("a")))) }}|
+        {{ [[1, 2], [3]].map(&.select { |x| x > 1 }) }}
+      end
+      CR
+    lines = MacroSpec.expand!(src, "m").lines.map(&.strip).reject(&.empty?)
+    lines.should eq [
+      "[11, 12, 13]|",
+      "[:a, :a]|",
+      "[false, true]|",
+      %{["x"]|},
+      %{[["a"], ["b"]]|},
+      %{[["a"]]|},
+      "[[2], [3]]",
+    ]
+  end
+
+  it "does not forward extra yielded arguments to &. and supports index assignments" do
+    src = <<-CR
+      macro m
+        {% hs = [{a: 1}, {a: 2}] %}
+        {% hs.each(&.[:a] = 9) %}
+        {% hs.each(&.[:a] += 10) %}
+        {{ {a: 1, b: 2}.map(&.stringify) }}|{{ ["a", "b"].map_with_index(&.upcase) }}|{{ hs }}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "m")).should eq %{["a", "b"]|["A", "B"]|[{a: 19}, {a: 19}]}
+  end
+
+  it "fails closed on unsupported &. forms" do
+    expect_failure "macro m\n  {{ [{a: 1}].map(&.[:a]?) }}\nend", "m", "unsupported method"
+    expect_failure "macro m\n  {{ [1].map(&.@x) }}\nend", "m", "unsupported method"
+    expect_failure "macro m\n  {{ [1].map(&foo) }}\nend", "m", "unsupported block argument"
+  end
+end
+
+describe "Macros::Expander heredoc arguments" do
+  it "converts plain, multiline, blank-first-line, multibyte, and empty heredoc args" do
+    macro_src = "macro help(t)\n{{ t.class_name }}|{{ t }}\nend"
+
+    call_basic = "help <<-TEXT\n    hello world\n  TEXT\n"
+    MacroSpec.expand!(macro_src, call_basic).strip.should eq %(StringLiteral|"  hello world")
+
+    call_multi = "help <<-TEXT\n\n    line1\n    line2\n  TEXT\n"
+    MacroSpec.expand!(macro_src, call_multi).strip.should eq %(StringLiteral|"\\n  line1\\n  line2")
+
+    call_utf8 = "help <<-TEXT\n    日本語\n  TEXT\n"
+    MacroSpec.expand!(macro_src, call_utf8).strip.should eq %(StringLiteral|"  日本語")
+
+    call_empty = "help <<-A\n  A\n"
+    MacroSpec.expand!(macro_src, call_empty).strip.should eq %(StringLiteral|"")
+  end
+
+  it "keeps single-quoted heredoc arguments raw without interpolation or unescaping" do
+    macro_src = "macro raw(t)\n{{ t.class_name }}|{{ t }}\nend"
+    call_src = "raw <<-'TEXT'\n  foo\\nbar \#{x}\n  TEXT\n"
+    MacroSpec.expand!(macro_src, call_src).strip.should eq %q(StringLiteral|"foo\\nbar \#{x}")
+  end
+
+  it "matches multiple heredoc arguments in FIFO order" do
+    macro_src = "macro pair(a, b)\n{{ a }}|{{ b }}\nend"
+    call_src = "pair(<<-A, <<-B)\n    first\n  A\n    second\n  B\n"
+    MacroSpec.expand!(macro_src, call_src).strip.should eq %("  first"|"  second")
+  end
+
+  it "converts interpolated heredocs to StringInterpolation and emits valid interpolated syntax" do
+    macro_src = "macro help(t)\n{{ t.is_a?(StringInterpolation) }}|{{ t.expressions.size }}|{{ t }}\nend"
+    call_src = "help <<-TEXT\n    \#{task_summary}\n\n  Example:\n    \"quoted\" \\\#{lit}\n  TEXT\n"
+    out = MacroSpec.expand!(macro_src, call_src).strip
+    parts = out.split('|', 3)
+    parts[0].should eq "true"
+    parts[1].should eq "3"
+    parts[2].should eq %("  \#{task_summary}\\n\\nExample:\\n  \\"quoted\\" \\\#{lit}")
+    Syntax::Parser.new.parse(parts[2]).has_error?.should be_false
+  end
+
+  it "supports heredoc arguments combined with a block" do
+    macro_src = "macro with_blk(t)\n{{ t }}|{{ yield }}\nend"
+    call_src = "with_blk(<<-TEXT) do\n    doc\n  TEXT\n  1 + 2\nend\n"
+    MacroSpec.expand!(macro_src, call_src).strip.should eq %("  doc"|begin\n1 + 2\n end)
+  end
+
+  it "evaluates heredocs and multi-heredocs inside macro code" do
+    src = <<-CR
+      macro m
+        {% x = "world" %}
+        {%
+          single = <<-A
+              hello \#{x}
+            A
+        %}
+        {%
+          pair = [<<-B, <<-C]
+              first
+            B
+              second
+            C
+        %}
+        {{ single }}|{{ pair[0] }}|{{ pair[1] }}
+      end
+      CR
+    MacroSpec.expand!(src, "m").strip.should eq %("  hello \\"world\\""|"  first"|"  second")
+  end
+end
+
+describe "Macros::Expander leading macro comments" do
+  it "preserves single and multi-line leading comments in parameterless macros and finished hooks" do
+    macro_src = <<-CR
+      macro m
+        # line 1
+        # line 2
+        def foo; end
+      end
+      CR
+    expected = "  # line 1\n  # line 2\n  def foo; end\n"
+    MacroSpec.expand!(macro_src, "m").should eq expected
+
+    hook_src = <<-CR
+      macro finished
+        # line 1
+        # line 2
+        def foo; end
+      end
+      CR
+    res = expand_hook(hook_src, nil, TextRange.new(0_u32, 0_u32))
+    res.ok?.should be_true, res.failure.try(&.message)
+    res.text.not_nil!.should eq expected
+  end
+
+  it "preserves blank-line separation between leading comments and declarations" do
+    blank_before_def = "macro m\n  # not doc\n\n  def foo; end\nend"
+    MacroSpec.expand!(blank_before_def, "m").should eq "  # not doc\n\n  def foo; end\n"
+
+    blank_between_comments = "macro m\n  # c1\n\n  # c2\n  def foo; end\nend"
+    MacroSpec.expand!(blank_between_comments, "m").should eq "  # c1\n\n  # c2\n  def foo; end\n"
+  end
+
+  it "excludes header inline comments and multiline parameter comments" do
+    header_src = "macro m # header; not body\n  # body doc\n  def foo; end\nend"
+    MacroSpec.expand!(header_src, "m").should eq "  # body doc\n  def foo; end\n"
+
+    header_only_src = "macro m # header\nend"
+    MacroSpec.expand!(header_only_src, "m").should eq ""
+
+    param_src = "macro m(\n  # param comment\n  x\n)\n  # body doc\n  def {{x}}; end\nend"
+    out = MacroSpec.expand!(param_src, "m foo")
+    out.should_not contain "# param comment"
+    out.should contain "# body doc"
+    out.should contain "def foo; end"
+  end
+
+  it "expands macro interpolations inside leading comments and handles comment-only / CRLF macros" do
+    interp_src = "macro m\n  # doc {{ 1 + 1 }}\n  def foo; end\nend"
+    MacroSpec.expand!(interp_src, "m").should eq "  # doc 2\n  def foo; end\n"
+
+    comment_only_src = "macro m\n  # only comment\nend"
+    MacroSpec.expand!(comment_only_src, "m").should eq "  # only comment\n"
+
+    crlf_src = "macro m\r\n  # doc\r\n  def foo; end\r\nend"
+    MacroSpec.expand!(crlf_src, "m").should eq "  # doc\r\n  def foo; end\r\n"
+  end
+end
+
+private class ValuePathHost < Macros::Host
+  def initialize(@values : Hash(String, Macros::Value))
+  end
+
+  def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+    @values[text]?
+  end
+end
+
+describe "Macros::Value primitives & HashLiteral#clear" do
+  it "supports HashLiteral#clear and returns the hash" do
+    src = <<-CR
+      macro m
+        {% h = {:a => 1, :b => 2} of Symbol => Int32 %}
+        {% r = h.clear %}
+        {{ h.empty? }}|{{ r.size }}|{{ h }}
+      end
+      CR
+    MacroSpec.expand!(src, "m").strip.should eq "true|0|{} of Symbol => Int32"
+  end
+
+  it "deep_clone isolates nested container mutations" do
+    inner = Macros::ArrV.new([Macros::NumV.new(1_i64).as(Macros::Value)])
+    h = Macros::HashV.new(
+      [Macros::PairV.new(Macros::SymV.new("list"), inner)],
+      Macros::PairV.new(Macros::SymV.new("k"), Macros::NilV.new),
+    )
+    nt = Macros::NTupV.new([Macros::NamedV.new("h", h)])
+    tup = Macros::TupV.new([nt.as(Macros::Value)])
+
+    cloned = tup.deep_clone.as(Macros::TupV)
+    cloned_nt = cloned.elems[0].as(Macros::NTupV)
+    cloned_h = cloned_nt.entries[0].value.as(Macros::HashV)
+    cloned_arr = cloned_h.entries[0].value.as(Macros::ArrV)
+    cloned_arr.elems << Macros::NumV.new(2_i64)
+    cloned_h.entries << Macros::PairV.new(Macros::SymV.new("extra"), Macros::BoolV.new(true))
+
+    inner.elems.size.should eq 1
+    h.entries.size.should eq 1
+    Macros.value_digest(tup).should_not eq Macros.value_digest(cloned)
+  end
+
+  it "computes stable value_digest and fails closed on cyclic containers" do
+    a1 = Macros::ArrV.new([Macros::StrV.new("ab").as(Macros::Value), Macros::StrV.new("c").as(Macros::Value)])
+    a2 = Macros::ArrV.new([Macros::StrV.new("a").as(Macros::Value), Macros::StrV.new("bc").as(Macros::Value)])
+    a1_dup = a1.deep_clone
+
+    Macros.value_digest(a1).should eq Macros.value_digest(a1_dup)
+    Macros.value_digest(a1).should_not eq Macros.value_digest(a2)
+
+    cyclic = Macros::ArrV.new([] of Macros::Value)
+    cyclic.elems << cyclic
+    expect_raises(Macros::Failed, "cyclic macro value") do
+      Macros.value_digest(cyclic)
+    end
+  end
+
+  it "resolves live Macros::Value directly from Host#resolve_path" do
+    arr = Macros::ArrV.new([Macros::SymV.new("ok").as(Macros::Value)], Macros::NilV.new)
+    host = ValuePathHost.new({"ITEMS" => arr.as(Macros::Value)})
+    src = <<-CR
+      macro m
+        {% ITEMS << :added %}
+        {{ ITEMS.size }}:{{ ITEMS[0] }},{{ ITEMS[1] }}
+      end
+      CR
+    MacroSpec.expand!(src, "m", host: host).strip.should eq "2::ok,:added"
+    arr.elems.size.should eq 2
+  end
+end
+
+# Generic/Metaclass/Pointer AST node parity (#33).
+describe "Macro AST Generic/Metaclass/Pointer node parity" do
+  it "unwraps Generic#type_vars, maps pointer_type and class_type, and resolves decl.type" do
+    src = <<-CR
+      macro inspect_decl(decl)
+        cls={{ decl.type.class_name }}
+        {% if decl.type.is_a?(Generic) %}
+          gname={{ decl.type.name }}
+          tv_count={{ decl.type.type_vars.size }}
+          tv0={{ decl.type.type_vars.first.class_name }}:{{ decl.type.type_vars.first }}
+        {% end %}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Array(String))")).should eq(
+      "cls=Generic gname=Array tv_count=1 tv0=Path:String"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Hash(String, Int32))")).should eq(
+      "cls=Generic gname=Hash tv_count=2 tv0=Path:String"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Int32*)")).should eq(
+      "cls=Generic gname=::Pointer tv_count=1 tv0=Path:Int32"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Foo.class)")).should eq(
+      "cls=Metaclass"
+    )
+    MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : (Int32 | String).class)")).should eq(
+      "cls=Metaclass"
+    )
+  end
+
+  it "passes pointer_type and class_type decl.type through .resolve to the host" do
+    host = ValuePathHost.new({
+      "Int32*"                 => Macros::StrV.new("resolved_ptr").as(Macros::Value),
+      "Foo.class"              => Macros::StrV.new("resolved_meta").as(Macros::Value),
+      "(Int32 | String).class" => Macros::StrV.new("resolved_umeta").as(Macros::Value),
+    })
+    src = <<-CR
+      macro res_decl(decl)
+        {{ decl.type.resolve }}
+      end
+      CR
+    MacroSpec.expand!(src, "res_decl(x : Int32*)", host: host).strip.should eq %("resolved_ptr")
+    MacroSpec.expand!(src, "res_decl(x : Foo.class)", host: host).strip.should eq %("resolved_meta")
+    MacroSpec.expand!(src, "res_decl(x : (Int32 | String).class)", host: host).strip.should eq %("resolved_umeta")
   end
 end

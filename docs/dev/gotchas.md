@@ -31,9 +31,15 @@ changing it. Grammar quirks are in
 
 - Punctuation is tagged with fields: use `Node#field`, which skips
   anonymous nodes.
-- `class_def` degrades to `ERROR (constant) ...` around half-typed code.
-- An unclosed `def foo(` (or `io.gets(` before `end`) swallows the
-  enclosing/following defs.
+- `class_def` degrades to `ERROR (constant) ...` around half-typed `x.` or
+  `if x`, while `y = ` and unclosed `def foo(` stay contained (with `def
+  bar` surviving as a sibling) because `end`/`else`/`elsif`/`in`/`then`
+  are reserved words.
+- Grammar `reserved.global` reserves `end`, `else`, `elsif`, `in`, and
+  `then`, with `reserved('none', $.identifier)` only at genuine name sites;
+  `param.extern_name` stays reserved so unclosed `def foo(` cannot swallow
+  `end`, and `when` is not globally reserved because Crystal's own stdlib
+  (`type_guess_visitor.cr`) binds `|when|` as a block parameter.
 - `x || return` parses `return` as an identifier/call.
 - `{% %}` bodies are opaque `macro_content`. Plain `{% if %}` branches
   are reparsed on use (`Tree#macro_branch`): find nodes with
@@ -181,6 +187,46 @@ changing it. Grammar quirks are in
   depth-0 successful expansions whose `HostRead` log is empty or
   `FlagRead`/`VersionRead`-only (never `PathRead` or `TypeMetaRead`) and
   whose non-virtual paths all lie inside the same stdlib or shard pack root.
+- **Compile-time constant container mutations.** Key `DefMap#constant_values`
+  by `{declaring_type_id, name}` via `DefMap#lookup_constant_site` (never by
+  lookup scope, so inherited accumulators share the declaring owner while
+  redeclared subclass constants stay isolated). Stage working copies on
+  `DeclHost` and commit atomically before `walk_scope` and before the
+  `body.strip.empty?` early returns in `process_inline_macro` and
+  `expand_hook`. Resolve the active `DeclHost` from `interp.host` inside
+  `DeclTypeRef#call` so stored `TypeNodeV`s log reads on the running
+  expansion, exclude mutating expansions from `ExpansionCache` and
+  `try_update_in_place`, and keep expression-macro mutations local via
+  `MacroTypeRef` (`ConstantStager`) and `TypeTable#raw_union` so macro-level
+  unions do not ancestor-merge.
+- **Composite `DeclTypeRef` / `UnionTypeRef` cache soundness.** `TypeMetaRead`
+  is keyed only by base `(type_name, metaclass, query, arg)`, never by generic
+  arguments. Pure queries on instantiated `DeclTypeRef` (`@type_args != nil`,
+  such as `name` and `type_vars`) and `type_vars` on metaclasses must **not**
+  emit `TypeMetaRead`s (they are already covered by the `PathRead` or constant
+  `value_digest` that produced the ref); emitting a base-keyed `TypeMetaRead`
+  causes spurious cache misses in `DeclHost.validate_reads?`. Also check
+  `uninstantiated_named?` in `IDE::MacroTypeRef` because `MacroTypeRef.normalize`
+  populates `TypeParam`s on bare generics (`Array` → `Array(T)`).
+- **Macro-expression call arguments (`{{ ... }}`) and `Union#types` `Nil`.**
+  `{{ ... }}` in a macro call argument (e.g. `Habitat.track({{ @type }})`)
+  evaluates in the caller's scope (`caller_host`), not the receiver macro's
+  `eval_scope`; when `eval_scope != ns`, key `ExpansionCache` by
+  `"#{eval_scope}@#{ns}"` so two callers do not alias each other's cache entry.
+  Synthetic `Nil` nodes emitted by `Union#types` (`nilable_type?` /
+  `nilable_constant?`) must return `["Nil"]`, `"Nil"`, and `global? = true`
+  in `Path` macro methods instead of splitting the underlying type name.
+- **Dangling `.` / `::` before keywords during completion.** `tree-sitter-crystal`
+  parses `obj.\nend` and `obj.\nif` as `.end` / `.if` calls (often with
+  `has_error? == false`), unbalancing outer blocks and dropping downstream
+  defs. `Index#try_dangling_member_cutoff` masks dangling EOL `.` → `' '` and
+  `::` → `"  "` (identical byte length, zero offset shift), skips string,
+  comment, and macro CST nodes, and validates `reflected_def_bodies_changed?`
+  against raw `state.text`.
+- **Cached `TypeTable#generic_bindings`.** `generic_bindings` and
+  `generic_bindings_for` return cached hashes; callers extending the map (such
+  as `Infer#method_groups_all` binding `"R"` for `Proc`) must `.dup` before
+  mutating.
 - **`CompilerFacts.filter_source_defs` guardrails.** Never drop a method
   fact when its file's `ItemTree` had parse recovery (`tree.recovered`) or
   when the fact's byte offset falls inside any `MacroCall` (including

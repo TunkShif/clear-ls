@@ -1,0 +1,4 @@
+name: recovery
+targets:
+  recovery:
+    main: src/app.cr

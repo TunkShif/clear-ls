@@ -526,12 +526,14 @@ module ClearLS::Items
       builtin = recv.nil? && lower_builtin_call(node, dest, owner, vis, ord)
       block = node.field(Syntax::Field::Block)
       pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
+      call_range = call_range_with_heredocs(node)
+      call_text = call_range == node.range ? node.text : @tree.text.byte_slice(call_range.start, call_range.size)
 
       macro_dest = owner ? owner.macro_calls : @macro_calls
       macro_dest << MacroCall.new(
         receiver: recv.try(&.text),
         name: method_name,
-        range: node.range,
+        range: call_range,
         name_range: method_node.range,
         block_range: block.try(&.range),
         has_block: !block.nil? || has_block_arg,
@@ -543,7 +545,7 @@ module ClearLS::Items
         doc: doc_for(node),
         annotations: [] of String,
         conditions: @conds.dup,
-        text_hash: StableHash.hash(node.text),
+        text_hash: StableHash.hash(call_text),
         order: ord,
         builtin: builtin
       )
@@ -559,12 +561,14 @@ module ClearLS::Items
       method_node = node.field(Syntax::Field::Method)
       block = node.field(Syntax::Field::Block)
       pos_count, named_keys, has_splat, has_double_splat, has_block_arg = extract_call_args(node, recv, method_node, block)
+      call_range = call_range_with_heredocs(node)
+      call_text = call_range == node.range ? node.text : @tree.text.byte_slice(call_range.start, call_range.size)
 
       macro_dest = owner ? owner.macro_calls : @macro_calls
       macro_dest << MacroCall.new(
         receiver: recv.text,
         name: name,
-        range: node.range,
+        range: call_range,
         name_range: (method_node || node).range,
         block_range: block.try(&.range),
         has_block: !block.nil? || has_block_arg,
@@ -576,10 +580,25 @@ module ClearLS::Items
         doc: doc_for(node),
         annotations: [] of String,
         conditions: @conds.dup,
-        text_hash: StableHash.hash(node.text),
+        text_hash: StableHash.hash(call_text),
         order: next_order,
         builtin: false
       )
+    end
+
+    private def call_range_with_heredocs(node : Syntax::Node) : TextRange
+      return node.range unless node.text.includes?("<<-")
+      max_end = node.end_byte
+      node.walk do |n|
+        next false if n.kind.block?
+        if n.kind.heredoc_start?
+          if body = Syntax.heredoc_body_for(n)
+            max_end = body.end_byte if body.end_byte > max_end
+          end
+        end
+        true
+      end
+      max_end > node.end_byte ? TextRange.new(node.start_byte, max_end) : node.range
     end
 
     private def lower_bare_macro_call(node : Syntax::Node, owner : Item?, vis : Visibility) : Nil
@@ -658,7 +677,7 @@ module ClearLS::Items
         args.each do |arg|
           name_node, type, default = accessor_target(arg)
           next unless name_node
-          name, name_range = name_of(name_node)
+          name, name_range = name_node.text, name_node.range
           name = name_node.kind.string_node? ? string_value(name_node) : name.lchop(':')
           receiver = class_level ? "self" : nil
           if spec[:getter]
@@ -708,15 +727,6 @@ module ClearLS::Items
     end
 
     # `getter x`, `getter x : T`, `getter x = v`, `getter x : T = v`, `getter :x`.
-    # Text and range of an accessor's name node. A keyword name (`getter
-    # begin : B`) is one grammar token with its ` : ` separator; drop it.
-    private def name_of(node : Syntax::Node) : {String, TextRange}
-      text = node.text
-      return {text, node.range} unless node.kind.identifier? && text.ends_with?(' ') && text.includes?(':')
-      name = text[/\A[a-z_]+/]? || text
-      {name, TextRange.new(node.start_byte, node.start_byte + name.bytesize.to_u32)}
-    end
-
     private def accessor_target(arg : Syntax::Node) : {Syntax::Node?, String?, String?}
       case arg.kind
       when .identifier?, .symbol_node?, .string_node?
@@ -739,7 +749,7 @@ module ClearLS::Items
       fields.each do |f|
         name_node2, type, default = accessor_target(f)
         next unless name_node2
-        name, name_range2 = name_of(name_node2)
+        name, name_range2 = name_node2.text, name_node2.range
         params << Param.new(ParamKind::Positional, name, nil, type, default, f.range)
         sig = Signature.new([] of Param, type, [] of String, nil, false, false, nil)
         rec.children << Item.new(ItemKind::Def, name, f.range, name_range2, origin: Origin::Macro, signature: sig, order: child_order)

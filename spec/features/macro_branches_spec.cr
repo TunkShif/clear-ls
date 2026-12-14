@@ -83,15 +83,6 @@ private BODY_APP = {
   "src/other.cr" => "# other\n",
 }
 
-private def decode_tokens(data : Array(JSON::Any)) : Array({Int32, Int32, Int32, Int32, Int32})
-  line = col = 0
-  data.map(&.as_i).each_slice(5).map do |(dl, dc, len, t, m)|
-    line += dl
-    col = dl == 0 ? col + dc : dc
-    {line, col, len, t, m}
-  end.to_a
-end
-
 describe "plain {% if %} branches in method bodies" do
   it "hover, definition and completion" do
     with_client(BODY_APP, PRELUDE_FILES) do |c|

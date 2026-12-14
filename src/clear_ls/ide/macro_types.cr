@@ -3,15 +3,21 @@
 # (issue #25, stage 3).
 #
 # Deviations from the compiler, accepted for T1: reflection sees the
-# whole program, not what was declared so far; constants used as
-# macro-side storage give their declared value and mutations do not
-# persist across expansions; `instance_vars`, `class_vars` and `@def`
-# stay unsupported; `type_vars` fails on numeric generic args
-# (`StaticArray(T, N)`'s `N`), which TypeTable keeps as Unknown;
-# `<`/`<=`/`>`/`>=` fail on non-named types (unions, tuples, type
-# params) instead of the compiler's implements?.
+# whole program, not what was declared so far; constants read
+# declaration-time accumulated values (and any expression-macro
+# mutations stay local to one expansion); `instance_vars`,
+# `class_vars` and `@def` stay unsupported; `type_vars` fails on numeric
+# generic args (`StaticArray(T, N)`'s `N`), which TypeTable keeps as
+# Unknown; `<`/`<=`/`>`/`>=` fail on non-named types (unions, tuples,
+# type params) instead of the compiler's implements?.
+require "../semantics/decl_host"
+
 module ClearLS
   module IDE
+    module ConstantStager
+      abstract def staged_constants : Hash({Semantics::TypeId, String}, Macros::Value)
+    end
+
     class MacroTypeRef < Macros::TypeRef
       alias V = Macros::Value
       alias TId = Types::TyId
@@ -62,8 +68,7 @@ module ClearLS
           Macros::MacroIdV.new(type_name(named_bool(named, "generic_args", default: true)))
         when "<", "<=", ">", ">="
           other = type_arg(args.first?) || return nil
-          ord = subtype_order(other) || return nil
-          Macros::BoolV.new(ord != 2 && (method == "<" ? ord == -1 : method == "<=" ? ord <= 0 : method == ">" ? ord == 1 : ord >= 0))
+          compare_subtype(other, method)
         when "type_vars"
           type_vars
         when "instance"
@@ -85,12 +90,14 @@ module ClearLS
         when "union?"
           Macros::BoolV.new(@table[@ty].kind.union?)
         when "nilable?"
-          t = @table[@ty]
-          Macros::BoolV.new(t.kind.union? && t.args.any? { |a| @table.nil_type?(a) })
+          Macros::BoolV.new(nilable_ty?(@ty))
         when "union_types"
           t = @table[@ty]
-          return nil unless t.kind.union?
-          Macros::ArrV.new(t.args.map { |a| tref(a).as(V) })
+          if t.kind.union?
+            Macros::ArrV.new(t.args.map { |a| tref(a).as(V) })
+          else
+            Macros::ArrV.new([tref(@ty).as(V)])
+          end
         when "superclass"
           id = def_id || return nil
           sup = @def_map.superclass(id)
@@ -110,10 +117,19 @@ module ClearLS
           Macros::ArrV.new(constant_sites.map { |s| Macros::MacroIdV.new(s.item.name).as(V) }.uniq(&.to_s))
         when "constant"
           name = name_arg(args.first?) || return nil
-          site = constant_sites.find { |s| s.item.name == name }
-          if site && (node = @node_loader.call(site)) &&
-             (value = MacroTypeRef.constant_value_node(node))
-            interp.convert(value)
+          id = def_id || return Macros::NilV.new
+          staged = (h = interp.host).is_a?(ConstantStager) ? h.staged_constants : nil
+          if site = @def_map.direct_constant_site(id, name)
+            committed = @def_map.constant_values[{id, name}]?
+            val_node = committed ? nil : @node_loader.call(site).try { |n| MacroTypeRef.constant_value_node(n) }
+            val = MacroTypeRef.stage_constant(id, name, committed, val_node, @table, @def_map, @node_loader, staged)
+            case val
+            when Macros::Value then val
+            when Syntax::Node  then interp.convert(val)
+            else                    Macros::NilV.new
+            end
+          elsif child_id = @def_map[id].types[name]?
+            tref(bare(child_id))
           else
             Macros::NilV.new
           end
@@ -146,7 +162,9 @@ module ClearLS
       # gives nil.
       def self.resolve(table : Types::TypeTable, def_map : Semantics::DefMap,
                        node_loader : Semantics::Site -> Syntax::Node?,
-                       text : String, scope_t : TId) : Macros::TypeRef | Syntax::Node | Nil
+                       text : String, scope_t : TId,
+                       *,
+                       staged : Hash({Semantics::TypeId, String}, Macros::Value)? = nil) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
         scope_def = table[scope_t].def_id || Semantics::DefMap::PROGRAM
         params = table[scope_t].def_id.try { |d| def_map[d].type_params } || [] of String
         params.each_with_index do |p, i|
@@ -154,14 +172,148 @@ module ClearLS
           arg = table[scope_t].args[i]?
           return new(table, def_map, node_loader, arg || table.type_param(p))
         end
+        if owner = def_map.shadowing_constant_owner(text, scope_def)
+          return resolve_constant_in(table, def_map, node_loader, owner, text, staged)
+        end
         ty = Types::TypeExprParser.parse(text, table, scope_def, params)
         unless deep_unknown?(table, ty)
           return new(table, def_map, node_loader, ty)
         end
-        if site = constant_site(def_map, text, scope_def, node_loader)
-          return site
+        resolve_constant(table, def_map, node_loader, text, scope_def, staged)
+      end
+
+      # Rebinds stored `DeclTypeRef`/`ParamTypeRef` nodes inside a committed
+      # constant value to `MacroTypeRef` backed by *table*, deep-cloning
+      # containers so expression-macro mutations stay isolated.
+      def self.rebind_value(
+        val : Macros::Value,
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+        node_loader : Semantics::Site -> Syntax::Node?,
+      ) : Macros::Value
+        case val
+        when Macros::TypeNodeV
+          if ty = rebind_type_ref(val.ref, table, def_map)
+            Macros::TypeNodeV.new(new(table, def_map, node_loader, ty))
+          else
+            val
+          end
+        when Macros::ArrV
+          arr : Macros::ArrV? = nil
+          Macros.guard_container(val) do
+            arr = Macros::ArrV.new(
+              val.elems.map { |e| rebind_value(e, table, def_map, node_loader) },
+              val.of.try { |o| rebind_value(o, table, def_map, node_loader) },
+            )
+          end
+          arr.not_nil!
+        when Macros::TupV
+          tup : Macros::TupV? = nil
+          Macros.guard_container(val) do
+            tup = Macros::TupV.new(val.elems.map { |e| rebind_value(e, table, def_map, node_loader) })
+          end
+          tup.not_nil!
+        when Macros::HashV
+          hash : Macros::HashV? = nil
+          Macros.guard_container(val) do
+            hash = Macros::HashV.new(
+              val.entries.map { |e| Macros::PairV.new(rebind_value(e.key, table, def_map, node_loader), rebind_value(e.value, table, def_map, node_loader)) },
+              val.of.try { |o| Macros::PairV.new(rebind_value(o.key, table, def_map, node_loader), rebind_value(o.value, table, def_map, node_loader)) },
+            )
+          end
+          hash.not_nil!
+        when Macros::NTupV
+          ntup : Macros::NTupV? = nil
+          Macros.guard_container(val) do
+            ntup = Macros::NTupV.new(
+              val.entries.map { |e| Macros::NamedV.new(e.name, rebind_value(e.value, table, def_map, node_loader)) },
+            )
+          end
+          ntup.not_nil!
+        when Macros::RangeV
+          range : Macros::RangeV? = nil
+          Macros.guard_container(val) do
+            range = Macros::RangeV.new(
+              rebind_value(val.from, table, def_map, node_loader),
+              rebind_value(val.to, table, def_map, node_loader),
+              val.exclusive,
+            )
+          end
+          range.not_nil!
+        when Macros::StringInterpV
+          interp_v : Macros::StringInterpV? = nil
+          Macros.guard_container(val) do
+            interp_v = Macros::StringInterpV.new(
+              val.pieces.map { |p| p.is_a?(Macros::Value) ? rebind_value(p, table, def_map, node_loader).as(String | Macros::Value) : p },
+            )
+          end
+          interp_v.not_nil!
+        else
+          val
         end
-        nil
+      end
+
+      private def self.rebind_type_ref(
+        ref : Macros::TypeRef,
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+      ) : TId?
+        case ref
+        when Semantics::DeclTypeRef
+          ty = if args = ref.type_args
+                 bound = [] of TId
+                 args.each do |a|
+                   b = rebind_type_ref(a, table, def_map) || return nil
+                   bound << b
+                 end
+                 table.named(ref.id, bound)
+               else
+                 bare(table, def_map, ref.id)
+               end
+          ref.metaclass? ? table.metaclass(ty) : ty
+        when Semantics::UnionTypeRef
+          members = [] of TId
+          ref.members.each do |m|
+            b = rebind_type_ref(m, table, def_map) || return nil
+            members << b
+          end
+          ty = table.raw_union(members)
+          ref.metaclass? ? table.metaclass(ty) : ty
+        when Semantics::ParamTypeRef
+          table.type_param(ref.name)
+        else
+          nil
+        end
+      end
+
+      def self.stage_constant(
+        owner : Semantics::TypeId,
+        name : String,
+        committed : Macros::Value?,
+        val_node : Syntax::Node?,
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+        node_loader : Semantics::Site -> Syntax::Node?,
+        staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
+      ) : Macros::Value | Syntax::Node | Nil
+        key = {owner, name}
+        if staged && (existing = staged[key]?)
+          return existing
+        end
+        if committed
+          copy = rebind_value(committed, table, def_map, node_loader)
+          staged[key] = copy if staged && copy.mutable_container?
+          return copy
+        end
+        return nil unless val_node
+        if staged && Semantics::DeclHost.container_syntax_node?(val_node)
+          converted = Macros::Converter.new(Macros::Host.new, "", 1).convert(val_node)
+          if converted.mutable_container?
+            staged[key] = converted
+            return converted
+          end
+        end
+        val_node
       end
 
       # True when *ty* or any nested arg is Unknown (`Array(Foo)` with
@@ -172,19 +324,45 @@ module ClearLS
         t.args.any? { |a| deep_unknown?(table, a) }
       end
 
-      # A constant's value node for `A::C` / bare `C` from *scope_def*.
-      private def self.constant_site(def_map : Semantics::DefMap, text : String,
-                                     scope_def : Semantics::TypeId,
-                                     node_loader : Semantics::Site -> Syntax::Node?) : Syntax::Node?
-        owner, name = if (i = text.rindex("::"))
-                        {def_map.lookup_path(text[0, i], scope_def), text[i + 2..]}
-                      else
-                        {scope_def, text}
-                      end
-        return nil unless owner
-        site = def_map.lookup_member(owner, name).find(&.item.kind.constant?) || return nil
-        node = node_loader.call(site) || return nil
-        constant_value_node(node)
+      private def self.resolve_constant(
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+        node_loader : Semantics::Site -> Syntax::Node?,
+        text : String,
+        scope_def : Semantics::TypeId,
+        staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
+      ) : Macros::Value | Syntax::Node | Nil
+        if idx = text.rindex("::")
+          prefix = text[0, idx]
+          name = text[idx + 2..]
+          return nil if name.empty?
+          owner = prefix.empty? ? Semantics::DefMap::PROGRAM : def_map.lookup_path(prefix, scope_def)
+          return nil unless owner
+          resolve_constant_in(table, def_map, node_loader, owner, name, staged)
+        else
+          cur = scope_def.as(Semantics::TypeId?)
+          while c = cur
+            if res = resolve_constant_in(table, def_map, node_loader, c, text, staged)
+              return res
+            end
+            cur = def_map[c].namespace
+          end
+          nil
+        end
+      end
+
+      private def self.resolve_constant_in(
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+        node_loader : Semantics::Site -> Syntax::Node?,
+        owner : Semantics::TypeId,
+        name : String,
+        staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
+      ) : Macros::Value | Syntax::Node | Nil
+        declaring_owner, site = def_map.lookup_constant_site(owner, name) || return nil
+        committed = def_map.constant_values[{declaring_owner, name}]?
+        val_node = committed ? nil : node_loader.call(site).try { |n| constant_value_node(n) }
+        stage_constant(declaring_owner, name, committed, val_node, table, def_map, node_loader, staged)
       end
 
       def self.bare(table : Types::TypeTable, def_map : Semantics::DefMap, id : Semantics::TypeId) : TId
@@ -209,20 +387,101 @@ module ClearLS
         @table[@ty].def_id
       end
 
-      # -1 self < other, 0 equal, 1 self > other, 2 unrelated; nil when
-      # either side has no DefMap type (union, tuple, type param).
-      private def subtype_order(other : MacroTypeRef) : Int32?
-        a, b = def_id, other.ty_def_id
-        return nil unless a && b
-        if a == b
-          0
-        elsif @def_map.ancestors(a).includes?(b)
-          -1
-        elsif @def_map.ancestors(b).includes?(a)
-          1
-        else
-          2
+      private def uninstantiated_named?(ty : TId) : Bool
+        t = @table[ty]
+        return false unless t.kind.named?
+        id = t.def_id || return false
+        return true if t.args.empty?
+        params = @def_map[id].type_params
+        return false unless t.args.size == params.size
+        t.args.zip(params).all? do |a, p|
+          at = @table[a]
+          at.kind.type_param? && at.param == p
         end
+      end
+
+      private def nilable_ty?(ty : TId) : Bool
+        t = @table[ty]
+        case t.kind
+        when .metaclass?
+          false
+        when .union?
+          t.args.any? { |a| nilable_ty?(a) }
+        when .named?
+          return true if @table.nil_type?(ty)
+          if (id = t.def_id) && uninstantiated_named?(ty)
+            Semantics::DeclTypeRef.nilable?(@def_map, id, false)
+          else
+            false
+          end
+        else
+          false
+        end
+      end
+
+      private def compare_subtype(other : MacroTypeRef, method : String) : Macros::BoolV?
+        case method
+        when "<"
+          return Macros::BoolV.new(false) if @ty == other.ty
+          imp = implements_ty?(@ty, other.ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        when "<="
+          imp = implements_ty?(@ty, other.ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        when ">"
+          return Macros::BoolV.new(false) if @ty == other.ty
+          imp = implements_ty?(other.ty, @ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        when ">="
+          imp = implements_ty?(other.ty, @ty)
+          imp.nil? ? nil : Macros::BoolV.new(imp)
+        else
+          nil
+        end
+      end
+
+      private def implements_ty?(sub : TId, sup : TId) : Bool?
+        return true if sub == sup
+        tsub = @table[sub]
+        tsup = @table[sup]
+
+        return nil if tsub.kind.metaclass? || tsup.kind.metaclass?
+
+        if tsub.kind.union?
+          tsub.args.each do |m|
+            r = implements_ty?(m, sup)
+            return nil if r.nil?
+            return false unless r
+          end
+          return true
+        end
+
+        if tsup.kind.union?
+          saw_nil = false
+          tsup.args.each do |m|
+            r = implements_ty?(sub, m)
+            return true if r == true
+            saw_nil = true if r.nil?
+          end
+          return saw_nil ? nil : false
+        end
+
+        if tsub.kind.named? && tsup.kind.named?
+          a = tsub.def_id || return nil
+          b = tsup.def_id || return nil
+          if uninstantiated_named?(sup)
+            return true if a == b
+            return @def_map.ancestors(a).includes?(b)
+          else
+            if a == b
+              return false if uninstantiated_named?(sub)
+              return sub == sup
+            end
+            return @def_map.ancestors(a).includes?(b) ? nil : false
+          end
+        end
+
+        nil
       end
 
       protected def ty_def_id : Semantics::TypeId?

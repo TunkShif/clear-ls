@@ -1087,9 +1087,9 @@ module ClearLS::Types
         return union_or_unknown(ty.args)
       when .named?
         def_id = ty.def_id.not_nil!
-        bindings = generic_bindings(def_id, ty.args)
         enum_id = map.lookup_path("::Enumerable") || return nil
         return nil unless map.ancestors(def_id).includes?(enum_id)
+        bindings = generic_bindings_for(def_id, ty.args, enum_id)
         tparam = map[enum_id].type_params.first? || return nil
         # Bindings propagate through `include Enumerable(T)` refs.
         bindings[tparam]?
@@ -2861,11 +2861,11 @@ module ClearLS::Types
         case t.kind
         when .named?
           def_id = t.def_id.not_nil!
-          bindings = generic_bindings(def_id, t.args)
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
             next unless member_macro_visible?(site, allow_private_macro)
-            ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
+            owner = owner_of(def_id, site)
+            ms << MethodMatch.new(site, owner, generic_bindings_for(def_id, t.args, owner))
           end
           # A call on an abstract class with no matching member dispatches
           # to every concrete descendant that defines it (the compiler
@@ -2881,7 +2881,7 @@ module ClearLS::Types
               next if sites.empty?
               info = map[d]
               sub = @table.named(d, info.type_params.map { |p| @table.type_param(p) })
-              impls << {sub, sites.map { |s| MethodMatch.new(s, owner_of(d, s), generic_bindings(d, [] of TyId)) }}
+              impls << {sub, sites.map { |s| owner = owner_of(d, s); MethodMatch.new(s, owner, generic_bindings_for(d, [] of TyId, owner)) }}
               if impls.size > MAX_VIRTUAL
                 too_many = true
                 break
@@ -2895,7 +2895,7 @@ module ClearLS::Types
           # positionally, so own params stay unknown — except `Proc`'s
           # `R`, which is the proc type's last arg.
           def_id = Types.structural_def(map, t) || next
-          bindings = generic_bindings(def_id, [] of TyId)
+          bindings = generic_bindings(def_id, [] of TyId).dup
           bindings["R"] = t.args.last if t.kind.proc? && !t.args.empty?
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
@@ -2906,11 +2906,10 @@ module ClearLS::Types
           inst = @table[t.args[0]]
           next unless inst.kind.named?
           def_id = inst.def_id.not_nil!
-          bindings = generic_bindings(def_id, inst.args)
           if name == "new"
             # Hand-written and generated (`initialize`) constructors.
             Constructors.of(map, def_id).each do |ctor|
-              ms << MethodMatch.new(ctor.site || next, ctor.owner, bindings)
+              ms << MethodMatch.new(ctor.site || next, ctor.owner, generic_bindings_for(def_id, inst.args, ctor.owner))
             end
           else
             sites = map.lookup_member(def_id, "self.#{name}")
@@ -2920,7 +2919,8 @@ module ClearLS::Types
           sites.try &.each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
             next unless member_macro_visible?(site, allow_private_macro)
-            ms << MethodMatch.new(site, owner_of(def_id, site), bindings)
+            owner = owner_of(def_id, site)
+            ms << MethodMatch.new(site, owner, generic_bindings_for(def_id, inst.args, owner))
           end
           # Macros are metaclass members in the compiler (`Type#lookup_macro`
           # walks the instance parents); here they are instance members, so a
@@ -2929,7 +2929,9 @@ module ClearLS::Types
           # wins and a macro wins at its own level. `self.` defs count;
           # extended modules are not on that path.
           if name != "new"
-            macros = macro_sites(def_id, name, allow_private_macro).map { |site, owner| MethodMatch.new(site, owner, bindings) }
+            macros = macro_sites(def_id, name, allow_private_macro).map do |site, owner|
+              MethodMatch.new(site, owner, generic_bindings_for(def_id, inst.args, owner))
+            end
             unless macros.empty?
               ancestors = map.ancestors(def_id)
               level = ->(owner : Semantics::TypeId) { ancestors.index(owner) || ancestors.size }
@@ -3028,6 +3030,10 @@ module ClearLS::Types
       @table.generic_bindings(def_id, args)
     end
 
+    private def generic_bindings_for(def_id : Semantics::TypeId, args : Array(TyId), ancestor : Semantics::TypeId) : Hash(String, TyId)
+      @table.generic_bindings_for(def_id, args, ancestor)
+    end
+
     # Block arg types from `& : T, U -> R` / `&block : T -> R` restrictions,
     # else from the `yield`s in the method body (shallow summary).
     private def block_types_for(cands : Array(CallCandidate), block_ret : TyId? = nil) : Array(TyId)
@@ -3122,7 +3128,7 @@ module ClearLS::Types
       return actual unless a.kind.named? && p.kind.named? && a.def_id != p.def_id
       pid = p.def_id.not_nil!
       return actual unless map.ancestors(a.def_id.not_nil!).includes?(pid)
-      gb = generic_bindings(a.def_id.not_nil!, a.args)
+      gb = generic_bindings_for(a.def_id.not_nil!, a.args, pid)
       @table.named(pid, map[pid].type_params.map { |tp| gb[tp]? || @table.unknown })
     end
 

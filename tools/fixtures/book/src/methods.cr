@@ -109,7 +109,7 @@ pr = ->(x : Int32) { x * 2 }
 __t([1].map(&pr))
 __t([{1, "a"}].map { |(a, b)| b })
 __t([{1, "a"}].map { |a, b| b })
-__t([1].each_with_index.map { |x, i| i }) # cls: Iterator::MapIterator(?, Int32, ?)  iterator chain generics (not modelled)
+__t([1].each_with_index.map { |x, i| i }) # cls: Iterator::MapIterator(Iterator::WithIndexIterator(Indexable::ItemIterator(?, Int32), Int32, Int32), Tuple(Int32, Int32), Int32)  ItemIterator(A, T) gets self from module Indexable
 def with_y(&)
   with "str" yield
 end

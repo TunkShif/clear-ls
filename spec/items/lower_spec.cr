@@ -565,7 +565,7 @@ describe Lower do
   end
 
   it "recovers declarations from half-typed code" do
-    ["x.", "if x", "y = "].each do |broken|
+    ["x.", "if x"].each do |broken|
       t = items_of("module M\n  class A < B\n    def foo\n      #{broken}\n    end\n    def bar; end\n  end\n  def baz; end\nend\n")
       t.recovered.should be_true
       m = t.items[0]
@@ -576,6 +576,15 @@ describe Lower do
       names.should contain("foo")
       names.should contain("bar")
     end
+
+    # Half-typed `y = ` before `end` stays contained because `end` is reserved,
+    # keeping `M` and `A` intact without error recovery.
+    t = items_of("module M\n  class A < B\n    def foo\n      y = \n    end\n    def bar; end\n  end\n  def baz; end\nend\n")
+    t.recovered.should be_false
+    m = t.items[0]
+    {m.kind, m.name}.should eq({ItemKind::Module, "M"})
+    m.children.map(&.name).should eq ["A", "baz"]
+    m.children[0].children.map(&.name).should eq ["foo", "bar"]
   end
 
   it "records declaration-level MacroCalls with call metadata" do
@@ -1163,6 +1172,28 @@ describe "ItemTree#fingerprint" do
     t0.move_to(shifted)
     t0.inline_macros[0].range.should eq shifted.inline_macros[0].range
     find(t0, "A").inline_macros[0].range.should eq find(shifted, "A").inline_macros[0].range
+  end
+
+  it "covers trailing heredoc_body siblings in MacroCall range, text_hash, and fingerprint" do
+    src = <<-CR
+      class Task
+        private help_message <<-TEXT
+          old body
+        TEXT
+      end
+      CR
+    edited = src.sub("old body", "new body")
+
+    t0 = items_of(src)
+    t1 = items_of(edited)
+
+    mc0 = find(t0, "Task").macro_calls.first
+    mc1 = find(t1, "Task").macro_calls.first
+    call_text = src.byte_slice(mc0.range.start, mc0.range.size)
+    call_text.should start_with("help_message <<-TEXT")
+    call_text.should contain("old body")
+    mc0.text_hash.should_not eq mc1.text_hash
+    t0.fingerprint.should_not eq t1.fingerprint
   end
 end
 
