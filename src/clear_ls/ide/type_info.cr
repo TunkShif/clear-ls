@@ -22,8 +22,7 @@ module ClearLS::IDE
 
     private def alias_display(body : HIR::Body, inf : Types::Infer) : AliasDisplay?
       return nil unless @aliases
-      ns = @typing.def_map.namespace_at(@state.id, body.range.start)
-      AliasDisplay.new(body, inf, @typing, ns)
+      AliasDisplay.new(body, inf, @typing, inf.ctx.ns)
     end
 
     private def table : Types::TypeTable
@@ -444,9 +443,9 @@ the current instance"
       return nil unless def_node.kind.method_def? || def_node.kind.abstract_method_def? || def_node.kind.macro_def?
       name_node = def_node.field(Syntax::Field::Name)
       recv_node = def_node.fields(Syntax::Field::ClassNode).find(&.named?)
-      return nil unless node == name_node || node == recv_node
+      return nil unless node == name_node || (recv_node && node == recv_node && recv_node.kind.self_node?)
       map = @typing.def_map
-      ns = map.namespace_at(@state.id, def_node.start_byte)
+      ns = map.namespace_at(@state.id, name_node ? name_node.start_byte : def_node.start_byte)
       site = map[ns].members.each_value.flat_map(&.itself).find do |s|
         s.file == @state.id && s.item.range.start == def_node.start_byte
       end || return nil

@@ -589,7 +589,7 @@ module ClearLS::IDE
       return 2 unless name[0].letter? || name[0] == '_'
       map = @typing.def_map
       generic = sites.all? do |s|
-        owner = map.namespace_at(s.file, s.item.range.start)
+        owner = map.owner_of(s)
         # `:nodoc:` methods are internal API.
         GENERIC_OWNERS.includes?(map[owner].full_name) || s.item.doc.try(&.starts_with?(":nodoc:")) || false
       end

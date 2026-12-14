@@ -43,6 +43,11 @@ module ClearLS::IDE
             def_name = n.field_text(Syntax::Field::Name) || "def"
             return Hit.new(name, Role::FreeVar, state.id, d.range, def_name, node.range)
           end
+          if (recv = n.fields(Syntax::Field::ClassNode).find(&.named?)) && recv.text != "self" &&
+             (name_node = n.field(Syntax::Field::Name)) && node.start_byte >= name_node.start_byte
+            ns = map.namespace_at(state.id, name_node.start_byte)
+            return type_param_on_type(state, ns, node, name, map, text_of)
+          end
         elsif type_decl?(n)
           # The innermost type decides: params of an outer type are not
           # visible in a nested one.
@@ -83,6 +88,10 @@ module ClearLS::IDE
       end
       # A reopening without params: the type's params, declared elsewhere.
       ns = map.namespace_at(state.id, decl.start_byte + 1)
+      type_param_on_type(state, ns, node, name, map, text_of)
+    end
+
+    private def self.type_param_on_type(state : FileState, ns : Semantics::TypeId, node : Syntax::Node, name : String, map : Semantics::DefMap, text_of : TextOf) : Hit?
       info = map[ns]
       return nil unless info.type_params.includes?(name)
       site = info.sites.find { |s| s.item.header.try(&.type_params.includes?(name)) } || return nil

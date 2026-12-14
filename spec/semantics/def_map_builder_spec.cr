@@ -5123,4 +5123,106 @@ describe "DefMapBuilder incremental non-macro calls and nested DSL blocks" do
       idx.rebuilds.should eq 5
     end
   end
+
+  describe "explicit-receiver def placement" do
+    it "places macro-expanded top-level def Foo.bar on Foo without polluting PROGRAM or call-site namespace" do
+      src = <<-CR
+        module LuckyEnv
+          macro add_env(name)
+            def LuckyEnv.{{ name.id }}? : Bool
+              true
+            end
+          end
+
+          add_env :development
+        end
+
+        LuckyEnv.add_env :foobaz
+        CR
+
+      map, _, path_to_id, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+      file = path_to_id["/proj/main.cr"]
+      lucky_env = map.lookup_path("LuckyEnv").not_nil!
+
+      map[lucky_env].members["self.development?"]?.try(&.size).should eq 1
+      foobaz_sites = map[lucky_env].members["self.foobaz?"]? || ([] of Site)
+      foobaz_sites.size.should eq 1
+      prog(map, "self.foobaz?").should be_empty
+
+      site = foobaz_sites.first
+      map.owner_of(site).should eq lucky_env
+      map.member_owner_of(site).should eq lucky_env
+
+      # Macro call site at top level must remain in PROGRAM.
+      map.namespace_at(file, src.index!("LuckyEnv.add_env :foobaz").to_u32).should eq DefMap::PROGRAM
+      map.namespace_at(file, src.index!(":foobaz").to_u32).should eq DefMap::PROGRAM
+    end
+
+    it "stops macro lookup at a top-level def Target.foo" do
+      src = <<-CR
+        class Parent
+          macro gen
+            def from_parent; 1; end
+          end
+        end
+
+        class Target < Parent
+        end
+
+        def Target.gen
+          2
+        end
+
+        class Target
+          gen
+        end
+        CR
+
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+      target = map.lookup_path("Target").not_nil!
+      map[target].members["self.gen"]?.try(&.size).should eq 1
+      map[target].members["from_parent"]?.should be_nil
+    end
+
+    it "keeps owner_of and namespace_at accurate after in-place position moves" do
+      initial = <<-CR
+        module Target
+          C = 1
+        end
+
+        def Target.helper : Int32
+          C
+        end
+        CR
+
+      with_temp_project({
+        "shard.yml"  => "name: explicit_move\ntargets:\n  explicit_move:\n    main: src/app.cr\n",
+        "src/app.cr" => initial,
+      }) do |root|
+        vfs = VFS.new
+        proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+        idx = Workspace::Index.new(proj, vfs)
+        idx.load(workers: 1)
+
+        map = idx.def_map
+        rebuilds_before = idx.rebuilds
+        app_path = File.join(root, "src/app.cr")
+        app_id = vfs.id_for(VFS.uri_for(app_path))
+        uri = VFS.uri_for(app_path)
+        state = vfs.open(uri, initial, 1)
+        idx.update(state).should be_false
+
+        edited = initial.sub("  C\n", "  # padding\n  C\n")
+        idx.update(vfs.change(uri, 2, [{nil, nil, edited}], PositionEncoding::UTF16)).should be_false
+        idx.rebuilds.should eq rebuilds_before
+
+        target = map.lookup_path("Target").not_nil!
+        site = map[target].members["self.helper"].first
+        map.owner_of(site).should eq target
+        map.namespace_at(app_id, edited.index!("helper : Int32").to_u32).should eq target
+        map.namespace_at(app_id, edited.index!("C\nend").to_u32).should eq target
+        map.namespace_at(app_id, edited.index!("Target.helper").to_u32).should eq DefMap::PROGRAM
+      end
+    end
+  end
 end

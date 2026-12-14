@@ -85,6 +85,12 @@ changing it. Grammar quirks are in
 - A file body spans every namespace of its file: use the program as its
   namespace and look constants up at the expression (`type_body_ns`);
   `namespace_at(file, 0)` is inside a type declared on the first line.
+- Explicit-receiver defs (`def Foo.bar`) attach to the resolved receiver in
+  `DefMap#add_member` (tracked in `@member_owners` for `DefMap#owner_of`).
+  Only real-file / exact-source defs enter `@explicit_def_sites` over
+  `name_range.start..range.end` so the receiver token still resolves in
+  the enclosing namespace and non-exact macro call sites stay in their
+  caller namespace.
 - A file body starts at its first item, so a file opening with `def`
   has a file body and a def body with the same start. Key and dedupe
   bodies by `body.range`, never `range.start`, and get the file body

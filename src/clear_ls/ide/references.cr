@@ -388,7 +388,7 @@ module ClearLS::IDE
       result = target.sites.dup
       target.sites.each do |site|
         k = key.call(site)
-        owner = map.namespace_at(site.file, site.item.range.start)
+        owner = map.owner_of(site)
         tops = map.ancestors(owner).select { |a| map[a].members[k]?.try &.any?(&.item.kind.def?) }
         tops = [owner] if tops.empty?
         tops.each do |top|

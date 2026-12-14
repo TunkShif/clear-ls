@@ -131,9 +131,16 @@ module ClearLS::IDE
         while n = node
           if n.kind.method_def?
             n.field(Syntax::Field::Forall).try { |f| free.concat(f.named_children.map(&.text)) }
-            # `def self.x`: self is the metaclass.
-            if n.fields(Syntax::Field::ClassNode).any?(&.named?) && !self_t.nil?
-              self_t = @table.metaclass(self_t)
+            if recv = n.fields(Syntax::Field::ClassNode).find(&.named?)
+              if recv.text != "self"
+                if resolved = @def_map.lookup_path(recv.text, ns)
+                  ns = resolved
+                  info = @def_map[ns]
+                  self_t = self_type(ns)
+                end
+              end
+              # `def self.x` / `def Foo.x`: self is the metaclass.
+              self_t = @table.metaclass(self_t) unless @table.unknown?(self_t)
             end
             break
           end

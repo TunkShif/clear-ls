@@ -37,6 +37,7 @@ module ClearLS::Types
   class Infer
     getter types : Hash(HIR::ExprId, TyId)
     getter binding_types : Hash(HIR::BindingId, TyId)
+    getter ctx : DefContext
     # Types of `yield` arguments seen in this body, per position.
     getter yield_types = [] of Array(TyId)
     # Join of the `with x yield` receivers in this body.

@@ -132,6 +132,26 @@ module ClearLS::IDE
         next unless site.item.range.touches?(offset)
         best = site if best.nil? || site.item.range.size < best.item.range.size
       end
+      if best.nil? && (node = @state.tree.node_at(offset, offset, named: true))
+        cur = node.as(Syntax::Node?)
+        while n = cur
+          if n.kind.method_def?
+            if name_node = n.field(Syntax::Field::Name)
+              target_ns = map.namespace_at(@state.id, name_node.start_byte)
+              if target_ns != ns
+                map[target_ns].each_member_site do |site|
+                  next unless site.file == @state.id && site.item.kind.def?
+                  next unless site.item.range.touches?(offset)
+                  best = site if best.nil? || site.item.range.size < best.item.range.size
+                end
+                ns = target_ns if best
+              end
+            end
+            break
+          end
+          cur = n.parent
+        end
+      end
       best.try { |b| CallItem.new(b, ns) }
     end
 

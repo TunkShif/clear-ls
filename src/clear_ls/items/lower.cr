@@ -221,7 +221,7 @@ module ClearLS::Items
       when .method_def?, .abstract_method_def?
         d = lower_def(node, ItemKind::Def, vis, is_abstract: kind.abstract_method_def?)
         dest << d
-        if in_type_body?(owner) && (sig = d.signature) && kind.method_def?
+        if in_type_body?(owner) && (sig = d.signature) && kind.method_def? && (sig.receiver.nil? || sig.receiver == "self")
           name = sig.receiver ? "self.#{d.name}" : d.name
           dest.concat(assigned_ivars(node, sig, name, d.order))
         end

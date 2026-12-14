@@ -126,4 +126,68 @@ describe DefMap do
     map[map.namespace_at(FileId.new(0), src.index!("def x").to_u32)].full_name.should eq "M::C"
     map.namespace_at(FileId.new(0), 0).should eq map.lookup_path("M")
   end
+
+  it "places explicit-receiver defs on the resolved target type and updates namespace_at" do
+    src = <<-CR
+      module Target
+        module Sub
+        end
+      end
+      alias AliasTarget = Target
+      module Outer
+        def Target.nested : Int32
+          1
+        end
+      end
+      def Target.top : String
+        "ok"
+      end
+      def Target::Sub.scoped : Bool
+        true
+      end
+      def ::Target.rooted : Int32
+        2
+      end
+      def AliasTarget.aliased : Int32
+        3
+      end
+      def Missing.fallback : Int32
+        4
+      end
+      CR
+    map = build({"a.cr" => src})
+    file = FileId.new(0)
+    target = map.lookup_path("Target").not_nil!
+    sub = map.lookup_path("Target::Sub").not_nil!
+    outer = map.lookup_path("Outer").not_nil!
+
+    map[target].members["self.nested"]?.try(&.size).should eq 1
+    map[target].members["self.top"]?.try(&.size).should eq 1
+    map[target].members["self.rooted"]?.try(&.size).should eq 1
+    map[target].members["self.aliased"]?.try(&.size).should eq 1
+    map[sub].members["self.scoped"]?.try(&.size).should eq 1
+
+    map[outer].members["self.nested"]?.should be_nil
+    map[DefMap::PROGRAM].members["self.top"]?.should be_nil
+    map[DefMap::PROGRAM].members["self.rooted"]?.should be_nil
+    map[DefMap::PROGRAM].members["self.aliased"]?.should be_nil
+    map[DefMap::PROGRAM].members["self.scoped"]?.should be_nil
+    map[DefMap::PROGRAM].members["self.fallback"]?.try(&.size).should eq 1
+
+    nested_site = map[target].members["self.nested"].first
+    map.owner_of(nested_site).should eq target
+    map.member_owner_of(nested_site).should eq target
+
+    fallback_site = map[DefMap::PROGRAM].members["self.fallback"].first
+    map.owner_of(fallback_site).should eq DefMap::PROGRAM
+    map.member_owner_of(fallback_site).should be_nil
+
+    # Receiver token stays in enclosing namespace; method name, signature, and body use Target.
+    map.namespace_at(file, src.index!("Target.nested").to_u32).should eq outer
+    map.namespace_at(file, src.index!("nested : Int32").to_u32).should eq target
+    map.namespace_at(file, src.index!("Int32\n").to_u32).should eq target
+    map.namespace_at(file, src.index!("1\n").to_u32).should eq target
+    map.namespace_at(file, src.index!("Target.top").to_u32).should eq DefMap::PROGRAM
+    map.namespace_at(file, src.index!("top : String").to_u32).should eq target
+  end
 end
