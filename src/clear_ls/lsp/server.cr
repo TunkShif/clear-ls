@@ -152,15 +152,13 @@ module ClearLS::LSP
 
     # Document URIs of *msg* under the names the server uses (see
     # `VFS#canonical_uri`), so code that reads paths from params agrees
-    # with the interned ids. A document opened through a symlink into a
+    # with the interned ids. A document referenced through a symlink into a
     # root is aliased to its name under that root first.
     private def canonicalize(msg : Message) : Nil
       doc = msg.params.as_h?.try(&.["textDocument"]?).try(&.as_h?) || return
       uri = doc["uri"]?.try(&.as_s?) || return
-      if msg.method == "textDocument/didOpen"
-        alias_document(uri)
-        @vfs.remember_client_uri(uri)
-      end
+      alias_document(uri)
+      @vfs.remember_client_uri(uri) if msg.method == "textDocument/didOpen"
       canonical = @vfs.canonical_uri(uri)
       doc["uri"] = JSON::Any.new(canonical) unless canonical == uri
     end
