@@ -565,7 +565,7 @@ describe Lower do
   end
 
   it "recovers declarations from half-typed code" do
-    ["x.", "if x", "y = "].each do |broken|
+    ["x.", "if x"].each do |broken|
       t = items_of("module M\n  class A < B\n    def foo\n      #{broken}\n    end\n    def bar; end\n  end\n  def baz; end\nend\n")
       t.recovered.should be_true
       m = t.items[0]
@@ -576,6 +576,15 @@ describe Lower do
       names.should contain("foo")
       names.should contain("bar")
     end
+
+    # Half-typed `y = ` before `end` stays contained because `end` is reserved,
+    # keeping `M` and `A` intact without error recovery.
+    t = items_of("module M\n  class A < B\n    def foo\n      y = \n    end\n    def bar; end\n  end\n  def baz; end\nend\n")
+    t.recovered.should be_false
+    m = t.items[0]
+    {m.kind, m.name}.should eq({ItemKind::Module, "M"})
+    m.children.map(&.name).should eq ["A", "baz"]
+    m.children[0].children.map(&.name).should eq ["foo", "bar"]
   end
 
   it "records declaration-level MacroCalls with call metadata" do

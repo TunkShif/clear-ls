@@ -212,21 +212,29 @@ describe "Macros::Expander binding" do
   end
 
   it "fails closed when call arguments contain parse errors" do
-    f1 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(as: 3)", "parse error in call arguments"
+    f1 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(1 +)", "parse error in call arguments"
     f1.in_caller.should be_true
 
     f2 = expect_failure "module Di\n  macro provide(*deps, as name = nil, &block)\n{{deps.size}}\n  end\nend",
-      "Di.provide(as: :primary) { |x| x }", "parse error in call arguments"
+      "Di.provide(1 +) { |x| x }", "parse error in call arguments"
     f2.in_caller.should be_true
 
-    f3 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m as: 3", "parse error in call arguments"
+    f3 = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m 1 +", "parse error in call arguments"
     f3.in_caller.should be_true
 
-    f4 = expect_failure "module Di\n  macro [](*args)\n{{args.size}}\n  end\nend", "Di[as: 3]", "parse error in call arguments"
+    f4 = expect_failure "module Di\n  macro [](*args)\n{{args.size}}\n  end\nend", "Di[1 +]", "parse error in call arguments"
     f4.in_caller.should be_true
 
     # A parse error isolated inside the block body must not reject valid call arguments.
     expect_expansion "macro m(a, &block)\n{{a}}\nend", "m(1) { if }", "1"
+  end
+
+  it "binds keyword-named arguments like as: in macro calls" do
+    f = expect_failure "macro m(*deps)\n{{deps.size}}\nend", "m(as: 3)", "no parameter named 'as'"
+    f.in_caller.should be_true
+
+    expect_expansion "module Di\n  macro provide(*deps, as name = nil, &block)\n{{deps.size}}|{{name}}\n  end\nend",
+      "Di.provide(as: :primary) { |x| x }", "0|:primary"
   end
 
   it "treats identifier args as calls unless host.local? says otherwise" do

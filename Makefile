@@ -31,7 +31,7 @@ TREE_SITTER_REV ?= v0.26.9
 # of a local clone, e.g.
 #   make grammar-update GRAMMAR_REPO=/path/to/tree-sitter-crystal
 GRAMMAR_REPO ?= https://github.com/TunkShif/tree-sitter-crystal
-GRAMMAR_REV ?= 32319fe3d58d67ea83b98b7f46fa831aa4b4757f
+GRAMMAR_REV ?= 9edc7d27b33500913d457d700d7b92213f982499
 
 ROOT := $(abspath .)
 VENDOR := $(ROOT)/vendor
@@ -181,7 +181,7 @@ bin/probes/%: tools/probes/%.cr $(wildcard tools/probes/support/*.cr) $(DEP_FILE
 # Copies each fixture project to a temp dir and drives the release binary
 # from headless Neovim; prints results for review (no assertions).
 NVIM ?= nvim
-NVIM_CHECKS ?= smoke calls chains compiler workspace cache editing snippets multiroot navigation annotations ffi facts factbodies macros constants constructors macrocalls
+NVIM_CHECKS ?= smoke calls chains compiler workspace cache editing snippets multiroot navigation annotations ffi facts factbodies macros constants constructors macrocalls recovery
 
 nvim-check: release
 	@for c in $(NVIM_CHECKS); do echo "== $$c"; tools/nvim/run.sh $$c || exit 1; done

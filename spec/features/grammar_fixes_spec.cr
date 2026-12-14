@@ -247,3 +247,273 @@ describe "trailing comma after a parenless call" do
     end
   end
 end
+
+private def decode_tokens(data : Array(JSON::Any)) : Array({Int32, Int32, Int32, Int32, Int32})
+  line = col = 0
+  data.map(&.as_i).each_slice(5).map do |(dl, dc, len, t, m)|
+    line += dl
+    col = dl == 0 ? col + dc : dc
+    {line, col, len, t, m}
+  end.to_a
+end
+
+describe "keyword named call arguments and keyword type declarations" do
+  it "parses keyword named args (if:, unless:, with:) cleanly without breaking regexes or following defs" do
+    src = <<-'CR'
+      class SaveUser
+        def self.before_save(**opts, &block)
+        end
+
+        def self.validate_format_of(field, **opts)
+        end
+
+        before_save(if: nil, unless: nil) do
+          x = 1
+        end
+
+        validate_format_of(:color, with: /\A#[0-9a-fA-F]{6}\z/)
+
+        def after_method : Int32
+          1
+        end
+      end
+
+      def run(s : SaveUser)
+        r = s.after_method
+      end
+      CR
+    tree = Syntax::Parser.new.parse(src)
+    tree.root.has_error?.should be_false
+    items = Items::Lower.lower(tree)
+    items.recovered.should be_false
+    save_user = items.items.find! { |i| i.name == "SaveUser" }
+    save_user.children.select(&.kind.def?).map(&.name).should eq ["before_save", "validate_format_of", "after_method"]
+
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover("src/app.cr", "r = ").not_nil!.should start_with("```crystal\nr : Int32\n```")
+    end
+  end
+
+  it "exposes clean keyword var names from TypeDeclaration in macros without trailing colons" do
+    src = <<-CR
+      macro kw_fields(*props)
+        {% for p in props %}
+          def {{p.var}} : {{p.type}}
+            raise "x"
+          end
+        {% end %}
+      end
+
+      class ZoneTransition
+        kw_fields when : Int64, end : Int32
+      end
+
+      def run(z : ZoneTransition)
+        a = z.when
+        b = z.end
+      end
+      CR
+    tree = Syntax::Parser.new.parse(src)
+    tree.root.has_error?.should be_false
+
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int64\n```")
+      c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Int32\n```")
+    end
+  end
+end
+
+describe "half-typed assignment before block end or clause keyword" do
+  it "keeps block param inlay hints and semantic tokens across u.foo = edits" do
+    clean_src = <<-CR
+      class User
+        property foo : String = ""
+      end
+
+      def produce(& : String ->)
+        yield "hi"
+      end
+
+      def run
+        produce do |x|
+          u = User.new
+          u.foo = "ok"
+        end
+      end
+      CR
+    broken_src = clean_src.sub(%{u.foo = "ok"}, "u.foo =")
+
+    with_client({"src/app.cr" => clean_src}, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      x_line = clean_src.lines.index! { |l| l.includes?("produce do |x|") }
+      u_line = clean_src.lines.index! { |l| l.includes?("u = User.new") }
+
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 20, character: 0}}}).as_a
+      hints.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }.should contain({x_line, ": String"})
+
+      toks = decode_tokens(c.request("textDocument/semanticTokens/full", {textDocument: {uri: u}})["data"].as_a)
+      toks.should_not be_empty
+
+      c.notify("textDocument/didChange", {
+        textDocument:   {uri: u, version: 2},
+        contentChanges: [{text: broken_src}],
+      })
+
+      hints2 = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 20, character: 0}}}).as_a
+      hints2.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }.should contain({x_line, ": String"})
+
+      toks2 = decode_tokens(c.request("textDocument/semanticTokens/full", {textDocument: {uri: u}})["data"].as_a)
+      toks2.any? { |t| t[0] == x_line }.should be_true
+      toks2.any? { |t| t[0] == u_line }.should be_true
+    end
+  end
+
+  it "keeps elsif branches intact after half-typed assignment" do
+    src = <<-CR
+      def check(a : Bool, b : Bool)
+        if a
+          y =
+        elsif b
+          z = 1
+        end
+      end
+      CR
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover("src/app.cr", "z = ").not_nil!.should start_with("```crystal\nz : Int32\n```")
+    end
+  end
+end
+
+describe "declarations as macro call arguments" do
+  it "keeps enclosed and following methods and passes Def metadata to the macro" do
+    src = <<-CR
+      macro memoize(method)
+        def {{method.name}} : {{method.return_type}}
+          {{method.body}}
+        end
+      end
+
+      class Service
+        memoize def foo : Int32
+          1
+        end
+
+        private memoize def secret(x : Int32) : String
+          "s"
+        end
+
+        def bar : String
+          "hi"
+        end
+      end
+
+      def use(s : Service)
+        a = s.foo
+        b = s.bar
+      end
+      CR
+    tree = Syntax::Parser.new.parse(src)
+    tree.root.has_error?.should be_false
+    items = Items::Lower.lower(tree)
+    items.items.map(&.name).should eq ["memoize", "Service", "use"]
+    service_item = items.items.find! { |i| i.name == "Service" }
+    service_item.children.select(&.kind.def?).map(&.name).should eq ["bar"]
+
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      syms = c.request("textDocument/documentSymbol", {textDocument: {uri: u}}).as_a
+      srv = syms.find! { |s| s["name"] == "Service" }
+      srv_children = srv["children"].as_a.map(&.["name"].as_s)
+      srv_children.should contain("foo")
+      srv_children.should contain("secret")
+      srv_children.should contain("bar")
+      c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
+      c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : String\n```")
+    end
+  end
+end
+
+describe "empty and half-typed collection literals" do
+  it "keeps class structure and infers empty Hash/Array without swallowing following defs" do
+    ["{}", "[]"].each do |lit|
+      expected = lit == "{}" ? "Hash(?, ?)" : "Array(?)"
+      src = <<-CR
+        class A
+          def m
+            e = #{lit}
+          end
+
+          def n
+            b = 2
+          end
+        end
+        CR
+      tree = Syntax::Parser.new.parse(src)
+      tree.root.has_error?.should be_false
+
+      with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+        u = c.open("src/app.cr")
+        syms = c.request("textDocument/documentSymbol", {textDocument: {uri: u}}).as_a
+        klass = syms.find! { |s| s["name"] == "A" }
+        klass["children"].as_a.map(&.["name"].as_s).should eq ["m", "n"]
+        c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Int32\n```")
+        c.hover("src/app.cr", "e = ").not_nil!.should start_with("```crystal\ne : #{expected}\n```")
+        c.hover("src/app.cr", "def m", shift: 4).not_nil!.should contain("→ `#{expected}` (inferred)")
+      end
+    end
+  end
+
+  it "does not steal the next line's RHS for top-level empty {} or []" do
+    ["{}", "[]"].each do |lit|
+      expected = lit == "{}" ? "Hash(?, ?)" : "Array(?)"
+      src = <<-CR
+        x = 1
+        e = #{lit}
+        y = x
+        CR
+      with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+        c.open("src/app.cr")
+        e_hover = c.hover("src/app.cr", "e = ").not_nil!
+        e_hover.should start_with("```crystal\ne : #{expected}\n```")
+        e_hover.should_not contain("Int32")
+        c.hover("src/app.cr", "y = ").not_nil!.should start_with("```crystal\ny : Int32\n```")
+      end
+    end
+  end
+
+  it "keeps surrounding defs and following statements intact for half-typed of clauses" do
+    [
+      "{} of",
+      "{} of String",
+      "{} of String =>",
+      "[] of",
+    ].each do |lit|
+      src = <<-CR
+        class A
+          def m
+            e = #{lit}
+            a = 1
+          end
+
+          def n
+            b = 2
+          end
+        end
+        CR
+      with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+        u = c.open("src/app.cr")
+        syms = c.request("textDocument/documentSymbol", {textDocument: {uri: u}}).as_a
+        klass = syms.find! { |s| s["name"] == "A" }
+        klass["children"].as_a.map(&.["name"].as_s).should eq ["m", "n"]
+        c.hover("src/app.cr", "a = ").not_nil!.should start_with("```crystal\na : Int32\n```")
+        c.hover("src/app.cr", "b = ").not_nil!.should start_with("```crystal\nb : Int32\n```")
+        if lit == "{} of String =>"
+          c.hover("src/app.cr", "e = ").not_nil!.should start_with("```crystal\ne : Hash(String, ?)\n```")
+        end
+      end
+    end
+  end
+end

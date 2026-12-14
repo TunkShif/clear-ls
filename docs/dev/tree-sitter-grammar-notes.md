@@ -6,8 +6,11 @@ Grammar: clear-ls's own `tree-sitter-crystal`: upstream
 (`GRAMMAR_REPO`, `GRAMMAR_REV`). Tree-sitter CLI and runtime 0.26.9.
 `GRAMMAR_REPO` is the fork,
 [TunkShif/tree-sitter-crystal](https://github.com/TunkShif/tree-sitter-crystal)
-(`main`: upstream plus clear-ls's commits; the Phase 19 commits were
-consolidated there as `32319fe`).
+(`main`: upstream plus clear-ls's commits; consolidated at `32319fe` in
+Phase 19 and updated to `9edc7d2` with systemic scanner lookahead for
+keyword named arguments and keyword type declarations, reserved
+block/clause keywords, declarations as macro call arguments, and
+tolerant empty/half-typed collection literals).
 
 ## Changing the grammar
 
@@ -55,9 +58,8 @@ What fails today (the deferred list C of Phase 19 in
 | Construct | Example | Why deferred |
 |---|---|---|
 | Escaped macro tag with a nested macro expression (C3) | `\{% if Int{{n}} == LibGMP::SI %}` (`big/big_int.cr`, the one stdlib failure) | `\{%` is literal text to Crystal's macro lexer, but the grammar reads `{%` as a macro statement; a scanner try (consume `\{%` as content) broke the corpus's "escaped macro expression" tree and still left the `{% end %}` pairs unbalanced. Needs a model of escaped tags in the macro grammar |
-| Keywords as names outside accessors (C5) | `def select`, `x.end`, named args `begin:` | upstream #132's scanner route; A3 covers `getter begin : T`. No failing file in the stdlib or external set |
-| Error recovery for half-typed code (C6) | `@[` alone, `@[JSON::` eating the next `def`, unclosed `def foo(` | recovery tuning; clear-ls works around (below) |
-| Command-style macro call taking `def` | `memoize def foo(x : Int32); x; end` | `def` parses as `(call (identifier "def") ...)` rather than `method_def` (`test/corpus/todo.txt:70-79`), and `memoize(def ...)` fails to parse |
+| Keywords as names — remaining minor edge cases (C5) | Scanner lookahead now handles keyword named arguments (`if:`, `unless:`, `with:`, …), keyword `type_declaration` names (`when : T`, `end : T`), and keyword method/property names | Remaining edge cases (if any) are minor; no failing file in the stdlib or external set |
+| Error recovery for half-typed code — deferred items (C6) | `@[` alone, `@[JSON::`, unclosed `e = {` without `}`, `when`/`rescue`/`ensure` reservation | `end`/`else`/`elsif`/`in`/`then` reservation (`#28`), unclosed `def foo(`, and empty/half-typed `{}`/`[]`/`of` (`#23`) are fixed; `when` conflicts with stdlib `type_guess_visitor.cr` and `rescue`/`ensure` are external scanner tokens, deferred to a follow-up |
 
 Not grammar bugs (the compiler rejects them too): mixed hash/named-tuple
 keys `{1 => 2, b: 3}` (C1), `{{` as two tuple braces (C2),
@@ -70,8 +72,9 @@ Observed on half-typed code inside `class A … end` with a following
 
 | Input inside `def foo` | Result |
 |---|---|
-| `x.` / `if x` / `y = ` | Both defs survive, but the enclosing `class_def` degrades to an `ERROR` node containing `(constant)` and the `method_def`s. |
-| Unclosed `def foo(` | `MISSING ")"`; following lines are absorbed as parameters/body, and `def bar` is lost. |
+| `x.` / `if x` | Both defs survive, but the enclosing `class_def` degrades to an `ERROR` node containing `(constant)` and the `method_def`s. |
+| `y = ` | `class_def` and enclosing `module_def` stay intact (`recovered = false`); `end` is reserved so the error stays local. |
+| Unclosed `def foo(` | `class_def` stays intact; `(ERROR)` stays inside `foo` and following `def bar` survives as a sibling `method_def`. |
 
 Item lowering must therefore recognise declarations inside `ERROR` nodes
 (e.g. `ERROR` starting with `class`/`module` keyword + `constant`), and use
@@ -110,9 +113,6 @@ grammar". Upstream PRs are not offered for now.
 - `&.[i]` and `&.pos[i]?` parse as an `implicit_object_call` wrapping an
   `index_call` (with the `pos` call as its receiver); body lowering makes
   the `index_call` itself the implicit object call (`[]` / `[]?`).
-
-- Keyword accessor names (`getter begin : T`) arrive as one `var` token
-  `begin : ` (keyword and separator); lowering trims it.
 
 - `heredoc_body` sits in `extras` after the line containing
   `heredoc_start`; `Syntax.heredoc_body_for` pairs the `k`-th start on a

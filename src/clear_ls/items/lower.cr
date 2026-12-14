@@ -677,7 +677,7 @@ module ClearLS::Items
         args.each do |arg|
           name_node, type, default = accessor_target(arg)
           next unless name_node
-          name, name_range = name_of(name_node)
+          name, name_range = name_node.text, name_node.range
           name = name_node.kind.string_node? ? string_value(name_node) : name.lchop(':')
           receiver = class_level ? "self" : nil
           if spec[:getter]
@@ -727,15 +727,6 @@ module ClearLS::Items
     end
 
     # `getter x`, `getter x : T`, `getter x = v`, `getter x : T = v`, `getter :x`.
-    # Text and range of an accessor's name node. A keyword name (`getter
-    # begin : B`) is one grammar token with its ` : ` separator; drop it.
-    private def name_of(node : Syntax::Node) : {String, TextRange}
-      text = node.text
-      return {text, node.range} unless node.kind.identifier? && text.ends_with?(' ') && text.includes?(':')
-      name = text[/\A[a-z_]+/]? || text
-      {name, TextRange.new(node.start_byte, node.start_byte + name.bytesize.to_u32)}
-    end
-
     private def accessor_target(arg : Syntax::Node) : {Syntax::Node?, String?, String?}
       case arg.kind
       when .identifier?, .symbol_node?, .string_node?
@@ -758,7 +749,7 @@ module ClearLS::Items
       fields.each do |f|
         name_node2, type, default = accessor_target(f)
         next unless name_node2
-        name, name_range2 = name_of(name_node2)
+        name, name_range2 = name_node2.text, name_node2.range
         params << Param.new(ParamKind::Positional, name, nil, type, default, f.range)
         sig = Signature.new([] of Param, type, [] of String, nil, false, false, nil)
         rec.children << Item.new(ItemKind::Def, name, f.range, name_range2, origin: Origin::Macro, signature: sig, order: child_order)
