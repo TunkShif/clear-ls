@@ -11,6 +11,7 @@ describe Settings do
     s.float("budgets.references").should eq 5.0
     s.int("budgets.maxExpansions").should eq 50_000
     s.float("budgets.macroExpansion").should eq 30.0
+    s.int("inlayHints.maxTypeLength").should eq 30
     s.string?("compiler.path").should be_nil
     changed = s.apply(JSON.parse(%({"compiler": {"enabled": false, "path": "/x/crystal"}, "budgets": {"references": 2}})))
     changed.sort.should eq ["budgets.references", "compiler.enabled", "compiler.path"]
@@ -74,6 +75,8 @@ describe "inlay hint settings" do
       c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {returnTypes: false, blockParams: false}}}})
       hints.call.should eq [": Int32"]
       c.server_messages("workspace/inlayHint/refresh").size.should eq 1
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {maxTypeLength: 10}}}})
+      c.server_messages("workspace/inlayHint/refresh").size.should eq 2
       c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {enabled: false}}}})
       hints.call.should be_empty
     ensure

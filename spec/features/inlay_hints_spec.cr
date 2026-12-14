@@ -238,3 +238,65 @@ describe "ivar declaration hints" do
     end
   end
 end
+
+describe "capping long inlay hint labels" do
+  src = <<-CR
+    class VeryLongFirstComponent
+    end
+
+    class VeryLongSecondComponent
+    end
+
+    alias ShortPair = VeryLongFirstComponent | VeryLongSecondComponent
+
+    def make_union(flag : Bool)
+      flag ? VeryLongFirstComponent.new : VeryLongSecondComponent.new
+    end
+
+    def pair_as_alias(flag : Bool) : ShortPair
+      flag ? VeryLongFirstComponent.new : VeryLongSecondComponent.new
+    end
+
+    class Boxed
+      property items = [VeryLongFirstComponent.new, VeryLongSecondComponent.new]
+    end
+
+    def run(flag : Bool)
+      u = make_union(flag)
+      short = pair_as_alias(flag)
+      arr = [VeryLongFirstComponent.new, VeryLongSecondComponent.new]
+      arr.each { |elem| elem }
+      {u, short, arr}
+    end
+    CR
+
+  it "caps local, block param, return, and ivar hints while keeping full hover and maxTypeLength 0" do
+    with_client({"src/cap.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/cap.cr")
+      hints = -> {
+        c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 30, character: 0}}})
+          .as_a.map { |h| {h["position"]["line"].as_i + 1, h["label"].as_s} }
+      }
+      capped = hints.call
+      capped.should contain({9, " : VeryLongSecondComponent | ..."})
+      capped.should contain({18, " : Array(VeryLongSecondComponent | ...)"})
+      capped.should contain({22, ": VeryLongSecondComponent | ..."})
+      # Alias display applies before capping: ShortPair fits under 30 chars.
+      capped.should contain({23, ": ShortPair"})
+      capped.should contain({24, ": Array(VeryLongSecondComponent | ...)"})
+      capped.should contain({25, ": VeryLongSecondComponent | ..."})
+
+      # Hover always shows the full uncapped type.
+      c.hover!("src/cap.cr", "u = make_union").should contain "u : VeryLongSecondComponent | VeryLongFirstComponent"
+
+      # maxTypeLength = 0 disables capping.
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {maxTypeLength: 0}}}})
+      full = hints.call
+      full.should contain({9, " : VeryLongSecondComponent | VeryLongFirstComponent"})
+      full.should contain({18, " : Array(VeryLongSecondComponent | VeryLongFirstComponent)"})
+      full.should contain({22, ": VeryLongSecondComponent | VeryLongFirstComponent"})
+      full.should contain({24, ": Array(VeryLongSecondComponent | VeryLongFirstComponent)"})
+      full.should contain({25, ": VeryLongSecondComponent | VeryLongFirstComponent"})
+    end
+  end
+end

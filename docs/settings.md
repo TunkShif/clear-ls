@@ -51,6 +51,7 @@ and wrong types are logged and ignored. Settings marked *restart* are read once,
 | `inlayHints.aliases` | bool | `true` | Spell types written as an alias with its name (`alias Id = Int32 \| String`: `x : Id`, `xs : Array(Id)`, `xs.first : Id`), in hints and hover; hover adds the expansion. A value that mixes the alias with the plain type shows the expansion. False always shows the expansion (as the compiler does). |
 | `inlayHints.returnTypes` | bool | `true` | Inferred return type after the parameter list of defs written without one. |
 | `inlayHints.ivars` | bool | `true` | Type after an instance or class variable declared without one: accessor macros (`property name = "x"` → `name : String`), `record` fields, `@x = 1` in a type body. |
+| `inlayHints.maxTypeLength` | int | `30` | Maximum length of an inlay hint's type text before truncating with `...` (0: no limit). Hover keeps the full type. |
 
 ## `completion`
 
