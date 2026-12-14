@@ -300,6 +300,15 @@ module ClearLS::IDE
       node.kind.method_def? || node.kind.abstract_method_def?
     end
 
+    def ivar_type(owner : Semantics::TypeId?, name : String, class_var : Bool, ctx : Types::DefContext) : Types::TyId
+      Types::Infer.ivar_type(@def_map, @table, owner, name, class_var, ctx,
+        summaries: @summaries,
+        source_loader: ->(site : Semantics::Site) { def_node(site) },
+        macro_expander: ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
+          expand_macro(site, call, file, locals, scope)
+        end)
+    end
+
     def self_type(ns : Semantics::TypeId) : Types::TyId
       return @table.unknown if ns == Semantics::DefMap::PROGRAM
       info = @def_map[ns]

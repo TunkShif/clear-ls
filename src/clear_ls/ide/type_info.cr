@@ -196,7 +196,7 @@ module ClearLS::IDE
       ns = map.namespace_at(@state.id, offset)
       owner = ns == Semantics::DefMap::PROGRAM ? nil : ns
       ctx = Types::DefContext.new(ns, @typing.self_type(ns), owner.try { |o| map[o].type_params } || [] of String)
-      t = Types::Infer.ivar_type(map, table, owner, node.text, node.kind.class_var?, ctx)
+      t = @typing.ivar_type(owner, node.text, node.kind.class_var?, ctx)
       if table.unknown?(t) && (hit = @typing.infer_at(@state, @bodies, offset))
         body, inf = hit
         body.exprs.each do |e|
@@ -412,7 +412,7 @@ the current instance"
       class_level = !sig.receiver.nil?
       ivar = (class_level ? "@@" : "@") + item.name.rchop('=').rstrip("?!")
       ctx = Types::DefContext.new(ns, @typing.self_type(ns), @typing.def_map[ns].type_params)
-      t = Types::Infer.ivar_type(@typing.def_map, table, ns, ivar, class_level, ctx)
+      t = @typing.ivar_type(ns, ivar, class_level, ctx)
       return sig if table.unknown?(t)
       if item.name.ends_with?('=')
         params = sig.params.map { |p| p.restriction ? p : p.copy_with(restriction: table.to_s(t)) }
@@ -739,7 +739,7 @@ class method: `self` is `" << owner << ".class`"
           next unless range.touches?(anchor) && !typed_after?(anchor)
           cvar = item.kind.class_var?
           ctx = Types::DefContext.new(owner, @typing.self_type(owner), info.type_params)
-          t = Types::Infer.ivar_type(map, table, owner, item.name, cvar, ctx)
+          t = @typing.ivar_type(owner, item.name, cvar, ctx)
           next if table.unknown?(t)
           hints << InlayHint.new(anchor, " : #{table.to_s(t)}", :type)
         end

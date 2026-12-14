@@ -53,6 +53,7 @@ module ClearLS::Types
     # Loads a def's source (body lowering for yield summaries). Provided by
     # the caller; returns nil when the file cannot be read.
     alias SourceLoader = Proc(Semantics::Site, Syntax::Node?)
+    alias MacroExpander = Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), TyId, String?)
     property source_loader : SourceLoader? = nil
     # Remaining depth for nested summaries (yield types of called methods).
     property summary_depth = 1
@@ -73,7 +74,7 @@ module ClearLS::Types
     # CST node, caller file, caller local names, caller ns) → expansion
     # text, or nil on failure. Owned by `IDE::Typing` (caches, file
     # access); nil disables expansion.
-    property macro_expander : Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), TyId, String?)? = nil
+    property macro_expander : MacroExpander? = nil
 
     @env = {} of HIR::BindingId => TyId
 
@@ -1402,14 +1403,30 @@ module ClearLS::Types
     # Declared ivar type from the owner and its ancestors: `@x : T`,
     # accessor macros, `def initialize(@x : T)`.
     private def ivar_type(name : String, class_var : Bool) : TyId
-      @ivar_cache[name] ||= Infer.ivar_type(map, @table, owner_type_id, name, class_var, @ctx)
+      @ivar_cache[name] ||= lookup_ivar_type(owner_type_id, name, class_var)
+    end
+
+    private def lookup_ivar_type(owner : Semantics::TypeId?, name : String, class_var : Bool) : TyId
+      Infer.ivar_type(map, @table, owner, name, class_var, @ctx,
+        summaries: @summaries, source_loader: @source_loader, macro_expander: @macro_expander)
     end
 
     private def owner_type_id : Semantics::TypeId?
       @ctx.ns == Semantics::DefMap::PROGRAM ? nil : @ctx.ns
     end
 
-    def self.ivar_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId?, name : String, class_var : Bool, ctx : DefContext) : TyId
+    def self.ivar_type(
+      map : Semantics::DefMap,
+      table : TypeTable,
+      owner : Semantics::TypeId?,
+      name : String,
+      class_var : Bool,
+      ctx : DefContext,
+      *,
+      summaries : Summaries? = nil,
+      source_loader : SourceLoader? = nil,
+      macro_expander : MacroExpander? = nil,
+    ) : TyId
       return table.unknown unless owner
       kind = class_var ? Items::ItemKind::ClassVar : Items::ItemKind::InstanceVar
       map.ancestors(owner).each do |anc|
@@ -1427,8 +1444,13 @@ module ClearLS::Types
               next
             end
             if d = site.item.detail
-              t = TypeExprParser.parse(d, table, anc, info.type_params)
-              t = value_text_type(d, table, anc) if table.unknown?(t)
+              t = if site.item.initializer?
+                    v = value_text_type(d, table, anc)
+                    table.unknown?(v) ? ivar_init_expr_type(site, d, map, table, anc, class_var, summaries, source_loader, macro_expander) : v
+                  else
+                    v = TypeExprParser.parse(d, table, anc, info.type_params)
+                    table.unknown?(v) ? value_text_type(d, table, anc) : v
+                  end
               types << t unless table.unknown?(t)
             end
           end
@@ -1449,6 +1471,62 @@ module ClearLS::Types
         end
       end
       table.unknown
+    end
+
+    # Infers a class-level `@x = expr` / `@@x = expr` or untyped accessor /
+    # `record` default through `Summaries#ivar_init`, matching `const_expr_type`.
+    # Class-body `@x = expr` and `property`/`getter` defaults evaluate with
+    # metaclass `self` (as in Crystal and `Typing#run`'s `type_body_self`);
+    # built-in `record` field defaults evaluate in `initialize` with instance `self`.
+    private def self.ivar_init_expr_type(
+      site : Semantics::Site,
+      text : String,
+      map : Semantics::DefMap,
+      table : TypeTable,
+      anc : Semantics::TypeId,
+      class_var : Bool,
+      summaries : Summaries?,
+      source_loader : SourceLoader?,
+      macro_expander : MacroExpander?,
+    ) : TyId
+      return literal_expr_type(text, table, anc) unless summaries
+      return table.unknown if text.bytesize > MAX_CONST_BYTES
+      info = map[anc]
+      inst_t = table.named(anc, info.type_params.map { |p| table.type_param(p) })
+      self_t = record_initializer?(site, info, class_var) ? inst_t : table.metaclass(inst_t)
+      summaries.ivar_init(site, self_t) do
+        rhs, tree = parse_initializer_rhs(text)
+        next nil unless rhs && tree
+        ctx = DefContext.new(anc, self_t, info.type_params)
+        inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, table)
+        inner.source_loader = source_loader
+        inner.summaries = summaries
+        inner.summarising = true
+        inner.macro_expander = macro_expander
+        inner.file = site.file
+        inner.with_tree(tree).run
+        Summaries::Summary.new(inner.return_type, [] of TyId)
+      end.returns.tap { |t| return table.unknown if t == table.pending }
+    end
+
+    private def self.record_initializer?(site : Semantics::Site, info : Semantics::TypeInfo, class_var : Bool) : Bool
+      return false if class_var
+      return false unless builtin_macro_item?(site.item)
+      info.sites.any? { |s| builtin_macro_item?(s.item) && s.item.kind.struct? }
+    end
+
+    private def self.builtin_macro_item?(item : Items::Item) : Bool
+      item.origin.macro? && !item.exact_source? && item.expansion.nil?
+    end
+
+    private def self.parse_initializer_rhs(text : String) : {Syntax::Node?, Syntax::Tree?}
+      parser = Syntax::Parser.new
+      {"__v = (#{text})", "__v = #{text}"}.each do |src|
+        tree = parser.parse(src)
+        rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs))
+        return {rhs, tree} if rhs && !rhs.has_error?
+      end
+      {nil, nil}
     end
 
     # Type of an undeclared ivar from its `@x = v` assignments in defs
@@ -2048,7 +2126,7 @@ module ClearLS::Types
       # `obj.@x`: the receiver's ivar.
       if name.starts_with?('@') && recv_t
         ivar_owner = @table[recv_t].def_id
-        return ivar_owner && @table[recv_t].kind.named? ? Infer.ivar_type(map, @table, ivar_owner, name, false, @ctx) : @table.unknown
+        return ivar_owner && @table[recv_t].kind.named? ? lookup_ivar_type(ivar_owner, name, false) : @table.unknown
       end
 
       recv_t ||= implicit_receiver(e)
@@ -2730,7 +2808,7 @@ module ClearLS::Types
       return nil unless mm.item.origin.macro?
       target = mm.item.detail || return nil
       ty = if target.matches?(/\A@\w+\z/)
-             Subst.apply(@table, Infer.ivar_type(map, @table, def_id, target, false, @ctx), generic_bindings(def_id, t.args))
+             Subst.apply(@table, lookup_ivar_type(def_id, target, false), generic_bindings(def_id, t.args))
            elsif m = target.match(/\A(?:self\.)?([a-z_]\w*[?!]?)\z/)
              call_return(recv, m[1], [] of TyId, nil)
            end
@@ -3163,7 +3241,7 @@ module ClearLS::Types
         # yielded defs have real bodies to summarise).
         if item.origin.macro? && !item.exact_source? && item.expansion.nil? && sig.params.empty? && item.name[0].letter?
           ivar = (sig.receiver ? "@@" : "@") + item.name.rstrip("?!")
-          t = Infer.ivar_type(map, @table, m.owner, ivar, !sig.receiver.nil?, @ctx)
+          t = lookup_ivar_type(m.owner, ivar, !sig.receiver.nil?)
           return Subst.apply(@table, t, m.bindings) unless @table.unknown?(t)
         end
         # `def self.new` returns what its body does (`"custom"`). Bodies

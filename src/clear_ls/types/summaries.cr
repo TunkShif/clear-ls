@@ -36,6 +36,13 @@ module ClearLS::Types
     # expand to a top-level `private macro` that differs per file.
     alias EKey = {UInt64, Int32, Int32, Array(Int32), Int32}
 
+    # Summary of a class-level ivar/cvar initializer expression (`@x = expr`,
+    # untyped accessor/record defaults). Keyed separately from defs so
+    # generated accessors sharing `range.start` do not collide.
+    private record InitKey, file : Int32, start : UInt32, name_start : UInt32, rev : UInt64, self_t : Int32
+
+    alias AnyKey = Key | EKey | InitKey
+
     # Nesting depth of summaries being computed at once. Results are
     # cached, so depth bounds stack use rather than total work.
     MAX_DEPTH = 12
@@ -50,9 +57,9 @@ module ClearLS::Types
     getter hits = 0
     # Summaries recomputed later because a cut or budget made them partial.
     getter uncached = 0
-    @cache = {} of Key | EKey => Summary
+    @cache = {} of AnyKey => Summary
     # Summaries being computed, outermost first.
-    @stack = [] of Key | EKey
+    @stack = [] of AnyKey
     # Lowest stack level a recursion cut referred to while computing the
     # current summary.
     @lowest_cut = Int32::MAX
@@ -100,9 +107,18 @@ module ClearLS::Types
       compute({text_hash, ns, self_t.value, args.map(&.value), file_id}) { yield }
     end
 
+    # Summary of a class-level ivar/cvar initializer expression (`@x = expr`,
+    # untyped accessor/record defaults). Keyed separately from defs so
+    # generated accessors sharing `range.start` do not collide, and cycle-cut
+    # via `@stack`.
+    def ivar_init(site : Semantics::Site, self_t : TyId, & : -> Summary?) : Summary
+      rev = @revision_of.try(&.call(site.file)) || 0_u64
+      compute(InitKey.new(site.file.value.to_i32, site.item.range.start, site.item.name_range.start, rev, self_t.value)) { yield }
+    end
+
     # Cached, cycle-cut, budgeted summary computation shared by `get`
-    # (def shapes) and `expansion` (macro expansion texts).
-    private def compute(k : Key | EKey, & : -> Summary?) : Summary
+    # (def shapes), `expansion` (macro expansion texts), and `ivar_init`.
+    private def compute(k : AnyKey, & : -> Summary?) : Summary
       if cached = @cache[k]?
         @hits += 1
         return cached
