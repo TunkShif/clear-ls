@@ -10,15 +10,133 @@ module ClearLS::IDE
   # One `Typing` per (DefMap generation): the TypeTable and caches are
   # rebuilt when declarations change.
   class Typing
+    # Process-wide bounded LRU cache of parsed def-range CSTs, full trees,
+    # and closed-file source texts. View-independent, so every live `Typing`
+    # shares one bounded pool instead of duplicating stdlib/shard parses.
+    class SourceCache
+      MAX_TREES      = 256
+      MAX_FULL_TREES =   8
+      MAX_TEXTS      = 128
+
+      @trees = {} of {FileId, UInt64, TextRange} => Syntax::Tree
+      @full_trees = {} of FileId => Syntax::Tree
+      @texts = {} of FileId => String
+      @parser = Syntax::Parser.new
+      @max_trees : Int32
+      @max_full_trees : Int32
+      @max_texts : Int32
+
+      def initialize(@max_trees : Int32 = MAX_TREES, @max_full_trees : Int32 = MAX_FULL_TREES, @max_texts : Int32 = MAX_TEXTS)
+      end
+
+      def parse(src : String) : Syntax::Tree
+        @parser.parse(src)
+      end
+
+      def full_tree(file : FileId, vfs : VFS) : Syntax::Tree?
+        if state = vfs.file?(vfs.uri(file))
+          return state.tree
+        end
+        if cached = @full_trees.delete(file)
+          @full_trees[file] = cached
+          return cached
+        end
+        text = file_text(file, vfs) || return nil
+        tree = @parser.parse(text)
+        if @max_full_trees > 0
+          @full_trees.shift if @full_trees.size >= @max_full_trees
+          @full_trees[file] = tree
+        end
+        tree
+      end
+
+      def parsed_range(key : {FileId, UInt64, TextRange}, text : String) : Syntax::Tree
+        if cached = @trees.delete(key)
+          @trees[key] = cached
+          return cached
+        end
+        r = key[2]
+        tree = @parser.parse_ranges(text, [r])
+        if tree.has_error?
+          gaps = macro_blocks(tree.root)
+          (1..gaps.size).each do |n|
+            ranges = [] of TextRange
+            start = r.start
+            gaps.first(n).each do |g|
+              ranges << TextRange.new(start, g.start) if g.start > start
+              start = g.end
+            end
+            ranges << TextRange.new(start, r.end) if r.end > start
+            gapped = @parser.parse_ranges(text, ranges)
+            next if gapped.has_error?
+            tree = gapped
+            break
+          end
+        end
+        if @max_trees > 0
+          @trees.shift if @trees.size >= @max_trees
+          @trees[key] = tree
+        end
+        tree
+      end
+
+      def file_text(file : FileId, vfs : VFS) : String?
+        if cached = @texts.delete(file)
+          @texts[file] = cached
+          return cached
+        end
+        path = VFS.path_for(vfs.uri(file)) || return nil
+        return nil unless File.file?(path)
+        text = File.read(path)
+        if @max_texts > 0
+          @texts.shift if @texts.size >= @max_texts
+          @texts[file] = text
+        end
+        text
+      rescue IO::Error
+        nil
+      end
+
+      def evict_file(file : FileId) : Nil
+        @trees.reject! { |(fid, _, _), _| fid == file }
+        @full_trees.delete(file)
+        @texts.delete(file)
+      end
+
+      def memory_stats
+        texts_bytes = 0_i64
+        @texts.each_value { |t| texts_bytes += t.bytesize }
+        {
+          trees:       @trees.size,
+          full_trees:  @full_trees.size,
+          texts_count: @texts.size,
+          texts_bytes: texts_bytes,
+        }
+      end
+
+      # Outermost macro blocks and statements under *node*, in order.
+      # `{{ }}` stays: `Items::Lower` parses it as part of the text.
+      private def macro_blocks(node : Syntax::Node) : Array(TextRange)
+        found = [] of TextRange
+        node.walk do |n|
+          k = n.kind
+          if k.macro_if? || k.macro_unless? || k.macro_begin? || k.macro_for? || k.macro_statement? || k.macro_verbatim?
+            found << n.range
+            false
+          else
+            true
+          end
+        end
+        found
+      end
+    end
+
     getter table : Types::TypeTable
     getter def_map : Semantics::DefMap
+    getter sources : SourceCache
 
-    # Parsed def ranges (by file, open revision or 0, range) / file texts
-    # we looked into (bounded, FIFO).
     MAX_TREES   = 256
     MAX_RESULTS = 256
-    @trees = {} of {FileId, UInt64, TextRange} => Syntax::Tree
-    @parser = Syntax::Parser.new
     # By file, revision and body range (bounded LRU). Not the start alone:
     # a file body starts where its first item does, so a file opening with
     # `def` would share the def's entry.
@@ -29,7 +147,13 @@ module ClearLS::IDE
 
     getter crystal_version : String?
 
-    def initialize(@def_map : Semantics::DefMap, @vfs : VFS, @crystal_version : String? = nil, @max_results : Int32 = MAX_RESULTS)
+    def initialize(
+      @def_map : Semantics::DefMap,
+      @vfs : VFS,
+      @crystal_version : String? = nil,
+      @max_results : Int32 = MAX_RESULTS,
+      @sources : SourceCache = SourceCache.new,
+    )
       @table = Types::TypeTable.new(@def_map)
       @summaries = Types::Summaries.new(@table)
       vfs = @vfs
@@ -391,15 +515,7 @@ module ClearLS::IDE
 
     # The whole tree of *file* (open buffer, else the saved text).
     private def full_tree(file : FileId) : Syntax::Tree?
-      if state = @vfs.file?(@vfs.uri(file))
-        return state.tree
-      end
-      text = file_text(file) || return nil
-      key = {file, 0_u64, TextRange.new(0, text.bytesize.to_u32)}
-      @trees[key]? || begin
-        @trees.shift if @trees.size >= MAX_TREES
-        @trees[key] = @parser.parse(text)
-      end
+      @sources.full_tree(file, @vfs)
     end
 
     def def_node(site : Semantics::Site) : Syntax::Node?
@@ -474,7 +590,7 @@ module ClearLS::IDE
         io << "def " << (sig.receiver ? "self." : "") << head << '\n'
         io << body << "\nend\n"
       end
-      tree = @parser.parse(src)
+      tree = @sources.parse(src)
       return nil if tree.has_error?
       tree.root.named_children.first?
     end
@@ -489,51 +605,9 @@ module ClearLS::IDE
       nil
     end
 
-    # *key*'s range of *text*, parsed alone (cached). A def split by a
-    # nested macro block (`def f(a, {% if c %} @[A] {% end %} b)`) does not
-    # parse; it's reparsed with its first macro blocks left out, as
-    # `Items::Lower` does, using the fewest that give a clean parse. Later
-    # blocks stay: a body made of one `{% if %}` left out would be empty,
-    # so typed `Nil`.
+    # *key*'s range of *text*, parsed alone (cached in shared `SourceCache`).
     private def parsed_range(key : {FileId, UInt64, TextRange}, text : String) : Syntax::Tree
-      @trees[key]? || begin
-        r = key[2]
-        tree = @parser.parse_ranges(text, [r])
-        if tree.has_error?
-          gaps = macro_blocks(tree.root)
-          (1..gaps.size).each do |n|
-            ranges = [] of TextRange
-            start = r.start
-            gaps.first(n).each do |g|
-              ranges << TextRange.new(start, g.start) if g.start > start
-              start = g.end
-            end
-            ranges << TextRange.new(start, r.end) if r.end > start
-            gapped = @parser.parse_ranges(text, ranges)
-            next if gapped.has_error?
-            tree = gapped
-            break
-          end
-        end
-        @trees.shift if @trees.size >= MAX_TREES
-        @trees[key] = tree
-      end
-    end
-
-    # Outermost macro blocks and statements under *node*, in order.
-    # `{{ }}` stays: `Items::Lower` parses it as part of the text.
-    private def macro_blocks(node : Syntax::Node) : Array(TextRange)
-      found = [] of TextRange
-      node.walk do |n|
-        k = n.kind
-        if k.macro_if? || k.macro_unless? || k.macro_begin? || k.macro_for? || k.macro_statement? || k.macro_verbatim?
-          found << n.range
-          false
-        else
-          true
-        end
-      end
-      found
+      @sources.parsed_range(key, text)
     end
 
     # Block parameter names for a completion snippet of the def at
@@ -614,18 +688,13 @@ module ClearLS::IDE
           calls.each_value { |arr| call_facts_calls += arr.size }
         end
       end
-      texts_bytes = 0_i64
-      @texts.each_value { |t| texts_bytes += t.bytesize }
       {
         results_total:      @results.size,
         results_stale:      results_stale,
         call_facts_files:   @call_facts.size,
         call_facts_bodies:  call_facts_bodies,
         call_facts_calls:   call_facts_calls,
-        trees:              @trees.size,
         fact_nodes:         @fact_nodes.size,
-        texts_count:        @texts.size,
-        texts_bytes:        texts_bytes,
         expansions:         @expansions.size,
         summaries_cached:   @summaries.size,
         summaries_computed: @summaries.computed,
@@ -635,17 +704,8 @@ module ClearLS::IDE
       }
     end
 
-    @texts = {} of FileId => String
-
     private def file_text(file : FileId) : String?
-      @texts[file]? || begin
-        path = VFS.path_for(@vfs.uri(file)) || return nil
-        return nil unless File.file?(path)
-        @texts.shift if @texts.size >= MAX_TREES
-        @texts[file] = File.read(path)
-      end
-    rescue IO::Error
-      nil
+      @sources.file_text(file, @vfs)
     end
   end
 end

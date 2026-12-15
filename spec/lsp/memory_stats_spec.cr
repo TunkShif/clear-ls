@@ -99,4 +99,27 @@ describe "clearLs/memoryStats" do
     typing.infer_body(state, ba).should be(ia)
     typing.infer_body(state, bb).should_not be(ib)
   end
+
+  it "shares and bounds def-range parses in Typing::SourceCache" do
+    vfs = VFS.new
+    fid = vfs.id_for("file:///shared.cr")
+    src = "def a; 1; end\ndef b; 2; end\ndef c; 3; end\n"
+    ra = TextRange.new(0_u32, 13_u32)
+    rb = TextRange.new(14_u32, 27_u32)
+    rc = TextRange.new(28_u32, 41_u32)
+
+    cache = IDE::Typing::SourceCache.new(max_trees: 2, max_full_trees: 1, max_texts: 2)
+    ta = cache.parsed_range({fid, 0_u64, ra}, src)
+    tb = cache.parsed_range({fid, 0_u64, rb}, src)
+    # Refresh ra so rb is evicted when rc is added.
+    cache.parsed_range({fid, 0_u64, ra}, src).should be(ta)
+    cache.parsed_range({fid, 0_u64, rc}, src)
+
+    cache.memory_stats[:trees].should eq 2
+    cache.parsed_range({fid, 0_u64, ra}, src).should be(ta)
+    cache.parsed_range({fid, 0_u64, rb}, src).should_not be(tb)
+
+    cache.evict_file(fid)
+    cache.memory_stats[:trees].should eq 0
+  end
 end

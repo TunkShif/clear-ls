@@ -672,6 +672,7 @@ module ClearLS::LSP
         end
       end
       state = @vfs.change(doc["uri"].as_s, doc["version"].as_i64, changes, @encoding)
+      @typing_sources.evict_file(state.id)
       @typings.each_value { |(_, t)| t.evict_file(state.id, keep_revision: state.revision) }
       decls_changed = indexes_touching(state.id).map(&.update(state)).any?
       edited(state.id, decls_changed)
@@ -703,6 +704,7 @@ module ClearLS::LSP
       params["changes"].as_a.each do |c|
         uri = c["uri"].as_s
         @vfs.disk_changed(uri)
+        @typing_sources.evict_file(@vfs.id_for(uri))
         compiler_saved(uri) if c["type"]?.try(&.as_i) != 3
         next if @indexes.empty? || @vfs.open?(uri)
         if c["type"]?.try(&.as_i) == 3

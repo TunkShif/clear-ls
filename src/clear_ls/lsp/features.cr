@@ -607,6 +607,7 @@ module ClearLS::LSP
     # Typing state per DefMap (one per program view): a new map
     # (declarations changed) means a fresh type table and caches.
     @typings = {} of UInt64 => {Semantics::DefMap, IDE::Typing}
+    @typing_sources = IDE::Typing::SourceCache.new
 
     private def typing(file : FileId) : IDE::Typing
       map = index.def_map_for(file)
@@ -618,7 +619,7 @@ module ClearLS::LSP
       # Live views keep theirs: a references search walks many views, and
       # evicting by count threw their summary caches away every search.
       @typings.reject! { |_, (m, _)| @indexes.none?(&.live_map?(m)) }
-      @typings[key] = {map, IDE::Typing.new(map, @vfs, index.project.crystal_version)}
+      @typings[key] = {map, IDE::Typing.new(map, @vfs, index.project.crystal_version, sources: @typing_sources)}
       @typings[key][1]
     end
 

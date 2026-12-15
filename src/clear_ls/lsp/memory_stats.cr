@@ -35,14 +35,15 @@ module ClearLS::LSP
       typing_entries = @typings.values.map { |(_, t)| t.memory_stats }
 
       {
-        os:         ClearLS::Memory.os_stats,
-        gc:         ClearLS::Memory.gc_stats,
-        libc:       ClearLS::Memory.libc_stats,
-        trees_live: Syntax::Tree.live_count,
-        vfs:        @vfs.memory_stats,
-        body_cache: @body_cache.memory_stats,
-        indexes:    @indexes.map(&.memory_stats),
-        typings:    {
+        os:             ClearLS::Memory.os_stats,
+        gc:             ClearLS::Memory.gc_stats,
+        libc:           ClearLS::Memory.libc_stats,
+        trees_live:     Syntax::Tree.live_count,
+        vfs:            @vfs.memory_stats,
+        body_cache:     @body_cache.memory_stats,
+        typing_sources: @typing_sources.memory_stats,
+        indexes:        @indexes.map(&.memory_stats),
+        typings:        {
           count:   typing_entries.size,
           entries: typing_entries,
         },
