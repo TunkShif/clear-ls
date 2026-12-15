@@ -1,13 +1,14 @@
 require "./pseudo_docs"
 require "./typing"
 require "./alias_display"
+require "./hint_format"
 
 module ClearLS::IDE
   record InlayHint, offset : UInt32, label : String, kind : Symbol
 
   # Which inlay hints to compute (settings `inlayHints.*`).
   record InlayHintKinds, locals : Bool = true, block_params : Bool = true, return_types : Bool = true,
-    aliases : Bool = true, ivars : Bool = true
+    aliases : Bool = true, ivars : Bool = true, max_type_length : Int32 = 0
 
   # Type-aware hover, method navigation, and inlay hints.
   class TypeInfo
@@ -22,8 +23,7 @@ module ClearLS::IDE
 
     private def alias_display(body : HIR::Body, inf : Types::Infer) : AliasDisplay?
       return nil unless @aliases
-      ns = @typing.def_map.namespace_at(@state.id, body.range.start)
-      AliasDisplay.new(body, inf, @typing, ns)
+      AliasDisplay.new(body, inf, @typing, inf.ctx.ns)
     end
 
     private def table : Types::TypeTable
@@ -197,7 +197,7 @@ module ClearLS::IDE
       ns = map.namespace_at(@state.id, offset)
       owner = ns == Semantics::DefMap::PROGRAM ? nil : ns
       ctx = Types::DefContext.new(ns, @typing.self_type(ns), owner.try { |o| map[o].type_params } || [] of String)
-      t = Types::Infer.ivar_type(map, table, owner, node.text, node.kind.class_var?, ctx)
+      t = @typing.ivar_type(owner, node.text, node.kind.class_var?, ctx)
       if table.unknown?(t) && (hit = @typing.infer_at(@state, @bodies, offset))
         body, inf = hit
         body.exprs.each do |e|
@@ -413,7 +413,7 @@ the current instance"
       class_level = !sig.receiver.nil?
       ivar = (class_level ? "@@" : "@") + item.name.rchop('=').rstrip("?!")
       ctx = Types::DefContext.new(ns, @typing.self_type(ns), @typing.def_map[ns].type_params)
-      t = Types::Infer.ivar_type(@typing.def_map, table, ns, ivar, class_level, ctx)
+      t = @typing.ivar_type(ns, ivar, class_level, ctx)
       return sig if table.unknown?(t)
       if item.name.ends_with?('=')
         params = sig.params.map { |p| p.restriction ? p : p.copy_with(restriction: table.to_s(t)) }
@@ -444,9 +444,9 @@ the current instance"
       return nil unless def_node.kind.method_def? || def_node.kind.abstract_method_def? || def_node.kind.macro_def?
       name_node = def_node.field(Syntax::Field::Name)
       recv_node = def_node.fields(Syntax::Field::ClassNode).find(&.named?)
-      return nil unless node == name_node || node == recv_node
+      return nil unless node == name_node || (recv_node && node == recv_node && recv_node.kind.self_node?)
       map = @typing.def_map
-      ns = map.namespace_at(@state.id, def_node.start_byte)
+      ns = map.namespace_at(@state.id, name_node ? name_node.start_byte : def_node.start_byte)
       site = map[ns].members.each_value.flat_map(&.itself).find do |s|
         s.file == @state.id && s.item.range.start == def_node.start_byte
       end || return nil
@@ -676,10 +676,10 @@ class method: `self` is `" << owner << ".class`"
     def inlay_hints(range : TextRange, kinds = InlayHintKinds.new) : Array(InlayHint)
       hints = [] of InlayHint
       seen = Set(UInt32).new
-      return_hints(range, hints) if kinds.return_types
-      ivar_hints(range, hints) if kinds.ivars
+      return_hints(range, hints, kinds.max_type_length) if kinds.return_types
+      ivar_hints(range, hints, kinds.max_type_length) if kinds.ivars
       return hints unless kinds.locals || kinds.block_params
-      each_body_in(range) do |body, inf|
+      each_body_in(range, kinds) do |body, inf|
         ad = kinds.aliases ? alias_display(body, inf) : nil
         body.bindings.each do |b|
           next unless (b.kind.local? && kinds.locals) || (b.kind.block_arg? && kinds.block_params)
@@ -698,7 +698,8 @@ class method: `self` is `" << owner << ".class`"
           next if b.kind.local? && obvious?(body, b)
           # Assignments: the assigned value's spelling; block args: what
           # their call's receiver carries.
-          label = (decl_e ? ad.try(&.target(decl_e.id)) : ad.try(&.binding(b.id, t))) || table.to_s(t)
+          raw = (decl_e ? ad.try(&.target(decl_e.id)) : ad.try(&.binding(b.id, t))) || table.to_s(t)
+          label = HintFormat.cap(raw, kinds.max_type_length)
           hints << InlayHint.new(decl.end, ": #{label}", :type)
         end
       end
@@ -707,14 +708,14 @@ class method: `self` is `" << owner << ".class`"
 
     # `def foo(x)` → ` : Int32` after the param list, for defs without a
     # return type whose body's type is known.
-    private def return_hints(range : TextRange, hints : Array(InlayHint)) : Nil
+    private def return_hints(range : TextRange, hints : Array(InlayHint), max_len : Int32 = 0) : Nil
       @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end
         if n.kind.method_def?
           if n.field(Syntax::Field::Type).nil? && (name = n.field(Syntax::Field::Name)) && name.text != "initialize"
             anchor = header_end(n, name)
             if range.touches?(anchor) && (rt = inferred_return(n))
-              hints << InlayHint.new(anchor, " : #{rt}", :type)
+              hints << InlayHint.new(anchor, " : #{HintFormat.cap(rt, max_len)}", :type)
             end
           end
           next false
@@ -727,7 +728,7 @@ class method: `self` is `" << owner << ".class`"
     # declared without a type by an accessor macro, a `record` field, or
     # `@x = v` in a type body; their type as the owner declares it
     # (initializer value, `initialize(@x : T)`, compiler facts).
-    private def ivar_hints(range : TextRange, hints : Array(InlayHint)) : Nil
+    private def ivar_hints(range : TextRange, hints : Array(InlayHint), max_len : Int32 = 0) : Nil
       map = @typing.def_map
       map.types_in(@state.id).each do |owner|
         info = map[owner]
@@ -740,9 +741,9 @@ class method: `self` is `" << owner << ".class`"
           next unless range.touches?(anchor) && !typed_after?(anchor)
           cvar = item.kind.class_var?
           ctx = Types::DefContext.new(owner, @typing.self_type(owner), info.type_params)
-          t = Types::Infer.ivar_type(map, table, owner, item.name, cvar, ctx)
+          t = @typing.ivar_type(owner, item.name, cvar, ctx)
           next if table.unknown?(t)
-          hints << InlayHint.new(anchor, " : #{table.to_s(t)}", :type)
+          hints << InlayHint.new(anchor, " : #{HintFormat.cap(table.to_s(t), max_len)}", :type)
         end
       end
     end
@@ -798,7 +799,7 @@ class method: `self` is `" << owner << ".class`"
       value.kind.call? && value.name == "new" && value.receiver.try { |r| body.expr(r).kind.const? } || false
     end
 
-    private def each_body_in(range : TextRange, & : HIR::Body, Types::Infer ->) : Nil
+    private def each_body_in(range : TextRange, kinds : InlayHintKinds, & : HIR::Body, Types::Infer ->) : Nil
       starts = [] of UInt32
       @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end
@@ -810,13 +811,26 @@ class method: `self` is `" << owner << ".class`"
       file_body = @bodies.file_body
       done << file_body.range
       starts.each do |s|
-        body, inf = @typing.infer_at(@state, @bodies, s) || next
+        body = @bodies.at(s) || next
         next unless done.add?(body.range)
-        yield body, inf
+        next unless body_has_hint_candidate?(body, range, kinds)
+        yield body, @typing.infer_body(@state, body)
       end
       # The file body last, as `at(0)` (not by offset: 0 may be inside a
       # def that opens the file).
+      return unless body_has_hint_candidate?(file_body, range, kinds)
       yield file_body, @typing.infer_body(@state, file_body)
+    end
+
+    private def body_has_hint_candidate?(body : HIR::Body, range : TextRange, kinds : InlayHintKinds) : Bool
+      body.bindings.any? do |b|
+        next false unless (b.kind.local? && kinds.locals) || (b.kind.block_arg? && kinds.block_params)
+        next false if body.scope(b.scope).kind.def? && b.scope.value != 0
+        next false if b.kind.block_arg? && b.restriction
+        next false unless range.touches?(b.name_range.start)
+        next false if b.kind.local? && obvious?(body, b)
+        !in_type_body?(b.name_range.start)
+      end
     end
   end
 end

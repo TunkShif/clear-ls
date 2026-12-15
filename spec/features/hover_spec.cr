@@ -246,34 +246,39 @@ describe "declaration hover" do
 
       class Panel
         @widget = make_widget
+        @unknown = missing_call
         getter items = [1, 2]
+        getter bad = missing_call
         @count : Int32 = 0
         @missing : Missing
 
         def show
-          {@widget, @items, @count, @missing}
+          {@widget, @unknown, @items, @bad, @count, @missing}
         end
       end
 
-      record Rec, val = make_widget
+      record Rec, val = make_widget, bad = missing_call
 
       struct Rec
         def get
-          @val
+          {@val, @bad}
         end
       end
       CR
       c.open("src/app.cr")
-      c.hover!("src/app.cr", "{@widget", 1).should eq "```crystal\n@widget\n```\n\ninstance variable of `Panel`"
-      c.hover!("src/app.cr", "@items").should eq "```crystal\n@items\n```\n\ninstance variable of `Panel`"
-      # The declaration types its initializer from the expression (#6
-      # keeps the map-level type unknown; the use shows no type).
+      # Resolved initializers show their inferred type at uses and declarations.
+      c.hover!("src/app.cr", "{@widget", 1).should eq "```crystal\n@widget : Widget\n```\n\ninstance variable of `Panel`"
+      c.hover!("src/app.cr", "@items,").should eq "```crystal\n@items : Array(Int32)\n```\n\ninstance variable of `Panel`"
       c.hover!("src/app.cr", "@widget =").should contain "@widget : Widget"
+      # Unknown initializers stay bare and never print the value expression as a type.
+      c.hover!("src/app.cr", "@unknown,").should eq "```crystal\n@unknown\n```\n\ninstance variable of `Panel`"
+      c.hover!("src/app.cr", "@bad,").should eq "```crystal\n@bad\n```\n\ninstance variable of `Panel`"
       # A written type keeps its detail, even one that does not resolve.
       c.hover!("src/app.cr", "@count,").should contain "@count : Int32"
       c.hover!("src/app.cr", "@missing}").should contain "@missing : Missing"
       # A record default's detail is the value text, never shown as a type.
       c.hover!("src/app.cr", "@val").should_not contain "make_widget"
+      c.hover!("src/app.cr", "@bad}").should eq "```crystal\n@bad\n```\n\ninstance variable of `Rec`"
     end
   end
 

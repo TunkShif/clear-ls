@@ -12,6 +12,9 @@ usage comment.
 | Probe | Use |
 |---|---|
 | `coverage ROOT PREFIX` | inference coverage of locals/block args in indexed files under PREFIX; slow defs. `SHOW=1`, `N=` |
+| `completion_bench ROOT FILE [RUNS]` | per-keystroke `IDE::Completion#complete` latency across in-def `.` positions of `FILE` |
+| `summary_blowup ROOT FILE LINE [REPEATS]` | summary computation count, hits, and time for the def at `FILE:LINE` (`REPEATS=2` measures warm cache) |
+| `decl_diff ROOT [--entry FILE] [--flag FLAG]...` | declaration-level `DefMap` dump and rebuild timings for `macro_diff/decl_diff.py` |
 | `types_dump ROOT PREFIX` | every local's type as `file:line name type`; input for `types_diff.py` |
 | `unknown_reasons ROOT PREFIX` | why locals stay unknown (unknown receiver, def without return type, ...) with samples |
 | `hover_probe ROOT FILE` | hovers every named token of FILE through a real server; misses grouped by CST kind. `ALL=1`, `SHOW=1` |
@@ -19,6 +22,7 @@ usage comment.
 | `dump_cst_all FILE` | CST including anonymous tokens and field names |
 | `refs_probe ROOT PREFIX` | call-resolution kinds over every body (what a reference index would contain), full-inference time, and name-filtered lookup cost (`NAMES=a,b`); `SHOW=Kind` samples |
 | `startup ROOT [RUNS]` | startup split: detect, `Index#load` (walk / parse rounds / require resolution / word sets / trim), DefMap build. `WORKERS=n` |
+| `mem_profile [ROOT] [INFER_FILES] [VFS_FILES]` | isolated per-component memory attribution (OS RSS/footprint, Boehm GC heap/live, libc `uordblks`, live `Syntax::Tree` count) |
 | `type_marks ROOT FILE...` | clear-ls type of every `__t(expr)` marker, spelled like the compiler; used by `book_diff.py` |
 | `macro_sites ROOT < sites.jsonl` | macro evaluator expansion and inferred type of each macro call site; used by `macro_diff/run.py` |
 
@@ -46,7 +50,8 @@ physical footprint on macOS (`footprint -p`; RSS printed next to it).
 |---|---|
 | `soak.py [--specs N] [--searches N]` | index time and memory, memory after opening N specs, references cold/warm, hover p50/p99 while a references search runs, `$/cancelRequest`; prints `EXIT ok/FAIL` for the Phase 10 exit criteria |
 | `warm.py` | Phase 11 criteria: cold vs warm start (persistent cache, temp global dir), first references after the background warm-up vs warm, memory; prints `EXIT ok/FAIL` |
-| `sweep.py [--seconds S]` | random-position hover/definition/completion/... over source files: internal errors and timeouts (exit 1), p50/p99/max per method, answers over 300 ms |
+| `sweep.py [--root DIR] [--seconds S] [--include-full] [--json OUT]` | random-position hover/definition/completion/... over source files: internal errors and timeouts (exit 1), p50/p95/p99/max per method, answers over 300 ms, optional JSON + memory/perf stats |
+| `session_bench.py [--root DIR] [--warmup on\|off] [--cache warm\|cold\|off] [--json OUT] [--compare A B]` | 8-phase interactive editor session benchmark recording `clearLs/memoryStats` attribution and request latencies, with JSON diffing |
 
 ## Headless Neovim checks (`tools/nvim/`, `tools/fixtures/`)
 

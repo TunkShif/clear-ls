@@ -5061,7 +5061,7 @@ describe "DefMapBuilder incremental non-macro calls and nested DSL blocks" do
     end
   end
 
-  it "still rebuilds when deleting declarations, editing strings, or editing macro bodies with trailing ." do
+  it "updates plain defs in place across dangling ., but rebuilds for non-def declarations, strings, or macro bodies with trailing ." do
     initial = <<-CR
       class Holder
         S = "a 
@@ -5090,27 +5090,42 @@ describe "DefMapBuilder incremental non-macro calls and nested DSL blocks" do
       idx = Workspace::Index.new(proj, vfs)
       idx.load(workers: 1)
 
-      idx.def_map
+      map = idx.def_map
       idx.rebuilds.should eq 1
       app_path = File.join(root, "src/app.cr")
       uri = VFS.uri_for(app_path)
       state = vfs.open(uri, initial, 1)
       idx.update(state).should be_false
 
-      # 1. Deleting `def bar` while adding `UserQuery.new.` before `end` must rebuild.
+      # 1a. Deleting plain `def bar` while adding `UserQuery.new.` before `end` updates in place.
       del_bar = initial.sub("    1", "    UserQuery.new.").sub("\n  def bar\n    2\n  end", "")
-      idx.update(vfs.change(uri, 2, [{nil, nil, del_bar}], PositionEncoding::UTF16)).should be_true
+      idx.update(vfs.change(uri, 2, [{nil, nil, del_bar}], PositionEncoding::UTF16)).should be_false
+      idx.def_map.should be map
+      idx.rebuilds.should eq 1
+      holder = map.lookup_path("Holder").not_nil!
+      map.lookup_member(holder, "bar").should be_empty
+      map.lookup_member(holder, "foo").size.should eq 1
+
+      # Restoring `def bar` also updates in place.
+      idx.update(vfs.change(uri, 3, [{nil, nil, initial}], PositionEncoding::UTF16)).should be_false
+      idx.def_map.should be map
+      idx.rebuilds.should eq 1
+      map.lookup_member(holder, "bar").size.should eq 1
+
+      # 1b. Deleting a non-def declaration (`macro m`) while adding `UserQuery.new.` before `end` must rebuild.
+      del_macro = initial.sub("    1", "    UserQuery.new.").sub("\n  macro m\n    x\n  end", "")
+      idx.update(vfs.change(uri, 4, [{nil, nil, del_macro}], PositionEncoding::UTF16)).should be_true
       idx.def_map
       idx.rebuilds.should eq 2
 
       # Restore and settle before next guard.
-      idx.update(vfs.change(uri, 3, [{nil, nil, initial}], PositionEncoding::UTF16)).should be_true
+      idx.update(vfs.change(uri, 5, [{nil, nil, initial}], PositionEncoding::UTF16)).should be_true
       idx.def_map
       idx.rebuilds.should eq 3
 
       # 2. Editing `S = "a \nend"` -> `S = "a.\nend"` inside a string literal must rebuild.
       str_dot = initial.sub(%(S = "a ), %(S = "a.))
-      idx.update(vfs.change(uri, 4, [{nil, nil, str_dot}], PositionEncoding::UTF16)).should be_true
+      idx.update(vfs.change(uri, 6, [{nil, nil, str_dot}], PositionEncoding::UTF16)).should be_true
       rebuilt_str = idx.def_map
       idx.rebuilds.should eq 4
       holder = rebuilt_str.lookup_path("Holder").not_nil!
@@ -5118,9 +5133,380 @@ describe "DefMapBuilder incremental non-macro calls and nested DSL blocks" do
 
       # 3. Editing a `macro` body to end a line in `.` before `end` must rebuild.
       macro_dot = str_dot.sub("    x\n", "    x.\n")
-      idx.update(vfs.change(uri, 5, [{nil, nil, macro_dot}], PositionEncoding::UTF16)).should be_true
+      idx.update(vfs.change(uri, 7, [{nil, nil, macro_dot}], PositionEncoding::UTF16)).should be_true
       idx.def_map
       idx.rebuilds.should eq 5
+    end
+  end
+
+  describe "explicit-receiver def placement" do
+    it "places macro-expanded top-level def Foo.bar on Foo without polluting PROGRAM or call-site namespace" do
+      src = <<-CR
+        module LuckyEnv
+          macro add_env(name)
+            def LuckyEnv.{{ name.id }}? : Bool
+              true
+            end
+          end
+
+          add_env :development
+        end
+
+        LuckyEnv.add_env :foobaz
+        CR
+
+      map, _, path_to_id, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+      file = path_to_id["/proj/main.cr"]
+      lucky_env = map.lookup_path("LuckyEnv").not_nil!
+
+      map[lucky_env].members["self.development?"]?.try(&.size).should eq 1
+      foobaz_sites = map[lucky_env].members["self.foobaz?"]? || ([] of Site)
+      foobaz_sites.size.should eq 1
+      prog(map, "self.foobaz?").should be_empty
+
+      site = foobaz_sites.first
+      map.owner_of(site).should eq lucky_env
+      map.member_owner_of(site).should eq lucky_env
+
+      # Macro call site at top level must remain in PROGRAM.
+      map.namespace_at(file, src.index!("LuckyEnv.add_env :foobaz").to_u32).should eq DefMap::PROGRAM
+      map.namespace_at(file, src.index!(":foobaz").to_u32).should eq DefMap::PROGRAM
+    end
+
+    it "stops macro lookup at a top-level def Target.foo" do
+      src = <<-CR
+        class Parent
+          macro gen
+            def from_parent; 1; end
+          end
+        end
+
+        class Target < Parent
+        end
+
+        def Target.gen
+          2
+        end
+
+        class Target
+          gen
+        end
+        CR
+
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+      target = map.lookup_path("Target").not_nil!
+      map[target].members["self.gen"]?.try(&.size).should eq 1
+      map[target].members["from_parent"]?.should be_nil
+    end
+
+    it "keeps owner_of and namespace_at accurate after in-place position moves" do
+      initial = <<-CR
+        module Target
+          C = 1
+        end
+
+        def Target.helper : Int32
+          C
+        end
+        CR
+
+      with_temp_project({
+        "shard.yml"  => "name: explicit_move\ntargets:\n  explicit_move:\n    main: src/app.cr\n",
+        "src/app.cr" => initial,
+      }) do |root|
+        vfs = VFS.new
+        proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+        idx = Workspace::Index.new(proj, vfs)
+        idx.load(workers: 1)
+
+        map = idx.def_map
+        rebuilds_before = idx.rebuilds
+        app_path = File.join(root, "src/app.cr")
+        app_id = vfs.id_for(VFS.uri_for(app_path))
+        uri = VFS.uri_for(app_path)
+        state = vfs.open(uri, initial, 1)
+        idx.update(state).should be_false
+
+        edited = initial.sub("  C\n", "  # padding\n  C\n")
+        idx.update(vfs.change(uri, 2, [{nil, nil, edited}], PositionEncoding::UTF16)).should be_false
+        idx.rebuilds.should eq rebuilds_before
+
+        target = map.lookup_path("Target").not_nil!
+        site = map[target].members["self.helper"].first
+        map.owner_of(site).should eq target
+        map.namespace_at(app_id, edited.index!("helper : Int32").to_u32).should eq target
+        map.namespace_at(app_id, edited.index!("C\nend").to_u32).should eq target
+        map.namespace_at(app_id, edited.index!("Target.helper").to_u32).should eq DefMap::PROGRAM
+      end
+    end
+  end
+
+  describe "in-place plain def edits" do
+    it "updates plain defs in place across add, rename, signature/visibility/doc edit, def self., and removal" do
+      other_src = <<-CR
+        class Box
+          def over(x : Bool)
+            3
+          end
+        end
+        CR
+      main_src = <<-CR
+        require "./other"
+
+        macro make_prop
+          def prop : Int32
+            1
+          end
+        end
+
+        class Box
+          def greet(x : Int32) : Int32
+            1
+          end
+
+          make_prop
+
+          def over(x : Int32)
+            1
+          end
+
+          def over(x : String)
+            2
+          end
+
+          def self.build
+            Box.new
+          end
+        end
+        CR
+
+      map, builder, path_to_id, id_to_tree = build_in_memory(
+        {"/proj/other.cr" => other_src, "/proj/main.cr" => main_src},
+        ["/proj/main.cr"],
+      )
+      file = path_to_id["/proj/main.cr"]
+      old_tree = id_to_tree[file]
+      parser = Syntax::Parser.new
+
+      box_id = map.lookup_path("Box").not_nil!
+      greet_item = mem(map, "Box", "greet").first.item
+      over_sites = mem(map, "Box", "over")
+      over_bool = over_sites.find! { |s| s.item.signature.not_nil!.params.first.restriction == "Bool" }.item
+      old_prop_range = map.expansions.for_file(file).find!(&.macro_name.== "make_prop").call_range
+
+      # 1. Add plain `def added` above `make_prop` and insert an overload in middle of `over`.
+      add_text = main_src
+        .sub("  def greet(x : Int32) : Int32\n    1\n  end", "  def greet(x : Int32) : Int32\n    1\n  end\n\n  def added : Bool\n    true\n  end")
+        .sub("  def over(x : String)", "  def over(x : Float64)\n    4\n  end\n\n  def over(x : String)")
+      add_tree = Items::Lower.lower(parser.parse(add_text))
+      dc1 = DefMapBuilder::DefChanges.new
+      builder.try_update_in_place(map, file, old_tree, add_tree, add_text, def_changes: dc1).should be_true
+
+      mem(map, "Box", "greet").first.item.same?(greet_item).should be_true
+      mem(map, "Box", "added").size.should eq 1
+      dc1.removed_items.should be_empty
+      dc1.changed_names.should eq Set{"added", "over"}
+
+      # Verify same-file overload ordering (important for Docs :ditto:).
+      same_file_over = mem(map, "Box", "over").select { |s| s.file == file }
+      same_file_over.map { |s| s.item.signature.not_nil!.params.first.restriction }.should eq ["Int32", "Float64", "String"]
+      mem(map, "Box", "over").any?(&.item.same?(over_bool)).should be_true
+
+      # Expansion below added def shifted cleanly.
+      new_prop_range = map.expansions.for_file(file).find!(&.macro_name.== "make_prop").call_range
+      shift = "\n\n  def added : Bool\n    true\n  end".bytesize.to_u32
+      new_prop_range.start.should eq old_prop_range.start + shift
+
+      # 2. Edit doc/visibility/signature of `greet` and rename `added` -> `renamed`.
+      old_added_id = mem(map, "Box", "added").first.item.object_id
+      old_greet_id = greet_item.object_id
+      edit_text = add_text
+        .sub("  def greet(x : Int32) : Int32\n    1\n  end", "  # updated doc\n  private def greet(x : Int32, y : String) : String\n    y\n  end")
+        .sub("def added : Bool", "def renamed : Bool")
+      edit_tree = Items::Lower.lower(parser.parse(edit_text))
+      dc2 = DefMapBuilder::DefChanges.new
+      builder.try_update_in_place(map, file, old_tree, edit_tree, edit_text, def_changes: dc2).should be_true
+
+      dc2.removed_items.to_set.should eq Set{old_greet_id, old_added_id}
+      dc2.changed_names.should eq Set{"greet", "added", "renamed"}
+      mem(map, "Box", "added").should be_empty
+      mem(map, "Box", "renamed").size.should eq 1
+      new_greet = mem(map, "Box", "greet").first.item
+      new_greet.visibility.should eq Items::Visibility::Private
+      new_greet.doc.should eq "updated doc"
+      new_greet.signature.not_nil!.return_type.should eq "String"
+
+      # 3. Add `def self.extra`, then remove it alongside `over(Float64)`.
+      self_add_text = edit_text.sub("  def self.build\n    Box.new\n  end", "  def self.build\n    Box.new\n  end\n\n  def self.extra\n    1\n  end")
+      dc3 = DefMapBuilder::DefChanges.new
+      builder.try_update_in_place(map, file, old_tree, Items::Lower.lower(parser.parse(self_add_text)), self_add_text, def_changes: dc3).should be_true
+      mem(map, "Box", "self.extra").size.should eq 1
+      dc3.changed_names.should eq Set{"extra"}
+
+      extra_id = mem(map, "Box", "self.extra").first.item.object_id
+      over_f64_id = mem(map, "Box", "over").find! { |s| s.item.signature.not_nil!.params.first.restriction == "Float64" }.item.object_id
+      rem_text = self_add_text
+        .sub("\n  def self.extra\n    1\n  end", "")
+        .sub("\n  def over(x : Float64)\n    4\n  end\n", "")
+      dc4 = DefMapBuilder::DefChanges.new
+      builder.try_update_in_place(map, file, old_tree, Items::Lower.lower(parser.parse(rem_text)), rem_text, def_changes: dc4).should be_true
+      mem(map, "Box", "self.extra").should be_empty
+      mem(map, "Box", "over").select { |s| s.file == file }.size.should eq 2
+      dc4.removed_items.to_set.should eq Set{extra_id, over_f64_id}
+      dc4.changed_names.should eq Set{"extra", "over"}
+      map[box_id].members["prop"].size.should eq 1
+    end
+
+    it "fails closed without mutating DefMap when any in-place def guard rejects" do
+      parser = Syntax::Parser.new
+
+      # Helper to run a negative guard check and verify no DefMap/old_tree mutation.
+      assert_rejected = ->(label : String, initial : String, edited : String, target_ns : String, expected_absent : String) do
+        map, builder, path_to_id, id_to_tree = build_in_memory({"/proj/main.cr" => initial}, ["/proj/main.cr"])
+        file = path_to_id["/proj/main.cr"]
+        old_tree = id_to_tree[file]
+        new_tree = Items::Lower.lower(parser.parse(edited))
+        dc = DefMapBuilder::DefChanges.new
+        {label, builder.try_update_in_place(map, file, old_tree, new_tree, edited, def_changes: dc)}.should eq({label, false})
+        {label, dc.empty?}.should eq({label, true})
+        mem(map, target_ns, expected_absent).should be_empty
+      end
+
+      # Guard 1a: `macro method_added` on the class itself.
+      src_hook = <<-CR
+        class Guarded
+          macro method_added(m)
+          end
+          def base; 1; end
+        end
+        CR
+      assert_rejected.call("method_added self", src_hook, src_hook.sub("def base; 1; end", "def base; 1; end\n  def added; 2; end"), "Guarded", "added")
+
+      # Guard 1b: `macro method_added` inherited from an included module.
+      src_mod_hook = <<-CR
+        module Hooked
+          macro method_added(m)
+          end
+        end
+        class Child
+          include Hooked
+          def base; 1; end
+        end
+        CR
+      assert_rejected.call("method_added module", src_mod_hook, src_mod_hook.sub("def base; 1; end", "def base; 1; end\n  def added; 2; end"), "Child", "added")
+
+      # Guard 2: def inside `suppressed_inline` range.
+      src_inline = <<-CR
+        class Box
+          def plain; 1; end
+        end
+        CR
+      map_s, builder_s, p_s, t_s = build_in_memory({"/proj/main.cr" => src_inline}, ["/proj/main.cr"])
+      f_s = p_s["/proj/main.cr"]
+      plain_range = mem(map_s, "Box", "plain").first.item.range
+      map_s.expansions.record_suppressed_inline(f_s, plain_range)
+      rem_inline = "class Box\nend\n"
+      builder_s.try_update_in_place(map_s, f_s, t_s[f_s], Items::Lower.lower(parser.parse(rem_inline)), rem_inline).should be_false
+      mem(map_s, "Box", "plain").size.should eq 1
+
+      # Guard 3a: TypeMetaRead (`@type.methods`) on the edited namespace.
+      src_methods = <<-CR
+        class MetaSelf
+          def base; 1; end
+          macro finished
+            {% for m in @type.methods %}
+            {% end %}
+          end
+        end
+        CR
+      assert_rejected.call("@type.methods", src_methods, src_methods.sub("def base; 1; end", "def base; 1; end\n  def added; 2; end"), "MetaSelf", "added")
+
+      # Guard 3b: TypeMetaRead (`all_methods` / `has_method?`) on a subclass when editing parent.
+      ["all_methods", "has_method?(:foo)"].each do |query|
+        src_sub = <<-CR
+          class Parent
+            def base; 1; end
+          end
+          class Child < Parent
+            macro finished
+              {% _x = @type.#{query} %}
+            end
+          end
+          CR
+        assert_rejected.call("@type.#{query}", src_sub, src_sub.sub("def base; 1; end", "def base; 1; end\n  def added; 2; end"), "Parent", "added")
+      end
+
+      # Reflected def body mutation (Guard in prepare_non_macro_or_def_update + hash check).
+      src_reflected = <<-CR
+        class Host
+          macro finished
+            {% for m in @type.methods %}
+              {% if m.body.stringify.includes?("ONE") %}
+                def saw_one; end
+              {% end %}
+            {% end %}
+          end
+          def alpha
+            ONE
+          end
+        end
+        CR
+      map_r, builder_r, p_r, t_r = build_in_memory({"/proj/main.cr" => src_reflected}, ["/proj/main.cr"])
+      f_r = p_r["/proj/main.cr"]
+      map_r.reflected_def_bodies[f_r]?.should_not be_nil
+      edit_body = src_reflected.sub("ONE\n  end", "TWO\n  end")
+      builder_r.try_update_in_place(map_r, f_r, t_r[f_r], Items::Lower.lower(parser.parse(edit_body)), edit_body).should be_false
+      mem(map_r, "Host", "saw_one").size.should eq 1
+
+      # Guard 4: `def self.gen` added/removed when macro/expansion named `gen` exists.
+      src_macro_gen = <<-CR
+        class Parent
+          macro gen
+            def generated_by_macro; end
+          end
+        end
+        class Target < Parent
+          gen
+        end
+        CR
+      assert_rejected.call("def self.gen added", src_macro_gen, src_macro_gen.sub("  gen\n", "  def self.gen; end\n  gen\n"), "Target", "self.gen")
+
+      src_macro_gen_rem = <<-CR
+        class Parent
+          macro gen
+            def generated_by_macro; end
+          end
+        end
+        class Target < Parent
+          def self.gen; end
+        end
+        CR
+      map_g, builder_g, p_g, t_g = build_in_memory({"/proj/main.cr" => src_macro_gen_rem}, ["/proj/main.cr"])
+      f_g = p_g["/proj/main.cr"]
+      rem_self_gen = src_macro_gen_rem.sub("  def self.gen; end\n", "")
+      builder_g.try_update_in_place(map_g, f_g, t_g[f_g], Items::Lower.lower(parser.parse(rem_self_gen)), rem_self_gen).should be_false
+      mem(map_g, "Target", "self.gen").size.should eq 1
+
+      # Guard 5 / structural non-plain items: adding `@x = 1` (`Origin::Assigned`) or non-def declarations.
+      src_plain = <<-CR
+        class Plain
+          def a
+            1
+          end
+        end
+        CR
+      [
+        src_plain.sub("1\n", "@x = 1\n"),
+        src_plain + "\nclass AddedClass; end\n",
+        src_plain + "\nmodule AddedMod; end\n",
+        src_plain + "\nmacro added_mac; end\n",
+        src_plain.sub("end\n", "  CONST = 1\nend\n"),
+        src_plain.sub("class Plain\n", "module Mix; end\nclass Plain\n").sub("def a", "include Mix\n  def a"),
+      ].each do |non_plain|
+        map_p, builder_p, p_p, t_p = build_in_memory({"/proj/main.cr" => src_plain}, ["/proj/main.cr"])
+        f_p = p_p["/proj/main.cr"]
+        builder_p.try_update_in_place(map_p, f_p, t_p[f_p], Items::Lower.lower(parser.parse(non_plain)), non_plain).should be_false
+      end
     end
   end
 end

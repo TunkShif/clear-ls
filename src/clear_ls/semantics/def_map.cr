@@ -98,11 +98,26 @@ module ClearLS::Semantics
     # normal def-body edit still skips a rebuild. Keyed by the def item's
     # range; the value is `StableHash` of that def's source text.
     getter reflected_def_bodies = Hash(FileId, Hash(TextRange, UInt64)).new
+    # Method-list reflection queries (`@type.methods`, `all_methods`,
+    # `has_method?`) observed by any declaration-time macro, hook, or inline
+    # macro during this build — including ones whose output was empty or
+    # failed (so no `Expansion` was installed).
+    getter method_reflection_reads = [] of TypeMetaRead
     # Committed macro values for constants mutated during declaration macro
     # expansion, keyed by `{declaring_type_id, constant_name}`.
     getter constant_values = {} of {TypeId, String} => Macros::Value
+    # Owning type for redirected explicit-receiver defs (`def Foo.bar` where
+    # resolved owner != lexical ns), keyed by `Item#object_id`.
+    @member_owners = {} of UInt64 => TypeId
+    # Real-file / exact-source explicit-receiver defs whose body introduces
+    # their target type's namespace (`name_range.start..range.end`).
+    @explicit_def_sites = [] of {FileId, Items::Item, TypeId}
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
+    # Cached names of defs taking a named block param (`&block`), populated
+    # lazily by `Types::Infer#capturing_name?`. Lives on the DefMap so
+    # multiple live views never thrash a shared class cache.
+    property capturing_names : Set(String)? = nil
 
     PROGRAM = TypeId.new(0)
 
@@ -114,26 +129,29 @@ module ClearLS::Semantics
       @types[0]
     end
 
-    def [](id : TypeId) : TypeInfo
-      @types[id.value]
+    def memory_stats
+      member_sites = 0
+      @types.each do |t|
+        t.members.each_value { |sites| member_sites += sites.size }
+      end
+      reflected = 0
+      @reflected_def_bodies.each_value { |h| reflected += h.size }
+      exp = @expansions.memory_stats
+      {
+        types:                  @types.size,
+        member_sites:           member_sites,
+        attached_facts:         @attached_facts.size,
+        reflected_def_bodies:   reflected,
+        constant_values:        @constant_values.size,
+        ancestors_cache:        @ancestors_cache.size,
+        expansions:             exp[:expansions],
+        expansion_cached_trees: exp[:cached_trees],
+        expansion_text_bytes:   exp[:text_bytes],
+      }
     end
 
-    # Adds every visible item of one file.
-    def add_file(file : FileId, tree : Items::ItemTree) : Nil
-      @ancestors_cache.clear
-      @namespace_sites = nil
-      @subtypes_index = nil
-      @path_cache.clear
-      tree.items.each { |item| add_item(file, item, PROGRAM) }
-      tree.mixins.each do |m|
-        next if Items::Cond.all(m.conditions, @flags) == false
-        site = Site.new(file, Items::Item.new(Items::ItemKind::Module, m.path, m.range, m.range))
-        (m.extend ? program.extend_refs : program.include_refs) << {m.path, site}
-      end
-      # Declaring the file's types looked up paths, which cached ancestors
-      # before this file's includes were known.
-      @ancestors_cache.clear
-      @path_cache.clear
+    def [](id : TypeId) : TypeInfo
+      @types[id.value]
     end
 
     # Item positions moved in place (`Item#move_to`); drops what caches
@@ -195,9 +213,81 @@ module ClearLS::Semantics
       @subtypes_index = nil
     end
 
-    # Adds a single non-type member item to *ns*.
+    # Owning type of a non-type member declared lexically inside *ns*.
+    # `def Foo.bar` (receiver != "self") resolves `Foo` from *ns* (following
+    # aliases and scoped/global paths, matching Crystal), falling back to *ns*.
+    def member_owner(ns : TypeId, item : Items::Item) : TypeId
+      if item.kind.def? && (recv = item.signature.try(&.receiver)) && recv != "self"
+        return lookup_path(recv, ns) || ns
+      end
+      ns
+    end
+
+    # Adds a single non-type member item to *ns* (or to its resolved explicit
+    # receiver for `def Foo.bar`).
     def add_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
-      self[ns].members[member_key(item)] << Site.new(file, item)
+      owner = member_owner(ns, item)
+      self[owner].members[member_key(item)] << Site.new(file, item)
+      if owner != ns
+        @member_owners[item.object_id] = owner
+        if item.expansion.nil? && (item.origin.source? || item.exact_source?) && item.name_range.start <= item.range.end
+          @explicit_def_sites << {file, item, owner}
+          @namespace_sites = nil
+        end
+      end
+    end
+
+    # Inserts a non-type member item into *ns* (or its resolved explicit receiver)
+    # in source order for *file*, keeping same-file overloads aligned with a full
+    # rebuild (`Docs#previous_overload_doc`).
+    def insert_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
+      owner = member_owner(ns, item)
+      sites = self[owner].members[member_key(item)]
+      site = Site.new(file, item)
+      last_le = nil.as(Int32?)
+      first_file = nil.as(Int32?)
+      sites.each_with_index do |s, i|
+        next unless s.file == file
+        first_file ||= i
+        last_le = i if s.item.range.start <= item.range.start
+      end
+      if idx = last_le
+        sites.insert(idx + 1, site)
+      elsif idx = first_file
+        sites.insert(idx, site)
+      else
+        sites << site
+      end
+      if owner != ns
+        @member_owners[item.object_id] = owner
+        if item.expansion.nil? && (item.origin.source? || item.exact_source?) && item.name_range.start <= item.range.end
+          @explicit_def_sites << {file, item, owner}
+          @namespace_sites = nil
+        end
+      end
+    end
+
+    # Removes a previously added member *item* belonging to *file* from *ns*
+    # (matched by `Item` object identity so same-name overloads stay intact).
+    def remove_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
+      owner = @member_owners.delete(item.object_id) || member_owner(ns, item)
+      key = member_key(item)
+      if sites = self[owner].members[key]?
+        sites.reject! { |s| s.file == file && s.item.same?(item) }
+        self[owner].members.delete(key) if sites.empty?
+      end
+    end
+
+    # Redirected owner of *site* when it was an explicit-receiver `def`
+    # attached to a different type than its lexical namespace, else nil.
+    def member_owner_of(site : Site) : TypeId?
+      @member_owners[site.item.object_id]?
+    end
+
+    # Owning type of *site* (resolved receiver for `def Foo.bar`, else
+    # the lexical namespace enclosing *site*).
+    def owner_of(site : Site) : TypeId
+      @member_owners[site.item.object_id]? || namespace_at(site.file, site.item.range.start)
     end
 
     private def register_namespace(file : FileId, item : Items::Item, ns : TypeId) : TypeId
@@ -217,27 +307,6 @@ module ClearLS::Semantics
         info.superclass_refs << {DefMap.typedef_target(d), site}
       end
       target
-    end
-
-    private def add_item(file : FileId, item : Items::Item, ns : TypeId) : Nil
-      return if Items::Cond.all(item.conditions, @flags) == false
-
-      if item.kind.namespace? || item.kind.alias? || item.kind.type_def?
-        target = register_namespace(file, item, ns)
-        info = self[target]
-        site = info.sites.last
-        item.mixins.each do |m|
-          next if Items::Cond.all(m.conditions, @flags) == false
-          if m.extend
-            info.extend_refs << {m.path, site}
-          else
-            info.include_refs << {m.path, site}
-          end
-        end
-        item.children.each { |child| add_item(file, child, target) }
-      else
-        self[ns].members[member_key(item)] << Site.new(file, item)
-      end
     end
 
     # Adds a member that has no source declaration of its own (compiler
@@ -530,6 +599,11 @@ module ClearLS::Semantics
         @expansions.expansions.each do |exp|
           exp.mapped_namespaces.each do |(f, r, tid)|
             h[f] << {r, tid}
+          end
+        end
+        @explicit_def_sites.each do |(f, item, owner)|
+          if item.name_range.start <= item.range.end
+            h[f] << {TextRange.new(item.name_range.start, item.range.end), owner}
           end
         end
         h

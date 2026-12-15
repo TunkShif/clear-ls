@@ -10,28 +10,155 @@ module ClearLS::IDE
   # One `Typing` per (DefMap generation): the TypeTable and caches are
   # rebuilt when declarations change.
   class Typing
+    # Process-wide bounded LRU cache of parsed def-range CSTs, full trees,
+    # and closed-file source texts. View-independent, so every live `Typing`
+    # shares one bounded pool instead of duplicating stdlib/shard parses.
+    class SourceCache
+      MAX_TREES      = 256
+      MAX_FULL_TREES =   8
+      MAX_TEXTS      = 128
+
+      @trees = {} of {FileId, UInt64, TextRange} => Syntax::Tree
+      @full_trees = {} of FileId => Syntax::Tree
+      @texts = {} of FileId => String
+      @parser = Syntax::Parser.new
+      @max_trees : Int32
+      @max_full_trees : Int32
+      @max_texts : Int32
+
+      def initialize(@max_trees : Int32 = MAX_TREES, @max_full_trees : Int32 = MAX_FULL_TREES, @max_texts : Int32 = MAX_TEXTS)
+      end
+
+      def parse(src : String) : Syntax::Tree
+        @parser.parse(src)
+      end
+
+      def full_tree(file : FileId, vfs : VFS) : Syntax::Tree?
+        if state = vfs.file?(vfs.uri(file))
+          return state.tree
+        end
+        if cached = @full_trees.delete(file)
+          @full_trees[file] = cached
+          return cached
+        end
+        text = file_text(file, vfs) || return nil
+        tree = @parser.parse(text)
+        if @max_full_trees > 0
+          @full_trees.shift if @full_trees.size >= @max_full_trees
+          @full_trees[file] = tree
+        end
+        tree
+      end
+
+      def parsed_range(key : {FileId, UInt64, TextRange}, text : String) : Syntax::Tree
+        if cached = @trees.delete(key)
+          @trees[key] = cached
+          return cached
+        end
+        r = key[2]
+        tree = @parser.parse_ranges(text, [r])
+        if tree.has_error?
+          gaps = macro_blocks(tree.root)
+          (1..gaps.size).each do |n|
+            ranges = [] of TextRange
+            start = r.start
+            gaps.first(n).each do |g|
+              ranges << TextRange.new(start, g.start) if g.start > start
+              start = g.end
+            end
+            ranges << TextRange.new(start, r.end) if r.end > start
+            gapped = @parser.parse_ranges(text, ranges)
+            next if gapped.has_error?
+            tree = gapped
+            break
+          end
+        end
+        if @max_trees > 0
+          @trees.shift if @trees.size >= @max_trees
+          @trees[key] = tree
+        end
+        tree
+      end
+
+      def file_text(file : FileId, vfs : VFS) : String?
+        if cached = @texts.delete(file)
+          @texts[file] = cached
+          return cached
+        end
+        path = VFS.path_for(vfs.uri(file)) || return nil
+        return nil unless File.file?(path)
+        text = File.read(path)
+        if @max_texts > 0
+          @texts.shift if @texts.size >= @max_texts
+          @texts[file] = text
+        end
+        text
+      rescue IO::Error
+        nil
+      end
+
+      def evict_file(file : FileId) : Nil
+        @trees.reject! { |(fid, _, _), _| fid == file }
+        @full_trees.delete(file)
+        @texts.delete(file)
+      end
+
+      def memory_stats
+        texts_bytes = 0_i64
+        @texts.each_value { |t| texts_bytes += t.bytesize }
+        {
+          trees:       @trees.size,
+          full_trees:  @full_trees.size,
+          texts_count: @texts.size,
+          texts_bytes: texts_bytes,
+        }
+      end
+
+      # Outermost macro blocks and statements under *node*, in order.
+      # `{{ }}` stays: `Items::Lower` parses it as part of the text.
+      private def macro_blocks(node : Syntax::Node) : Array(TextRange)
+        found = [] of TextRange
+        node.walk do |n|
+          k = n.kind
+          if k.macro_if? || k.macro_unless? || k.macro_begin? || k.macro_for? || k.macro_statement? || k.macro_verbatim?
+            found << n.range
+            false
+          else
+            true
+          end
+        end
+        found
+      end
+    end
+
     getter table : Types::TypeTable
     getter def_map : Semantics::DefMap
+    getter sources : SourceCache
 
-    # Parsed def ranges (by file, open revision or 0, range) / file texts
-    # we looked into (bounded, FIFO).
-    MAX_TREES = 256
-    @trees = {} of {FileId, UInt64, TextRange} => Syntax::Tree
-    @parser = Syntax::Parser.new
-    # By file, revision and body range. Not the start alone: a file body
-    # starts where its first item does, so a file opening with `def`
-    # would share the def's entry.
+    MAX_TREES   = 256
+    MAX_RESULTS = 256
+    # By file, revision and body range (bounded LRU). Not the start alone:
+    # a file body starts where its first item does, so a file opening with
+    # `def` would share the def's entry.
     @results = {} of {FileId, UInt64, TextRange} => Types::Infer
+    @max_results : Int32
 
     getter summaries : Types::Summaries
 
     getter crystal_version : String?
 
-    def initialize(@def_map : Semantics::DefMap, @vfs : VFS, @crystal_version : String? = nil)
+    def initialize(
+      @def_map : Semantics::DefMap,
+      @vfs : VFS,
+      @crystal_version : String? = nil,
+      @max_results : Int32 = MAX_RESULTS,
+      @sources : SourceCache = SourceCache.new,
+    )
       @table = Types::TypeTable.new(@def_map)
       @summaries = Types::Summaries.new(@table)
       vfs = @vfs
-      @summaries.revision_of = ->(id : FileId) { vfs.file?(vfs.uri(id)).try(&.revision) || 0_u64 }
+      @summaries.revision_of = ->(id : FileId) { vfs.revision_of(id) }
+      @summaries.fingerprint_of = ->(id : FileId, rev : UInt64, r : TextRange) { range_fingerprint(id, rev, r) }
       # Ivar rule 4: a class method whose last expression is `new(...)`.
       Types::Infer.news_check = ->(site : Semantics::Site) { ends_in_new?(site) }
     end
@@ -52,6 +179,30 @@ module ClearLS::IDE
     # body for a kept `Infer`: the background warm-up fills these, not
     # `@results`.
     @call_facts = {} of FileId => {UInt64, Hash(TextRange, BodyCalls)}
+    # Files whose every body has been populated in `@call_facts` at the
+    # recorded revision (e.g. by background warm-up), allowing `References`
+    # to scan call facts directly without re-parsing the file from disk.
+    @call_facts_complete = {} of FileId => UInt64
+
+    def mark_call_facts_complete(file : FileId, revision : UInt64) : Nil
+      @call_facts_complete[file] = revision
+    end
+
+    # When *file* has complete `@call_facts` for its current VFS revision,
+    # yields every `CallFact` matching any name in *names* and returns true.
+    # Returns false when the file is not completely cached at the current rev.
+    def each_complete_call_fact(file : FileId, names : Array(String), & : CallFact ->) : Bool
+      rev = @vfs.current_revision_of(file)
+      return false if rev == 0_u64 || @call_facts_complete[file]? != rev
+      entry = @call_facts[file]?
+      return true unless entry && entry[0] == rev
+      entry[1].each_value do |calls|
+        names.each do |n|
+          calls[n]?.try &.each { |c| yield c }
+        end
+      end
+      true
+    end
 
     # Calls of the body containing *offset*, by name; computed once per
     # file revision (from a cached `Infer` when there is one).
@@ -110,9 +261,51 @@ module ClearLS::IDE
       {body, infer_body(state, body)}
     end
 
-    # Cached inference of *body* (one of *state*'s `Bodies`).
+    # Cached inference of *body* (one of *state*'s `Bodies`), compacted to
+    # drop transient solver state and bounded by an LRU. The summaries it
+    # read are kept with it: an edit that drops one of them drops the
+    # result (`#invalidate_summaries`), even in a file this one only calls
+    # into.
     def infer_body(state : FileState, body : HIR::Body) : Types::Infer
-      @results[{state.id, state.revision, body.range}] ||= run(state, body)
+      key = {state.id, state.revision, body.range}
+      if cached = @results.delete(key)
+        @results[key] = cached
+        return cached
+      end
+      inf, reads = @summaries.open_scope { run(state, body) }
+      inf = inf.compact!
+      if @max_results > 0
+        if @results.size >= @max_results
+          if evicted = @results.shift?
+            @result_reads.delete(evicted[0])
+          end
+        end
+        @results[key] = inf
+        @result_reads[key] = reads
+      end
+      inf
+    end
+
+    # Summaries each cached `@results` entry read (`set` is empty after
+    # `#evict_file` drops its entry).
+    @result_reads = {} of {FileId, UInt64, TextRange} => Set(Types::Summaries::Read)
+
+    # Drops cached inference results for *file* (e.g. after `didChange` or
+    # `didClose`) so stale revisions do not linger in `@results`.
+    def evict_file(file : FileId, keep_revision : UInt64? = nil) : Nil
+      @result_reads.reject! { |(fid, rev, _), _| fid == file && rev != keep_revision }
+      @results.reject! { |(fid, rev, _), _| fid == file && rev != keep_revision }
+      if keep_revision
+        if (cf = @call_facts[file]?) && cf[0] != keep_revision
+          @call_facts.delete(file)
+        end
+        if @call_facts_complete[file]? != keep_revision
+          @call_facts_complete.delete(file)
+        end
+      else
+        @call_facts.delete(file)
+        @call_facts_complete.delete(file)
+      end
     end
 
     private def run(state : FileState, body : HIR::Body) : Types::Infer
@@ -131,9 +324,16 @@ module ClearLS::IDE
         while n = node
           if n.kind.method_def?
             n.field(Syntax::Field::Forall).try { |f| free.concat(f.named_children.map(&.text)) }
-            # `def self.x`: self is the metaclass.
-            if n.fields(Syntax::Field::ClassNode).any?(&.named?) && !self_t.nil?
-              self_t = @table.metaclass(self_t)
+            if recv = n.fields(Syntax::Field::ClassNode).find(&.named?)
+              if recv.text != "self"
+                if resolved = @def_map.lookup_path(recv.text, ns)
+                  ns = resolved
+                  info = @def_map[ns]
+                  self_t = self_type(ns)
+                end
+              end
+              # `def self.x` / `def Foo.x`: self is the metaclass.
+              self_t = @table.metaclass(self_t) unless @table.unknown?(self_t)
             end
             break
           end
@@ -220,7 +420,7 @@ module ClearLS::IDE
     # Same as `expand_macro` but returns the whole `Macros::Result`,
     # failure details included (the probe needs them).
     def expansion_result(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) : Macros::Result
-      rev = @vfs.file?(@vfs.uri(site.file)).try(&.revision) || 0_u64
+      rev = @vfs.revision_of(site.file)
       call_locals = Set(String).new
       call.walk do |n|
         call_locals << n.text if n.kind.identifier? && locals.includes?(n.text)
@@ -293,6 +493,15 @@ module ClearLS::IDE
       node.kind.method_def? || node.kind.abstract_method_def?
     end
 
+    def ivar_type(owner : Semantics::TypeId?, name : String, class_var : Bool, ctx : Types::DefContext) : Types::TyId
+      Types::Infer.ivar_type(@def_map, @table, owner, name, class_var, ctx,
+        summaries: @summaries,
+        source_loader: ->(site : Semantics::Site) { def_node(site) },
+        macro_expander: ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
+          expand_macro(site, call, file, locals, scope)
+        end)
+    end
+
     def self_type(ns : Semantics::TypeId) : Types::TyId
       return @table.unknown if ns == Semantics::DefMap::PROGRAM
       info = @def_map[ns]
@@ -351,15 +560,7 @@ module ClearLS::IDE
 
     # The whole tree of *file* (open buffer, else the saved text).
     private def full_tree(file : FileId) : Syntax::Tree?
-      if state = @vfs.file?(@vfs.uri(file))
-        return state.tree
-      end
-      text = file_text(file) || return nil
-      key = {file, 0_u64, TextRange.new(0, text.bytesize.to_u32)}
-      @trees[key]? || begin
-        @trees.shift if @trees.size >= MAX_TREES
-        @trees[key] = @parser.parse(text)
-      end
+      @sources.full_tree(file, @vfs)
     end
 
     def def_node(site : Semantics::Site) : Syntax::Node?
@@ -434,7 +635,7 @@ module ClearLS::IDE
         io << "def " << (sig.receiver ? "self." : "") << head << '\n'
         io << body << "\nend\n"
       end
-      tree = @parser.parse(src)
+      tree = @sources.parse(src)
       return nil if tree.has_error?
       tree.root.named_children.first?
     end
@@ -449,51 +650,9 @@ module ClearLS::IDE
       nil
     end
 
-    # *key*'s range of *text*, parsed alone (cached). A def split by a
-    # nested macro block (`def f(a, {% if c %} @[A] {% end %} b)`) does not
-    # parse; it's reparsed with its first macro blocks left out, as
-    # `Items::Lower` does, using the fewest that give a clean parse. Later
-    # blocks stay: a body made of one `{% if %}` left out would be empty,
-    # so typed `Nil`.
+    # *key*'s range of *text*, parsed alone (cached in shared `SourceCache`).
     private def parsed_range(key : {FileId, UInt64, TextRange}, text : String) : Syntax::Tree
-      @trees[key]? || begin
-        r = key[2]
-        tree = @parser.parse_ranges(text, [r])
-        if tree.has_error?
-          gaps = macro_blocks(tree.root)
-          (1..gaps.size).each do |n|
-            ranges = [] of TextRange
-            start = r.start
-            gaps.first(n).each do |g|
-              ranges << TextRange.new(start, g.start) if g.start > start
-              start = g.end
-            end
-            ranges << TextRange.new(start, r.end) if r.end > start
-            gapped = @parser.parse_ranges(text, ranges)
-            next if gapped.has_error?
-            tree = gapped
-            break
-          end
-        end
-        @trees.shift if @trees.size >= MAX_TREES
-        @trees[key] = tree
-      end
-    end
-
-    # Outermost macro blocks and statements under *node*, in order.
-    # `{{ }}` stays: `Items::Lower` parses it as part of the text.
-    private def macro_blocks(node : Syntax::Node) : Array(TextRange)
-      found = [] of TextRange
-      node.walk do |n|
-        k = n.kind
-        if k.macro_if? || k.macro_unless? || k.macro_begin? || k.macro_for? || k.macro_statement? || k.macro_verbatim?
-          found << n.range
-          false
-        else
-          true
-        end
-      end
-      found
+      @sources.parsed_range(key, text)
     end
 
     # Block parameter names for a completion snippet of the def at
@@ -560,17 +719,108 @@ module ClearLS::IDE
       count
     end
 
-    @texts = {} of FileId => String
+    def memory_stats
+      results_stale = 0
+      @results.each_key do |(file_id, rev, _)|
+        cur = @vfs.revision_of(file_id)
+        results_stale += 1 if cur == 0_u64 || cur != rev
+      end
+      call_facts_bodies = 0
+      call_facts_calls = 0
+      @call_facts.each_value do |(_, per_body)|
+        call_facts_bodies += per_body.size
+        per_body.each_value do |calls|
+          calls.each_value { |arr| call_facts_calls += arr.size }
+        end
+      end
+      {
+        results_total:         @results.size,
+        results_stale:         results_stale,
+        call_facts_files:      @call_facts.size,
+        call_facts_bodies:     call_facts_bodies,
+        call_facts_calls:      call_facts_calls,
+        fact_nodes:            @fact_nodes.size,
+        expansions:            @expansions.size,
+        summaries_cached:      @summaries.size,
+        summaries_computed:    @summaries.computed,
+        summaries_hits:        @summaries.hits,
+        summaries_uncached:    @summaries.uncached,
+        summaries_invalidated: @summaries.invalidated,
+        type_table_size:       @table.size,
+      }
+    end
 
     private def file_text(file : FileId) : String?
-      @texts[file]? || begin
-        path = VFS.path_for(@vfs.uri(file)) || return nil
-        return nil unless File.file?(path)
-        @texts.shift if @texts.size >= MAX_TREES
-        @texts[file] = File.read(path)
+      @sources.file_text(file, @vfs)
+    end
+
+    # Fingerprint of the text at *r* in *file*: what a def summary is keyed
+    # on. Nil when *r* is not plain text of the file (a compiler fact's
+    # range, a synthesized def), so `Summaries` falls back to the revision.
+    # Memoized per revision: every summary lookup asks for the def's text.
+    def range_fingerprint(file : FileId, rev : UInt64, r : TextRange) : UInt64?
+      memo = @fingerprints[file]?
+      if memo.nil? || memo[0] != rev
+        memo = {rev, {} of TextRange => UInt64}
+        @fingerprints[file] = memo
       end
-    rescue IO::Error
-      nil
+      if fp = memo[1][r]?
+        return fp
+      end
+      text = if state = @vfs.file?(@vfs.uri(file))
+               state.revision == rev ? state.text : nil
+             else
+               file_text(file)
+             end
+      return nil unless text
+      return nil if r.end > text.bytesize || r.start > r.end
+      fp = StableHash.hash(text.to_slice[r.start.to_i, r.size.to_i])
+      memo[1][r] = fp
+      fp
+    end
+
+    # Per file: the revision the memo is for, and range fingerprints.
+    @fingerprints = {} of FileId => {UInt64, Hash(TextRange, UInt64)}
+
+    # Drops the summaries of *file*'s changed defs (and any in-place removed
+    # defs or changed method names) and every summary that read one, and the
+    # cached body results and call facts that read any of those. Called after
+    # an edit (`Index#update`), before the next request.
+    def invalidate_summaries(
+      file : FileId,
+      removed_items : Enumerable(UInt64)? = nil,
+      changed_names : Enumerable(String)? = nil,
+    ) : Nil
+      @fingerprints.delete(file)
+      dropped = @summaries.invalidate_file(file, removed_items: removed_items, changed_names: changed_names)
+      if !dropped.empty? && !@result_reads.empty?
+        @result_reads.reject! do |key, reads|
+          stale = reads.intersects?(dropped)
+          @results.delete(key) if stale
+          stale
+        end
+      end
+      if changed_names && !changed_names.empty?
+        @expansions.clear
+        invalidate_call_facts_for_names(file, changed_names)
+      end
+    end
+
+    private def invalidate_call_facts_for_names(edited_file : FileId, changed_names : Enumerable(String)) : Nil
+      return if @call_facts.empty?
+      names = Set(String).new
+      changed_names.each { |n| names << n }
+      names << "new" if names.includes?("initialize")
+      @call_facts.each do |fid, (_, per_body)|
+        next if fid == edited_file
+        any_dropped = false
+        per_body.reject! do |_, calls|
+          hit = names.any? { |n| calls.has_key?(n) }
+          any_dropped ||= hit
+          hit
+        end
+        @call_facts_complete.delete(fid) if any_dropped
+      end
     end
   end
 end

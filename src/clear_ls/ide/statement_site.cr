@@ -35,10 +35,14 @@ module ClearLS::IDE
     def self.at(text : String, start : UInt32, offset : UInt32) : Scope?
       return nil unless rest_blank?(text, offset)
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), PLACEHOLDER).apply(text)
-      tree = Syntax::Parser.new.parse(patched)
-      result = scope(tree, start, text, start, offset, PLACEHOLDER)
-      Syntax.keep_alive(tree)
-      result
+      parser = Syntax::Parser.new
+      tree = parser.parse(patched)
+      begin
+        scope(tree, start, text, start, offset, PLACEHOLDER)
+      ensure
+        tree.dispose
+        parser.dispose
+      end
     end
 
     # *tree* is the patched parse; *at* the placeholder's byte offset in

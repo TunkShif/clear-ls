@@ -85,6 +85,12 @@ changing it. Grammar quirks are in
 - A file body spans every namespace of its file: use the program as its
   namespace and look constants up at the expression (`type_body_ns`);
   `namespace_at(file, 0)` is inside a type declared on the first line.
+- Explicit-receiver defs (`def Foo.bar`) attach to the resolved receiver in
+  `DefMap#add_member` (tracked in `@member_owners` for `DefMap#owner_of`).
+  Only real-file / exact-source defs enter `@explicit_def_sites` over
+  `name_range.start..range.end` so the receiver token still resolves in
+  the enclosing namespace and non-exact macro call sites stay in their
+  caller namespace.
 - A file body starts at its first item, so a file opening with `def`
   has a file body and a def body with the same start. Key and dedupe
   bodies by `body.range`, never `range.start`, and get the file body
@@ -97,8 +103,11 @@ changing it. Grammar quirks are in
 - Probes need a Typing per program view (`Index#def_map_for(file)`): a
   stdlib file outside the project's closure is seen through the library
   view (all indexed files), a script through its own.
-- A summary is keyed by (file, item start, revision, fact key, self,
-  args). Members of one `{% for %}` and the two overloads of one
+- A summary is keyed by `(file, Item#object_id, def text fingerprint, fact
+  key, self, args)` rather than byte offsets or file revision so unchanged
+  or shifted defs keep their summaries across edits (`Index#update_with_changes`
+  must run before `Typing#invalidate_summaries` so `Item#move_to` updates
+  ranges first). Members of one `{% for %}` and the two overloads of one
   `delegate` share a start, so the fact key (`Item#fact_key`) is what
   tells them apart; drop it and they read each other's summaries. Facts
   store `index + 1`, so the first fact is not taken for a source item.
@@ -171,8 +180,19 @@ changing it. Grammar quirks are in
   `shard.yml` with a target.
 - Typing holds the summary cache: dropping one for a still-live map
   makes the next request re-infer everything it touches (a count-based
-  eviction did this on every multi-view search). Evicting disk-loaded
-  VFS states has the same effect, since re-reading bumps the revision.
+  eviction did this on every multi-view search). `VFS#@disk_revisions` keeps
+  `{size, mtime_ns, revision}` across `@disk` LRU evictions so reloading an
+  unchanged disk file reuses its revision without invalidating `Summaries`
+  or `CallFacts`.
+- **`Cooperative` checkpoints must raise (`Cooperative::Abort`), never
+  `Fiber.yield`.** Suspending inside `Summaries`/`Infer` lets interleaved
+  requests mutate shared `@stack` / `@scc_stack`; mid-SCC aborts unwind
+  cleanly through `rollback_scc` so partial results never leak into
+  `@cache`.
+- **Dispose transient `Syntax::Tree` and `Syntax::Parser` instances.** Under
+  `-Dcrystal_tree_sitter_no_init`, leaving short-lived native trees solely to
+  Boehm GC finalizers retains native memory in libc arenas; call `#dispose`
+  deterministically at scope exit (e.g. `VFS#read_transient`).
 - `String#hash` / `Object#hash` are seeded per process: never persist
   them or compare them across processes (Phase 11 cache, compiler fact
   digests). Use `ClearLS::StableHash`.

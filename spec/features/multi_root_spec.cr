@@ -262,6 +262,28 @@ describe "multi-root workspaces" do
     end
   end
 
+  it "matches an unopened document named through a symlink to its folder" do
+    files = TWO.merge({
+      "tool/src/shapes.cr" => "class Square\n  def initialize\n    @label = \"square\"\n  end\n\n  def area\n    @label\n  end\nend\n",
+    })
+    with_folders(files, ["app", "tool"], stdlib: PRELUDE_FILES) do |c|
+      with_link(c) do |link|
+        tool_doc = VFS.uri_for(File.join(link, "tool/src/tool.cr"))
+        shapes_doc = VFS.uri_for(File.join(link, "tool/src/shapes.cr"))
+        # Neither file was opened with didOpen.
+        c.locations_at("textDocument/definition", tool_doc, c.pos("tool/src/tool.cr", "Dep.v2", 4)).map(&.uri).should eq [c.uri("tool/lib/dep/src/dep.cr")]
+        hover = c.hover_at(shapes_doc, c.pos("tool/src/shapes.cr", "@label\n"))
+        hover.should_not be_nil
+        hover.not_nil!.should contain "@label : String"
+        hover.not_nil!.should contain "instance variable of `Square`"
+        c.request("workspace/symbol", {query: "tool_only"}).as_a.size.should eq 1
+        # Opening that same symlinked URI afterwards still remembers the client's spelling.
+        c.notify("textDocument/didOpen", {textDocument: {uri: tool_doc, languageId: "crystal", version: 1, text: File.read(File.join(c.root, "tool/src/tool.cr"))}})
+        c.locations_at("textDocument/definition", tool_doc, c.pos("tool/src/tool.cr", "Widget.new.tool_only", 11)).map(&.uri).should eq [tool_doc]
+      end
+    end
+  end
+
   it "keeps a folder and its documents named through one symlink" do
     with_folders(TWO, ["app"]) do |c|
       with_link(c) do |link|

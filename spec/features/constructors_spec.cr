@@ -239,14 +239,94 @@ describe "constructors" do
   it "type a hand-written self.new by its body" do
     with_client(APP, PRELUDE_FILES) do |c|
       c.open("src/app.cr")
-      {"b" => "String", "e" => "String", "w1" => "W", "w2" => "W", "r" => "NoReturn", "hw" => "W"}.each do |name, type|
+      {"b" => "String", "e" => "String", "w1" => "W", "w2" => "W", "r" => "NoReturn", "hw" => "W", "he" => "String"}.each do |name, type|
         c.hover!("src/app.cr", "#{name} = ").should contain "#{name} : #{type}\n"
       end
       c.hover!("src/app.cr", "B_CONST").should start_with "```crystal\nB_CONST : String\n```"
       c.hover!("src/app.cr", "W_CONST").should start_with "```crystal\nW_CONST : W\n```"
-      # Gap: an ivar's initializer is typed without inferring calls; a
-      # custom `self.new` leaves it unknown (the compiler: String).
-      c.hover!("src/app.cr", "he = ").should_not contain "he : E"
+      c.hover!("src/app.cr", "    @e\n", 4).should contain "@e : String\n"
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: c.uri("src/app.cr")}, range: {start: {line: 0, character: 0}, end: {line: 65, character: 0}}})
+      got = hints.as_a.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }
+      got.should contain({c.pos("src/app.cr", "@e = E.new(1)")[:line], " : String"})
+    end
+  end
+
+  it "infers class-level ivar, cvar, accessor, and record initializers" do
+    files = {
+      "src/app.cr" => <<-CR,
+        class E
+          def self.new(x : Int32)
+            "not an E"
+          end
+        end
+
+        class Boxed
+          @xs = [1, 2]
+          @v = make_v
+          @@c = E.new(1)
+          @k = E
+          property prop_e = E.new(1)
+
+          def self.make_v
+            "from_class"
+          end
+
+          def values
+            {@xs, @v, @@c, @k, @prop_e}
+          end
+        end
+
+        record Rec, val = E.new(1), item = make_inst
+
+        struct Rec
+          def make_inst
+            [1]
+          end
+
+          def read
+            {@val, @item}
+          end
+        end
+
+        class Cycle
+          @a = get_a
+          @x = @y
+          @y = @x
+
+          def get_a
+            @a
+          end
+
+          def read
+            {@a, @x, @y}
+          end
+        end
+
+        bx = Boxed.new
+        pe = bx.prop_e
+        rc = Rec.new
+        rv = rc.val
+        CR
+    }
+    with_client(files, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      c.hover!("src/app.cr", "@xs,").should contain "@xs : Array(Int32)"
+      c.hover!("src/app.cr", "@v,").should contain "@v : String"
+      c.hover!("src/app.cr", "@@c,").should contain "@@c : String"
+      c.hover!("src/app.cr", "@k,").should contain "@k : E.class"
+      c.hover!("src/app.cr", "@prop_e}").should contain "@prop_e : String"
+      c.hover!("src/app.cr", "property prop_e").should contain "def Boxed#prop_e() : String"
+      c.hover!("src/app.cr", "pe = ").should contain "pe : String"
+      c.hover!("src/app.cr", "@val,").should contain "@val : String"
+      c.hover!("src/app.cr", "@item}").should contain "@item : Array(Int32)"
+      c.hover!("src/app.cr", "rv = ").should contain "rv : String"
+      # Cyclic initializers terminate cleanly with unknown type.
+      c.hover!("src/app.cr", "@a,").should eq "```crystal\n@a\n```\n\ninstance variable of `Cycle`"
+      c.hover!("src/app.cr", "@x,").should eq "```crystal\n@x\n```\n\ninstance variable of `Cycle`"
+      hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 60, character: 0}}})
+      got = hints.as_a.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }
+      got.should contain({c.pos("src/app.cr", "property prop_e")[:line], " : String"})
+      got.should contain({c.pos("src/app.cr", "@@c =")[:line], " : String"})
     end
   end
 

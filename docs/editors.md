@@ -77,4 +77,6 @@ key. The server also handles these custom requests:
 | `clearLs/expandMacro` | `{textDocument, position}` | `{status, message, expansions: [{original, steps: [{source, macros}]}]}` |
 | `clearLs/clearCache` | none | Deletes the caches and re-indexes |
 | `clearLs/syntaxTree` | `{textDocument}` | The file's syntax tree as an S-expression (for debugging) |
+| `clearLs/memoryStats` | none | Process OS/GC/libc memory and internal cache attribution (for debugging / profiling) |
+| `clearLs/perfStats` | none | Per-method request counts and latency stats (for debugging / profiling) |
 

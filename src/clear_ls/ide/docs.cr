@@ -38,6 +38,9 @@ module ClearLS::IDE
     # `namespace_at` then picks whichever class was registered first.
     # A macro item is owned by the type that lists that item.
     private def self.owner_of(map : Semantics::DefMap, site : Semantics::Site) : Semantics::TypeId
+      if owner = map.member_owner_of(site)
+        return owner
+      end
       if site.item.origin.macro? || site.item.expansion
         if ref = site.item.expansion
           if exp = map.expansions[ref[0]]?

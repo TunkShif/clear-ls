@@ -79,6 +79,12 @@ module ClearLS::Syntax
   # (`Parser#reparse`). Sharing across fibers is safe for reads; use
   # `#copy` before handing the tree to another thread.
   class Tree
+    @@live_trees = Atomic(Int64).new(0_i64)
+
+    def self.live_count : Int64
+      @@live_trees.get
+    end
+
     getter text : String
     getter line_index : LineIndex
     # Byte ranges (in this text) whose structure changed relative to the tree
@@ -92,11 +98,31 @@ module ClearLS::Syntax
     @host_tree : WeakRef(Tree)? = nil
     @branches : Hash(UInt32, Tree)? = nil
     @branch_lock = Mutex.new
+    @disposed = false
 
     protected def initialize(@raw, @text, @line_index, @changed_ranges = nil)
+      @@live_trees.add(1)
+    end
+
+    # Explicitly frees the native Tree-sitter tree (and any cached
+    # `#macro_branch` trees) without waiting for GC finalization. Only call
+    # on a strictly-owned transient `Tree` with no escaping `Node`s.
+    def dispose : Nil
+      return if @disposed
+      @disposed = true
+      @@live_trees.sub(1)
+      if branches = @branches
+        @branches = nil
+        branches.each_value(&.dispose)
+      end
+      LibTreeSitter.ts_tree_delete(@raw)
+      @raw = Pointer(LibTreeSitter::TSTree).null
     end
 
     def finalize
+      return if @disposed
+      @disposed = true
+      @@live_trees.sub(1)
       LibTreeSitter.ts_tree_delete(@raw)
     end
 
@@ -151,7 +177,12 @@ module ClearLS::Syntax
       @branch_lock.synchronize do
         branches = @branches ||= {} of UInt32 => Tree
         branches[body.start_byte] ||= begin
-          t = Parser.new.parse_ranges(@text, parts.map(&.range), @line_index)
+          p = Parser.new
+          t = begin
+            p.parse_ranges(@text, parts.map(&.range), @line_index)
+          ensure
+            p.dispose
+          end
           t.host = body
           t
         end
@@ -194,6 +225,7 @@ module ClearLS::Syntax
   # Wraps a `TSParser`. Not thread-safe; use one parser per thread.
   class Parser
     @raw : LibTreeSitter::TSParser*
+    @disposed = false
 
     def initialize
       @raw = LibTreeSitter.ts_parser_new
@@ -202,8 +234,15 @@ module ClearLS::Syntax
       end
     end
 
-    def finalize
+    def dispose : Nil
+      return if @disposed
+      @disposed = true
       LibTreeSitter.ts_parser_delete(@raw)
+      @raw = Pointer(LibTreeSitter::TSParser).null
+    end
+
+    def finalize
+      dispose
     end
 
     def parse(text : String) : Tree
@@ -250,9 +289,13 @@ module ClearLS::Syntax
         text, index = new_text, new_index
       end
       edited = Tree.new(raw, text, index)
-      tree = build(text, index, edited)
-      tree.compute_changed_ranges(edited)
-      tree
+      begin
+        tree = build(text, index, edited)
+        tree.compute_changed_ranges(edited)
+        tree
+      ensure
+        edited.dispose
+      end
     end
 
     private def build(text : String, index : LineIndex, old : Tree?) : Tree

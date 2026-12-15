@@ -71,6 +71,10 @@ module ClearLS::Workspace
     @project_view = View.new([] of FileId)
     # Views of workspace files outside the project's closure, by file.
     @file_views = {} of FileId => View
+    # LRU of non-project views with a built DefMap; idle views past
+    # `max_non_project_views` have their `def_map` dropped and rebuilt on demand.
+    @non_project_lru = [] of View
+    property max_non_project_views : Int32 = 4
     @facts = CompilerFacts.new
     # Session-level cache of declaration-level macro expansions across DefMap rebuilds.
     getter expansion_cache = Semantics::ExpansionCache.new
@@ -150,6 +154,38 @@ module ClearLS::Workspace
         return map_of(view_for(file))
       end
       map
+    end
+
+    # Already-built DefMap of the view that *file* belongs to, without
+    # creating views or building maps.
+    def built_def_map_for?(file : FileId) : Semantics::DefMap?
+      if (map = @project_view.def_map) && @project_view.files.try(&.includes?(file))
+        return map
+      end
+      entry = @entries[file]? || return @project_view.def_map
+      return @library_view.try(&.def_map) if library_path?(entry.path)
+      if (group = spec_group(entry))
+        return @spec_views[group]?.try(&.def_map)
+      end
+      if (sv = @support_views[file]?)
+        return sv.def_map
+      end
+      if entry.path.includes?("/spec/")
+        @spec_views.each_value do |v|
+          if (map = v.def_map) && v.files.try(&.includes?(file))
+            return map
+          end
+        end
+      end
+      if (fv = @file_views[file]?)
+        return fv.def_map
+      end
+      @nested_views.each_value do |v|
+        if (map = v.def_map) && v.files.try(&.includes?(file))
+          return map
+        end
+      end
+      nil
     end
 
     # The project view when *file* is in its closure (or not indexed),
@@ -343,7 +379,7 @@ module ClearLS::Workspace
     end
 
     private def map_of(view : View) : Semantics::DefMap
-      view.def_map ||= begin
+      map = view.def_map || begin
         @rebuilds += 1
         visible = files_of(view)
         roots = view_roots(view)
@@ -353,9 +389,9 @@ module ClearLS::Workspace
                   [] of FileId
                 end
         builder = make_builder
-        map = builder.build(roots, extra)
-        if map.stats.any_capped?
-          @on_def_map_capped.try &.call(map.stats)
+        built = builder.build(roots, extra)
+        if built.stats.any_capped?
+          @on_def_map_capped.try &.call(built.stats)
         end
         if view == @library_view
           unless builder.visited.subset_of?(visible)
@@ -375,13 +411,42 @@ module ClearLS::Workspace
         unless @facts.empty? && @stdlib_facts.empty?
           elapsed = Time.measure do
             file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
-            @fact_members = @stdlib_facts.apply(map, file_id, ->saved_text(String), visible) +
-                            @facts.apply(map, file_id, ->saved_text(String), visible)
+            @fact_members = @stdlib_facts.apply(built, file_id, ->saved_text(String), visible) +
+                            @facts.apply(built, file_id, ->saved_text(String), visible)
           end
           Log.debug { "applied compiler facts: #{@fact_members} members in #{elapsed.total_milliseconds.round(1)}ms" }
         end
-        map
+        view.def_map = built
       end
+      touch_non_project_view(view)
+      map
+    end
+
+    private def touch_non_project_view(view : View) : Nil
+      return if view.same?(@project_view) || @max_non_project_views <= 0
+      @non_project_lru.delete(view)
+      @non_project_lru << view
+      evict_idle_views
+    end
+
+    # Drops DefMaps of idle (no open editor buffer) non-project views past
+    # `max_non_project_views`, oldest first.
+    def evict_idle_views : Nil
+      return if @max_non_project_views <= 0
+      while @non_project_lru.size > @max_non_project_views
+        idx = @non_project_lru.index { |v| !view_has_open_file?(v) }
+        break unless idx
+        evicted = @non_project_lru.delete_at(idx)
+        evicted.def_map = nil
+      end
+    end
+
+    private def view_has_open_file?(view : View) : Bool
+      files = view.files || return false
+      @vfs.each_open_id do |id|
+        return true if files.includes?(id)
+      end
+      false
     end
 
     private def view_roots(view : View) : Array(FileId)
@@ -611,6 +676,7 @@ module ClearLS::Workspace
       @spec_views.clear
       @helper_groups.clear
       @support_views.clear
+      @non_project_lru.clear
     end
 
     def entry?(file : FileId) : Entry?
@@ -774,7 +840,7 @@ module ClearLS::Workspace
           return Loaded.new(path, make_entry(path, tree), words, Cached::GlobalHit)
         end
         meta = Cache::FileMeta.new(path, text.bytesize.to_i64, mtime, hash)
-        return Loaded.new(path, make_entry(path, Items::Lower.lower(parser.parse(text))), words, Cached::GlobalMiss, meta)
+        return Loaded.new(path, make_entry(path, parse_and_lower(parser, text)), words, Cached::GlobalMiss, meta)
       end
       if local = @local
         # Local entries: size + mtime, so a hit doesn't read the file.
@@ -787,17 +853,26 @@ module ClearLS::Workspace
         text = File.read(path)
         words = library_path?(path) ? nil : Index.words(text)
         meta = Cache::FileMeta.new(path, info.size, Cache::Local.mtime(info), 0_u64)
-        return Loaded.new(path, make_entry(path, Items::Lower.lower(parser.parse(text))), words, Cached::LocalMiss, meta)
+        return Loaded.new(path, make_entry(path, parse_and_lower(parser, text)), words, Cached::LocalMiss, meta)
       end
       text = File.read(path)
       words = library_path?(path) ? nil : Index.words(text)
-      Loaded.new(path, make_entry(path, Items::Lower.lower(parser.parse(text))), words)
+      Loaded.new(path, make_entry(path, parse_and_lower(parser, text)), words)
     rescue ex : IO::Error | File::Error
       Log.warn { "cannot read #{path}: #{ex.message}" }
       Loaded.new(path, nil, nil)
     rescue ex
       Log.error(exception: ex) { "failed to index #{path}" }
       Loaded.new(path, nil, nil)
+    end
+
+    private def parse_and_lower(parser : Syntax::Parser, text : String) : Items::ItemTree
+      tree = parser.parse(text)
+      begin
+        Items::Lower.lower(tree)
+      ensure
+        tree.dispose
+      end
     end
 
     # Hands a loaded file to its cache layer (indexing fiber only).
@@ -826,6 +901,13 @@ module ClearLS::Workspace
     # Re-lowers an open/changed file from its current VFS state. Returns true
     # when declarations changed (DefMap invalidated).
     def update(state : FileState) : Bool
+      update_with_changes(state)[0]
+    end
+
+    # Like `#update`, and also returns any plain-`def` in-place changes so
+    # `IDE::Typing#invalidate_summaries` can invalidate affected callers
+    # without discarding the `Typing`.
+    def update_with_changes(state : FileState) : {Bool, Semantics::DefMapBuilder::DefChanges?}
       # An open buffer with no disk file counts as an existing file for
       # requires: update the resolver's set before this file's own
       # requires are computed, and re-resolve the other entries once the
@@ -843,15 +925,17 @@ module ClearLS::Workspace
       if !changed && old && reflected_def_bodies_changed?(state.id, state.text, old.items, items)
         changed = true
       end
+      def_changes = nil.as(Semantics::DefMapBuilder::DefChanges?)
       if changed
-        if old && !unsaved_changed &&
-           entry.requires == old.requires &&
-           try_early_cutoff(state, path, old, items, entry)
-          return false
-        end
-        if old && !unsaved_changed &&
-           try_dangling_member_cutoff(state, path, old)
-          return false
+        if old && !unsaved_changed
+          cutoff_changes = Semantics::DefMapBuilder::DefChanges.new
+          if try_dangling_member_cutoff(state, path, old, def_changes: cutoff_changes)
+            return {false, cutoff_changes.empty? ? nil : cutoff_changes}
+          end
+          if entry.requires == old.requires &&
+             try_early_cutoff(state, path, old, items, entry, def_changes: cutoff_changes)
+            return {false, cutoff_changes.empty? ? nil : cutoff_changes}
+          end
         end
         @entries[state.id] = entry
         invalidate_maps
@@ -878,12 +962,13 @@ module ClearLS::Workspace
         end
       end
       changed = rerequire_entries || changed if unsaved_changed
-      changed
+      {changed, def_changes}
     end
 
     # Attempts local early cutoff for edits that changed only macro-call text
-    # (e.g. typing inside a `def` body inside a DSL macro block): re-expands
-    # changed calls in place across every live DefMap containing *state.id*.
+    # (e.g. typing inside a `def` body inside a DSL macro block) or only
+    # non-macro calls / plain `def`s: updates every live DefMap containing
+    # *state.id* in place when safe.
     private def try_early_cutoff(
       state : FileState,
       path : String,
@@ -892,6 +977,7 @@ module ClearLS::Workspace
       new_entry : Entry,
       *,
       text : String = state.text,
+      def_changes : Semantics::DefMapBuilder::DefChanges? = nil,
     ) : Bool
       live_maps = [] of Semantics::DefMap
       each_view do |v|
@@ -903,6 +989,21 @@ module ClearLS::Workspace
       return false if live_maps.empty?
 
       builder = make_builder
+      if old.structural_fingerprint != new_entry.structural_fingerprint
+        plans = [] of Semantics::DefMapBuilder::InPlaceDefPlan
+        live_maps.each do |map|
+          plan = builder.prepare_non_macro_or_def_update(map, state.id, old.items, new_items, text) || return false
+          plans << plan
+        end
+        Semantics::DefMapBuilder.apply_tree_splice(old.items, new_items, plans.first)
+        plans.each do |plan|
+          Semantics::DefMapBuilder.apply_def_map_plan(plan, def_changes)
+          remap_reflected_def_bodies_with_pairs(plan.def_map, state.id, plan.statement_pairs)
+        end
+        @entries[state.id] = Entry.new(path, old.items, new_entry.fingerprint, new_entry.structural_fingerprint, new_entry.requires, new_entry.resolved_requires)
+        return true
+      end
+
       live_maps.each do |map|
         return false unless builder.try_update_in_place(map, state.id, old.items, new_items, text, move_tree: false)
       end
@@ -917,10 +1018,16 @@ module ClearLS::Workspace
     # (`end`, `if`, etc.) causes the parser to swallow the following block
     # boundary, blanks those operators (keeping byte offsets identical) and
     # checks whether declarations are unchanged or pass early cutoff.
-    private def try_dangling_member_cutoff(state : FileState, path : String, old : Entry) : Bool
+    private def try_dangling_member_cutoff(
+      state : FileState,
+      path : String,
+      old : Entry,
+      *,
+      def_changes : Semantics::DefMapBuilder::DefChanges? = nil,
+    ) : Bool
       sanitized = sanitize_dangling_member_access(state.text, state.tree) || return false
       parser = (@sanitize_parser ||= Syntax::Parser.new)
-      sanitized_items = Items::Lower.lower(parser.parse(sanitized))
+      sanitized_items = parse_and_lower(parser, sanitized)
       sanitized_entry = make_entry(path, sanitized_items)
       return false unless sanitized_entry.requires == old.requires
 
@@ -936,7 +1043,7 @@ module ClearLS::Workspace
         return true
       end
 
-      try_early_cutoff(state, path, old, sanitized_items, sanitized_entry, text: sanitized)
+      try_early_cutoff(state, path, old, sanitized_items, sanitized_entry, text: sanitized, def_changes: def_changes)
     end
 
     private def sanitize_dangling_member_access(text : String, tree : Syntax::Tree) : String?
@@ -1116,6 +1223,82 @@ module ClearLS::Workspace
       h
     end
 
+    # Workspace files belonging to the project view or a grouped spec view.
+    # Excludes library files and standalone loose files (scripts, probes,
+    # fixtures without shard.yml) so background warm-up does not instantiate
+    # dozens of single-file DefMaps and IDE::Typings.
+    def warmup_files : Array(String)
+      proj = files_of(@project_view)
+      result = [] of String
+      @entries.each do |id, entry|
+        next if library_path?(entry.path)
+        if proj.includes?(id) || !spec_group(entry).nil? || !spec_view_containing(id, entry).nil?
+          result << entry.path
+        end
+      end
+      result
+    end
+
+    def memory_stats
+      words_total = 0_i64
+      @words.each_value { |s| words_total += s.size }
+      built = [] of NamedTuple(
+        kind: String,
+        files: Int32,
+        types: Int32,
+        member_sites: Int32,
+        attached_facts: Int32,
+        reflected_def_bodies: Int32,
+        constant_values: Int32,
+        ancestors_cache: Int32,
+        expansions: Int32,
+        expansion_cached_trees: Int32,
+        expansion_text_bytes: Int64,
+      )
+      add_view = ->(kind : String, v : View) do
+        if m = v.def_map
+          ms = m.memory_stats
+          built << {
+            kind:                   kind,
+            files:                  v.files.try(&.size) || 0,
+            types:                  ms[:types],
+            member_sites:           ms[:member_sites],
+            attached_facts:         ms[:attached_facts],
+            reflected_def_bodies:   ms[:reflected_def_bodies],
+            constant_values:        ms[:constant_values],
+            ancestors_cache:        ms[:ancestors_cache],
+            expansions:             ms[:expansions],
+            expansion_cached_trees: ms[:expansion_cached_trees],
+            expansion_text_bytes:   ms[:expansion_text_bytes],
+          }
+        end
+      end
+      add_view.call("project", @project_view)
+      @spec_views.each_value { |v| add_view.call("spec", v) }
+      @file_views.each_value { |v| add_view.call("file", v) }
+      @nested_views.each_value { |v| add_view.call("nested", v) }
+      @library_view.try { |v| add_view.call("library", v) }
+
+      {
+        root:            @project.root,
+        entries:         @entries.size,
+        words_files:     @words.size,
+        words_total:     words_total,
+        rebuilds:        @rebuilds,
+        view_stats:      view_stats,
+        expansion_cache: {
+          entries:         @expansion_cache.size,
+          total_bytes:     @expansion_cache.total_bytes,
+          hits:            @expansion_cache.hits,
+          misses:          @expansion_cache.misses,
+          persistent_hits: @expansion_cache.persistent_hits,
+        },
+        built_def_maps: built,
+        store_cache:    @store.try(&.memory_stats),
+        local_cache:    @local.try(&.memory_stats),
+      }
+    end
+
     # Sum of `BuildStats` over every view with a built DefMap. Views whose
     # map is still lazy contribute nothing.
     def def_map_stats : Semantics::BuildStats
@@ -1174,6 +1357,21 @@ module ClearLS::Workspace
           collect_moved_ranges(item, neu, moved)
         end
       end
+      updated = {} of TextRange => UInt64
+      bodies.each do |range, hash|
+        updated[moved[range]? || range] = hash
+      end
+      map.reflected_def_bodies[file] = updated
+    end
+
+    private def remap_reflected_def_bodies_with_pairs(
+      map : Semantics::DefMap,
+      file : FileId,
+      pairs : Array({TextRange, TextRange}),
+    ) : Nil
+      bodies = map.reflected_def_bodies[file]? || return
+      return if bodies.empty?
+      moved = pairs.to_h
       updated = {} of TextRange => UInt64
       bodies.each do |range, hash|
         updated[moved[range]? || range] = hash

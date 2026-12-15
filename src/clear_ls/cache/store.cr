@@ -454,6 +454,27 @@ module ClearLS::Cache
       File.join(@dir, "packs", key.gsub(/[^A-Za-z0-9._+-]/, '_') + ".expansions.pack")
     end
 
+    def memory_stats
+      packs_count = 0
+      packs_bytes = 0_i64
+      @packs.each_value do |p|
+        next unless p
+        packs_count += 1
+        packs_bytes += p.bytesize
+      end
+      exp_entries = 0
+      @expansion_pack_counts.each_value { |n| exp_entries += n }
+      exp_bytes = 0_i64
+      @expansion_pack_bytes.each_value { |b| exp_bytes += b }
+      {
+        packs_count:             packs_count,
+        packs_bytes:             packs_bytes,
+        expansion_packs_count:   @expansion_packs.size,
+        expansion_packs_entries: exp_entries,
+        expansion_packs_bytes:   exp_bytes,
+      }
+    end
+
     private def read_pack(area : Area) : Pack?
       path = pack_path(area.key)
       return nil unless File.file?(path)

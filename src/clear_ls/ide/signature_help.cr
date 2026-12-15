@@ -30,28 +30,30 @@ module ClearLS::IDE
     def help(offset : UInt32) : SignatureHelpResult?
       text = @state.text
       ctx = CallContext.find(text, offset) || return nil
-      call, inf = analyse(text, offset, ctx) || return nil
-      res = inf.resolutions[call.id]? || inf.resolve_call(call)
-      viable = res.matches
-      rest = res.family.reject { |m| viable.any? { |v| same_site?(v, m) } }
-      ordered = (viable + rest).uniq { |m| signature_key(m) }.first(MAX_SIGNATURES)
-      sigs = ordered.map { |m| signature_info(m, ctx, call.name == "new") }
-      # `E.new(` of a type without any `initialize`: the generated `new()`.
-      if call.name == "new" && (r = call.receiver) && (rt = @typing.table[inf.type_of(r)]).kind.metaclass? &&
-         (id = @typing.table[rt.args[0]].def_id) && Types::Constructors.of(@typing.def_map, id).any?(&.site.nil?)
-        sigs << SignatureInfo.new("new()", "generated (no `initialize`)", [] of ParameterInfo, nil)
+      with_analysed(text, offset, ctx) do |call, inf|
+        res = inf.resolutions[call.id]? || inf.resolve_call(call)
+        viable = res.matches
+        rest = res.family.reject { |m| viable.any? { |v| same_site?(v, m) } }
+        ordered = (viable + rest).uniq { |m| signature_key(m) }.first(MAX_SIGNATURES)
+        sigs = ordered.map { |m| signature_info(m, ctx, call.name == "new") }
+        # `E.new(` of a type without any `initialize`: the generated `new()`.
+        if call.name == "new" && (r = call.receiver) && (rt = @typing.table[inf.type_of(r)]).kind.metaclass? &&
+           (id = @typing.table[rt.args[0]].def_id) && Types::Constructors.of(@typing.def_map, id).any?(&.site.nil?)
+          sigs << SignatureInfo.new("new()", "generated (no `initialize`)", [] of ParameterInfo, nil)
+        end
+        return nil if sigs.empty?
+        SignatureHelpResult.new(sigs, 0)
       end
-      return nil if sigs.empty?
-      SignatureHelpResult.new(sigs, 0)
     end
 
     # Viable overloads of the call around *offset*, or the whole family when
     # none fits; nil outside calls.
     def viable_matches(offset : UInt32) : Array(Types::MethodMatch)?
       ctx = CallContext.find(@state.text, offset) || return nil
-      call, inf = analyse(@state.text, offset, ctx) || return nil
-      res = inf.resolutions[call.id]? || inf.resolve_call(call)
-      res.candidates.empty? ? res.family : res.matches
+      with_analysed(@state.text, offset, ctx) do |call, inf|
+        res = inf.resolutions[call.id]? || inf.resolve_call(call)
+        res.candidates.empty? ? res.family : res.matches
+      end
     end
 
     # Same declaration. Not by location: overloads from one `{% for %}`
@@ -71,8 +73,9 @@ module ClearLS::IDE
        item.name, item.signature.try(&.to_s)}
     end
 
-    # Parses the patched buffer and finds the call whose `(` is ctx's.
-    private def analyse(text : String, offset : UInt32, ctx : CallContext) : {HIR::Expr, Types::Infer}?
+    # Parses the patched buffer and finds the call whose `(` is ctx's,
+    # disposing the transient tree and parser when the block finishes.
+    private def with_analysed(text : String, offset : UInt32, ctx : CallContext, &)
       arg_start = text.byte_slice(ctx.open_paren + 1, offset - ctx.open_paren - 1)
       current = arg_start.split(',').last? || ""
       insert = ""
@@ -87,12 +90,18 @@ module ClearLS::IDE
       insert += ")" unless closed_on_line?(text, offset)
       tail_from = offset + (word && current.strip.empty? ? word.bytesize : 0)
       patched = text.byte_slice(0, offset) + insert + text.byte_slice(tail_from, text.bytesize - tail_from)
-      tree = Syntax::Parser.new.parse(patched)
-      state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x4000_0000_0000_0000_u64, @state.version, tree)
-      bodies = Bodies.new(state)
-      body, inf = @typing.infer_at(state, bodies, ctx.open_paren, cache: false) || return nil
-      call = body.exprs.find { |e| e.kind.call? && e.name_range.try(&.start) == ctx.name_start } || return nil
-      {call, inf}
+      parser = Syntax::Parser.new
+      tree = parser.parse(patched)
+      begin
+        state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x4000_0000_0000_0000_u64, @state.version, tree)
+        bodies = Bodies.new(state)
+        body, inf = @typing.infer_at(state, bodies, ctx.open_paren, cache: false) || return nil
+        call = body.exprs.find { |e| e.kind.call? && e.name_range.try(&.start) == ctx.name_start } || return nil
+        yield call, inf
+      ensure
+        tree.dispose
+        parser.dispose
+      end
     end
 
     # Does the rest of the line close the call's `(`?

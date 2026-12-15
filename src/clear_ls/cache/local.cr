@@ -59,6 +59,15 @@ module ClearLS::Cache
       File.join(@dir, "dirs.pack")
     end
 
+    def memory_stats
+      {
+        items_pack_bytes: @pack.try(&.bytesize) || 0_i64,
+        dirs_pack_bytes:  @dirs.try(&.bytesize) || 0_i64,
+        fresh_entries:    @fresh.size,
+        listed_dirs:      @listed.size,
+      }
+    end
+
     # Names in *dir* (like `Dir.children`), from the cache while the
     # directory's mtime matches. Main fiber only.
     def children(dir : String) : Array(String)

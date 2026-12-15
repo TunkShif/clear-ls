@@ -72,8 +72,15 @@ module ClearLS::IDE
         end
         if node.kind.class_def? || node.kind.struct_def? || node.kind.module_def?
           scopes << {node.end_byte, own_params(node), true}
-        elsif (node.kind.method_def? || node.kind.abstract_method_def?) && (f = node.field(Syntax::Field::Forall))
-          scopes << {node.end_byte, f.named_children.map(&.text).to_set, false}
+        elsif node.kind.method_def? || node.kind.abstract_method_def?
+          if (recv = node.fields(Syntax::Field::ClassNode).find(&.named?)) && recv.text != "self" &&
+             (name_node = node.field(Syntax::Field::Name))
+            params = @def_map.try { |m| m[m.namespace_at(@state.id, name_node.start_byte)].type_params.to_set } || Set(String).new
+            scopes << {node.end_byte, params, true}
+          end
+          if f = node.field(Syntax::Field::Forall)
+            scopes << {node.end_byte, f.named_children.map(&.text).to_set, false}
+          end
         end
         case node.kind
         when .instance_var?
@@ -82,7 +89,7 @@ module ClearLS::IDE
           emit.call(node.range, TokenType::Property, TokenModifier::Static)
         when .method_def?, .abstract_method_def?, .macro_def?, .fun_def?
           if name = node.field(Syntax::Field::Name)
-            type = node.kind.macro_def? ? TokenType::Macro : (node.kind.fun_def? || top_level?(node) ? TokenType::Function : TokenType::Method)
+            type = node.kind.macro_def? ? TokenType::Macro : (node.kind.fun_def? || (top_level?(node) && node.fields(Syntax::Field::ClassNode).none?(&.named?)) ? TokenType::Function : TokenType::Method)
             mods = TokenModifier::Declaration
             mods |= TokenModifier::Static if node.fields(Syntax::Field::ClassNode).any?(&.named?)
             mods |= TokenModifier::Abstract if node.kind.abstract_method_def?
@@ -135,7 +142,8 @@ module ClearLS::IDE
     private def header_name?(node : Syntax::Node) : Bool
       p = node.parent || return false
       (p.kind.generic_type? && p.field(Syntax::Field::Params).try(&.range.touches?(node.start_byte)) != true) ||
-        p.kind.class_def? || p.kind.struct_def? || p.kind.module_def?
+        p.kind.class_def? || p.kind.struct_def? || p.kind.module_def? ||
+        ((p.kind.method_def? || p.kind.abstract_method_def?) && p.fields(Syntax::Field::ClassNode).includes?(node))
     end
 
     private def constant_tokens(node : Syntax::Node, emit) : Nil

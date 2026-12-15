@@ -3,6 +3,8 @@ require "./diagnostics"
 require "./formatting"
 require "./expand"
 require "./warmup"
+require "./memory_stats"
+require "./perf_stats"
 require "../ide/analysis"
 require "../ide/semantic_tokens"
 require "../ide/completion"
@@ -288,7 +290,7 @@ module ClearLS::LSP
           job.checkpoint
         end
         nil
-      end).tap do |f|
+      end, ->(file : FileId) { existing_typing(file) }).tap do |f|
         f.max_candidates = @settings.int("budgets.maxCandidates").to_i
       end
     end
@@ -592,7 +594,8 @@ module ClearLS::LSP
       range = TextRange.new(offset(state, r["start"]), offset(state, r["end"]))
       return [] of Nil unless @settings.bool("inlayHints.enabled")
       kinds = IDE::InlayHintKinds.new(@settings.bool("inlayHints.locals"), @settings.bool("inlayHints.blockParams"),
-        @settings.bool("inlayHints.returnTypes"), @settings.bool("inlayHints.aliases"), @settings.bool("inlayHints.ivars"))
+        @settings.bool("inlayHints.returnTypes"), @settings.bool("inlayHints.aliases"), @settings.bool("inlayHints.ivars"),
+        @settings.int("inlayHints.maxTypeLength").clamp(0_i64, Int32::MAX.to_i64).to_i32)
       type_info(state).inlay_hints(range, kinds).map do |h|
         p = state.line_index.position(h.offset, @encoding)
         {position: {line: p.line, character: p.column}, label: h.label, kind: 1, paddingLeft: false}
@@ -604,6 +607,7 @@ module ClearLS::LSP
     # Typing state per DefMap (one per program view): a new map
     # (declarations changed) means a fresh type table and caches.
     @typings = {} of UInt64 => {Semantics::DefMap, IDE::Typing}
+    @typing_sources = IDE::Typing::SourceCache.new
 
     private def typing(file : FileId) : IDE::Typing
       map = index.def_map_for(file)
@@ -615,12 +619,20 @@ module ClearLS::LSP
       # Live views keep theirs: a references search walks many views, and
       # evicting by count threw their summary caches away every search.
       @typings.reject! { |_, (m, _)| @indexes.none?(&.live_map?(m)) }
-      @typings[key] = {map, IDE::Typing.new(map, @vfs, index.project.crystal_version)}
+      @typings[key] = {map, IDE::Typing.new(map, @vfs, index.project.crystal_version, sources: @typing_sources)}
       @typings[key][1]
     end
 
     private def typing(state : FileState) : IDE::Typing
       typing(state.id)
+    end
+
+    # Existing live `IDE::Typing` for *file* without building a new DefMap.
+    private def existing_typing(file : FileId) : IDE::Typing?
+      map = index.built_def_map_for?(file) || return nil
+      if (t = @typings[map.object_id]?) && t[0].same?(map)
+        t[1]
+      end
     end
 
     private def type_info(state : FileState) : IDE::TypeInfo

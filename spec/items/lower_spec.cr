@@ -1080,6 +1080,152 @@ describe Lower do
     t.each_item { |i| names << i.name }
     names.should eq ["A", "kept"]
   end
+
+  it "recovers downstream private/protected defs and annotations across an unclosed def (MISSING end)" do
+    src = <<-CR
+      class Interpreter
+        @[NoInline]
+        def foo(x : Value)
+          x.truthy?
+
+        private def bar(y : Int32) : Bool
+          true
+        end
+
+        protected def baz
+          1
+        end
+
+        # Doc for qux
+        @[AlwaysInline]
+        private def qux : String
+          "ok"
+        end
+      end
+      CR
+    t = items_of(src)
+    interp = find(t, "Interpreter")
+    interp.children.map(&.name).should eq ["foo", "bar", "baz", "qux"]
+
+    foo = find(t, "foo")
+    foo.annotations.should eq ["NoInline"]
+    foo.signature.not_nil!.params.map(&.name).should eq ["x"]
+
+    bar = find(t, "bar")
+    bar.visibility.should eq Visibility::Private
+    bar.annotations.should be_empty
+    bar.signature.not_nil!.to_s.should eq "(y : Int32) : Bool"
+
+    baz = find(t, "baz")
+    baz.visibility.should eq Visibility::Protected
+    baz.annotations.should be_empty
+
+    qux = find(t, "qux")
+    qux.visibility.should eq Visibility::Private
+    qux.doc.should eq "Doc for qux"
+    qux.annotations.should eq ["AlwaysInline"]
+    qux.signature.not_nil!.return_type.should eq "String"
+  end
+
+  it "recovers downstream private/protected defs across an unclosed def with header error (missing closing paren)" do
+    src = <<-CR
+      class Interpreter
+        @[NoInline]
+        def foo(x : Value
+          x.truthy?
+
+        private def bar(y : Int32) : Bool
+          true
+        end
+
+        protected def baz
+          1
+        end
+
+        # Doc for qux
+        @[AlwaysInline]
+        private def qux : String
+          "ok"
+        end
+      end
+      CR
+    Syntax::Parser.new.parse(src).has_error?.should be_true
+    t = items_of(src)
+    interp = find(t, "Interpreter")
+    interp.children.map(&.name).should eq ["foo", "bar", "baz", "qux"]
+    find(t, "foo").annotations.should eq ["NoInline"]
+    bar = find(t, "bar")
+    bar.visibility.should eq Visibility::Private
+    bar.annotations.should be_empty
+    bar.signature.not_nil!.to_s.should eq "(y : Int32) : Bool"
+    find(t, "baz").visibility.should eq Visibility::Protected
+    qux = find(t, "qux")
+    qux.visibility.should eq Visibility::Private
+    qux.doc.should eq "Doc for qux"
+    qux.annotations.should eq ["AlwaysInline"]
+    qux.signature.not_nil!.return_type.should eq "String"
+  end
+
+  it "recovers mixed downstream declarations and avoids misattributing spilled ivars across an unclosed def" do
+    src = <<-CR
+      class Box
+        @[NoInline]
+        def foo(x : Value)
+          @local_in_foo = 1
+
+        include Mix
+
+        def bar
+          @inside_bar = 2
+        end
+
+        CONST = 1
+        @typed : Int32
+        @init = 1
+        getter prop : String
+        record Rec, a : Int32
+
+        # Nested struct doc
+        @[Packed]
+        private struct Sub
+        end
+
+        private def baz
+          3
+        end
+      end
+      CR
+    t = items_of(src)
+    box = find(t, "Box")
+    box.includes.should eq ["Mix"]
+    box.macro_calls.map(&.name).should eq ["getter", "record"]
+    box.children.map(&.name).should eq ["foo", "@local_in_foo", "bar", "@inside_bar", "CONST", "@typed", "@init", "prop", "@prop", "Rec", "Sub", "baz"]
+
+    foo = find(t, "foo")
+    foo.annotations.should eq ["NoInline"]
+    local_iv = box.children.find! { |c| c.name == "@local_in_foo" }
+    local_iv.origin.should eq Origin::Assigned
+    local_iv.doc.should eq "foo"
+
+    # `@init = 1` at class level must stay an initializer, NOT Origin::Assigned of `foo`.
+    class_iv = box.children.find! { |c| c.name == "@init" }
+    class_iv.origin.should eq Origin::Source
+    class_iv.initializer?.should be_true
+
+    bar_iv = box.children.find! { |c| c.name == "@inside_bar" }
+    bar_iv.origin.should eq Origin::Assigned
+    bar_iv.doc.should eq "bar"
+
+    sub = find(t, "Sub")
+    sub.kind.should eq ItemKind::Struct
+    sub.visibility.should eq Visibility::Private
+    sub.doc.should eq "Nested struct doc"
+    sub.annotations.should eq ["Packed"]
+
+    baz = find(t, "baz")
+    baz.visibility.should eq Visibility::Private
+    baz.annotations.should be_empty
+  end
 end
 
 describe "ItemTree#fingerprint" do

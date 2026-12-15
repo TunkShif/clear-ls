@@ -354,11 +354,9 @@ module ClearLS::Items
       end
     end
 
-    # Takes the positions of *other*, a re-lowering of this item after an
-    # edit with an equal fingerprint (same declarations, moved). Items are
-    # shared with the DefMap, so updating them in place keeps its sites
-    # current without a rebuild.
-    def move_to(other : Item) : Nil
+    # Takes the positions and non-child declarations of *other* without
+    # descending into `#children`. Used when splicing children in place.
+    def move_shallow_to(other : Item) : Nil
       @range = other.range
       @name_range = other.name_range
       @order = other.order
@@ -368,6 +366,14 @@ module ClearLS::Items
       @macro_calls.replace(other.macro_calls)
       @inline_macros.replace(other.inline_macros)
       @mixins.replace(other.mixins)
+    end
+
+    # Takes the positions of *other*, a re-lowering of this item after an
+    # edit with an equal fingerprint (same declarations, moved). Items are
+    # shared with the DefMap, so updating them in place keeps its sites
+    # current without a rebuild.
+    def move_to(other : Item) : Nil
+      move_shallow_to(other)
       @children.each_with_index { |c, i| other.children[i]?.try { |oc| c.move_to(oc) } }
     end
 
@@ -404,7 +410,7 @@ module ClearLS::Items
     # Stable digest of non-macro-call declarations and inline macros, ignoring
     # statement order and `MacroCall`s so non-macro call edits can be checked
     # selectively without rebuilding.
-    def declaration_fingerprint(io : IO) : Nil
+    def declaration_fingerprint(io : IO, *, include_children : Bool = true) : Nil
       io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0'
       io << body_hash << '\0'
       io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
@@ -424,9 +430,11 @@ module ClearLS::Items
       io << '<'
       inline_macros.each(&.fingerprint(io, include_text_hash: true, include_order: false))
       io << '>'
-      io << '['
-      children.each(&.declaration_fingerprint(io))
-      io << ']'
+      if include_children
+        io << '['
+        children.each(&.declaration_fingerprint(io))
+        io << ']'
+      end
     end
   end
 

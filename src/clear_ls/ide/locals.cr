@@ -32,6 +32,16 @@ module ClearLS::IDE
       of_node(@state.tree.root)
     end
 
+    def memory_stats
+      exprs = 0
+      bindings = 0
+      @cache.each do |e|
+        exprs += e.body.exprs.size
+        bindings += e.body.bindings.size
+      end
+      {bodies: @cache.size, exprs: exprs, bindings: bindings}
+    end
+
     private def of_node(node : Syntax::Node) : HIR::Body
       if cached = @cache.find { |e| e.node_range == node.range }
         return cached.body
@@ -51,22 +61,45 @@ module ClearLS::IDE
     end
   end
 
-  # Process-wide cache: one `Bodies` per file revision. Old revisions are
-  # dropped when a file is edited.
+  # Process-wide bounded LRU cache: one `Bodies` per file revision. Old
+  # revisions are dropped when a file is edited.
   class BodyCache
+    MAX_FILES = 64
+
     @entries = {} of FileId => {UInt64, Bodies}
+    @max_files : Int32
+
+    def initialize(@max_files : Int32 = MAX_FILES)
+    end
 
     def for(state : FileState) : Bodies
-      if (e = @entries[state.id]?) && e[0] == state.revision
+      if (e = @entries.delete(state.id)) && e[0] == state.revision
+        @entries[state.id] = e
         return e[1]
       end
       bodies = Bodies.new(state)
-      @entries[state.id] = {state.revision, bodies}
+      if @max_files > 0
+        @entries.shift if @entries.size >= @max_files
+        @entries[state.id] = {state.revision, bodies}
+      end
       bodies
     end
 
     def evict(id : FileId) : Nil
       @entries.delete(id)
+    end
+
+    def memory_stats
+      bodies = 0
+      exprs = 0
+      bindings = 0
+      @entries.each_value do |(_, b)|
+        s = b.memory_stats
+        bodies += s[:bodies]
+        exprs += s[:exprs]
+        bindings += s[:bindings]
+      end
+      {files: @entries.size, bodies: bodies, exprs: exprs, bindings: bindings}
     end
   end
 

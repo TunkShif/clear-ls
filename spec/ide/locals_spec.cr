@@ -74,3 +74,23 @@ describe IDE::Locals do
     texts(s, l.references(at(s, "total", nth: 2)).map(&.range)).should eq ["1:total", "2:total", "2:total", "3:total"]
   end
 end
+
+describe IDE::BodyCache do
+  it "bounds cached files with an LRU" do
+    vfs = VFS.new
+    s1 = vfs.open("file:///a.cr", "def a; 1; end\n", 1)
+    s2 = vfs.open("file:///b.cr", "def b; 2; end\n", 1)
+    s3 = vfs.open("file:///c.cr", "def c; 3; end\n", 1)
+
+    cache = IDE::BodyCache.new(max_files: 2)
+    b1 = cache.for(s1)
+    b2 = cache.for(s2)
+    # Refresh s1 so s2 is evicted when s3 is added.
+    cache.for(s1).should be(b1)
+    cache.for(s3)
+
+    cache.memory_stats[:files].should eq 2
+    cache.for(s1).should be(b1)
+    cache.for(s2).should_not be(b2)
+  end
+end
