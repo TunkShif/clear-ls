@@ -66,16 +66,28 @@ module ClearLS
   #
   # Not thread-safe; mutate from one fiber (the server main loop).
   class VFS
+    MAX_DISK_STATES  =  32
+    MAX_LINE_INDEXES = 256
+
     @ids = {} of String => FileId
     @uris = [] of String
     @files = {} of FileId => FileState
     @disk = {} of FileId => FileState
     @generation = 0_u64
     @revisions = Hash(FileId, UInt64).new(0_u64)
+    # Stable revision per unchanged disk file: `{size, mtime_ns, revision}`.
+    # Evicting a disk-loaded tree from `@disk` keeps this entry so reloading
+    # an unchanged file reuses its revision (preserving Summaries / CallFacts).
+    @disk_revisions = {} of FileId => {Int64, Int64, UInt64}
     @snapshot : Snapshot? = nil
     @parser = Syntax::Parser.new
     # Line indexes for files that are not loaded (location conversion only).
     @line_indexes = {} of FileId => LineIndex
+    @max_disk : Int32
+    @max_line_indexes : Int32
+
+    def initialize(@max_disk : Int32 = MAX_DISK_STATES, @max_line_indexes : Int32 = MAX_LINE_INDEXES)
+    end
 
     # Other names of workspace files: {from, to} URI prefixes ending in
     # `/` (a root's real path, when the client named it through a
@@ -179,6 +191,12 @@ module ClearLS
       @files[id]?
     end
 
+    # Current revision of *id*: the open/loaded state's revision, else the
+    # last observed disk revision (stable across `@disk` LRU evictions).
+    def revision_of(id : FileId) : UInt64
+      @files[id]?.try(&.revision) || @disk_revisions[id]?.try(&.[2]) || 0_u64
+    end
+
     def memory_stats
       open_overlays = 0
       disk_loaded = 0
@@ -250,7 +268,8 @@ module ClearLS
       @client_uris.delete(id)
       return unless @files[id]?.try(&.overlay?)
       @files.delete(id)
-      if disk = @disk[id]?
+      if disk = @disk.delete(id)
+        @disk[id] = disk
         @files[id] = disk
         bump
       else
@@ -263,22 +282,47 @@ module ClearLS
     def load(uri : String) : FileState?
       id = id_for(uri)
       if state = @files[id]?
+        touch_disk(id) unless state.overlay?
         return state
       end
       read_disk(id)
     end
 
+    # Reads *uri* from disk without retaining its parsed tree in `@disk` /
+    # `@files` (returns the open overlay when already open). Uses the same
+    # stable disk revision as `#load`, so caches keyed by revision hit later.
+    def read_transient(uri : String) : FileState?
+      id = id_for(uri)
+      if state = @files[id]?
+        return state
+      end
+      path = VFS.path_for(self.uri(id))
+      return nil unless path && File.file?(path)
+      rev = disk_revision(id, path) || return nil
+      text = File.read(path)
+      FileState.new(id, self.uri(id), rev, nil, @parser.parse(text))
+    rescue File::Error | IO::Error
+      nil
+    end
+
     # Line index of a file without parsing it: the open/loaded state if any,
-    # otherwise the text on disk (cached until `disk_changed`).
+    # otherwise the text on disk (bounded LRU, invalidated by `disk_changed`).
     def line_index_for(id : FileId) : LineIndex?
       if state = @files[id]?
         return state.line_index
       end
-      @line_indexes[id] ||= begin
-        path = VFS.path_for(uri(id)) || return nil
-        return nil unless File.file?(path)
-        LineIndex.new(File.read(path))
+      if cached = @line_indexes.delete(id)
+        @line_indexes[id] = cached
+        return cached
       end
+      path = VFS.path_for(uri(id)) || return nil
+      return nil unless File.file?(path)
+      li = LineIndex.new(File.read(path))
+      if @max_line_indexes > 0
+        @line_indexes.shift if @line_indexes.size >= @max_line_indexes
+        @line_indexes[id] = li
+      end
+      li
     rescue IO::Error
       nil
     end
@@ -287,12 +331,12 @@ module ClearLS
     def disk_changed(uri : String) : Nil
       id = id_for(uri)
       @disk.delete(id)
+      @disk_revisions.delete(id)
       @line_indexes.delete(id)
       if @files[id]?.try(&.overlay?)
         return
       end
       @files.delete(id)
-      read_disk(id)
       bump
     end
 
@@ -334,14 +378,51 @@ module ClearLS
     private def read_disk(id : FileId) : FileState?
       path = VFS.path_for(uri(id))
       return nil unless path && File.file?(path)
+      rev = disk_revision(id, path) || return nil
       text = File.read(path)
-      state = FileState.new(id, uri(id), next_revision(id), nil, @parser.parse(text))
-      @disk[id] = state
+      state = FileState.new(id, uri(id), rev, nil, @parser.parse(text))
+      store_disk(id, state)
       @files[id] = state
       bump
       state
-    rescue IO::Error
+    rescue File::Error | IO::Error
       nil
+    end
+
+    private def disk_revision(id : FileId, path : String) : UInt64?
+      info = File.info(path)
+      size = info.size.to_i64
+      mtime = info.modification_time.to_unix_ns.to_i64
+      if (prev = @disk_revisions[id]?) && prev[0] == size && prev[1] == mtime
+        return prev[2]
+      end
+      rev = next_revision(id)
+      @disk_revisions[id] = {size, mtime, rev}
+      rev
+    rescue File::Error | IO::Error
+      nil
+    end
+
+    private def store_disk(id : FileId, state : FileState) : Nil
+      @disk.delete(id)
+      @disk[id] = state
+      evict_disk_lru
+    end
+
+    private def touch_disk(id : FileId) : Nil
+      if state = @disk.delete(id)
+        @disk[id] = state
+      end
+    end
+
+    private def evict_disk_lru : Nil
+      return if @max_disk <= 0
+      while @disk.size > @max_disk
+        old_id, old_state = @disk.shift
+        if @files[old_id]?.try(&.same?(old_state))
+          @files.delete(old_id)
+        end
+      end
     end
 
     private def store(id : FileId, tree : Syntax::Tree, version : Int64) : FileState

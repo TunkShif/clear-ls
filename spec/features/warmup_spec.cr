@@ -33,6 +33,25 @@ describe "background warm-up" do
     end
   end
 
+  it "skips standalone scripts and does not pin closed files in VFS", tags: "slow" do
+    extra = files.merge({
+      "tools/loose_script.cr" => "def loose\n  123\nend\nloose\n",
+    })
+    c = FeatureClient.new(extra, PRELUDE_FILES, warmup: {enabled: true})
+    begin
+      deadline = Time.instant + 10.seconds
+      until c.server.warmup_done
+        raise "warm-up did not finish" if Time.instant > deadline
+        sleep 20.milliseconds
+      end
+      ms = c.request("clearLs/memoryStats", {} of String => String)
+      ms["vfs"]["disk_cache"].as_i.should eq 0
+      ms["indexes"][0]["view_stats"]["file"]?.should be_nil
+    ensure
+      c.cleanup
+    end
+  end
+
   it "waits while requests keep arriving", tags: "slow" do
     c = FeatureClient.new(files, PRELUDE_FILES, warmup: {enabled: true})
     begin

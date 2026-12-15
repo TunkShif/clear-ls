@@ -1116,6 +1116,22 @@ module ClearLS::Workspace
       h
     end
 
+    # Workspace files belonging to the project view or a grouped spec view.
+    # Excludes library files and standalone loose files (scripts, probes,
+    # fixtures without shard.yml) so background warm-up does not instantiate
+    # dozens of single-file DefMaps and IDE::Typings.
+    def warmup_files : Array(String)
+      proj = files_of(@project_view)
+      result = [] of String
+      @entries.each do |id, entry|
+        next if library_path?(entry.path)
+        if proj.includes?(id) || !spec_group(entry).nil? || !spec_view_containing(id, entry).nil?
+          result << entry.path
+        end
+      end
+      result
+    end
+
     def memory_stats
       words_total = 0_i64
       @words.each_value { |s| words_total += s.size }

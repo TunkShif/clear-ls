@@ -31,7 +31,7 @@ module ClearLS::IDE
       @table = Types::TypeTable.new(@def_map)
       @summaries = Types::Summaries.new(@table)
       vfs = @vfs
-      @summaries.revision_of = ->(id : FileId) { vfs.file?(vfs.uri(id)).try(&.revision) || 0_u64 }
+      @summaries.revision_of = ->(id : FileId) { vfs.revision_of(id) }
       # Ivar rule 4: a class method whose last expression is `new(...)`.
       Types::Infer.news_check = ->(site : Semantics::Site) { ends_in_new?(site) }
     end
@@ -227,7 +227,7 @@ module ClearLS::IDE
     # Same as `expand_macro` but returns the whole `Macros::Result`,
     # failure details included (the probe needs them).
     def expansion_result(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) : Macros::Result
-      rev = @vfs.file?(@vfs.uri(site.file)).try(&.revision) || 0_u64
+      rev = @vfs.revision_of(site.file)
       call_locals = Set(String).new
       call.walk do |n|
         call_locals << n.text if n.kind.identifier? && locals.includes?(n.text)
@@ -579,8 +579,8 @@ module ClearLS::IDE
     def memory_stats
       results_stale = 0
       @results.each_key do |(file_id, rev, _)|
-        cur = @vfs.file_by_id?(file_id).try(&.revision)
-        results_stale += 1 if cur.nil? || cur != rev
+        cur = @vfs.revision_of(file_id)
+        results_stale += 1 if cur == 0_u64 || cur != rev
       end
       call_facts_bodies = 0
       call_facts_calls = 0

@@ -121,4 +121,45 @@ describe VFS do
     vfs.client_uri(state.id).should eq "file:///tmp/x.cr"
     vfs.client_uri("file:///tmp/x.cr").should eq "file:///tmp/x.cr"
   end
+
+  it "bounds disk-loaded files with an LRU while keeping open overlays and stable revisions" do
+    with_tmp do |dir|
+      p1 = File.join(dir, "a.cr")
+      p2 = File.join(dir, "b.cr")
+      p3 = File.join(dir, "c.cr")
+      File.write(p1, "a = 1\n")
+      File.write(p2, "b = 2\n")
+      File.write(p3, "c = 3\n")
+      u1, u2, u3 = VFS.uri_for(p1), VFS.uri_for(p2), VFS.uri_for(p3)
+
+      vfs = VFS.new(max_disk: 2)
+      open_state = vfs.open("file:///open.cr", "open = 1\n", 1)
+      s1 = vfs.load(u1).not_nil!
+      s2 = vfs.load(u2).not_nil!
+      # Touch u1 so u2 is least recently used.
+      vfs.load(u1).not_nil!.revision.should eq s1.revision
+      vfs.load(u3).not_nil!
+
+      vfs.file?("file:///open.cr").should be(open_state)
+      vfs.file?(u1).should_not be_nil
+      vfs.file?(u3).should_not be_nil
+      vfs.file?(u2).should be_nil
+      vfs.memory_stats[:disk_cache].should eq 2
+
+      # Reloading evicted unchanged file keeps its revision (and revision_of stays stable).
+      vfs.revision_of(s2.id).should eq s2.revision
+      s2_again = vfs.load(u2).not_nil!
+      s2_again.revision.should eq s2.revision
+
+      # read_transient reuses the stable revision without pinning in @disk.
+      s1_trans = vfs.read_transient(u1).not_nil!
+      s1_trans.revision.should eq s1.revision
+      vfs.file?(u1).should be_nil
+
+      # disk_changed invalidates the stable revision.
+      File.write(p2, "b = 20\n")
+      vfs.disk_changed(u2)
+      vfs.load(u2).not_nil!.revision.should be > s2.revision
+    end
+  end
 end

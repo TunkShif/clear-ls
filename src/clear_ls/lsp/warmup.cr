@@ -57,7 +57,10 @@ module ClearLS::LSP
       files.each do |path|
         return unless warmup_wait(gen)
         uri = VFS.uri_for(path)
-        state = @vfs.file?(uri) || @vfs.load(uri) || next
+        # Parse closed files transiently using VFS's stable disk revision so
+        # warm-up fills CallFacts and Summaries without pinning every
+        # workspace Syntax::Tree in VFS#@disk.
+        state = @vfs.file?(uri) || @vfs.read_transient(uri) || next
         # Own bodies, dropped after the file: the server's body cache would
         # keep every file's HIR (~120 MB on Marten); a search re-lowers the
         # bodies it needs (lowering is cheap, inference is what's cached).
@@ -78,8 +81,6 @@ module ClearLS::LSP
           busy += t.elapsed
           bodies += 1
         end
-        # Summaries are keyed by file revision, so the file stays loaded
-        # (a reload would bump it) as after a references search.
       end
       @warmup_bodies = bodies
       @warmup_done = true
@@ -87,12 +88,12 @@ module ClearLS::LSP
       Log.info { "warm-up: #{bodies} bodies in #{files.size} files, #{busy.total_milliseconds.round}ms busy, #{(Time.instant - started).total_milliseconds.round}ms total" }
     end
 
-    # Workspace source files of the project (the reference search's
-    # candidates): not stdlib or shards.
+    # Workspace source files in the project view and grouped spec views
+    # (excludes stdlib/shards and standalone loose files).
     private def warmup_files : Array(String)
       files = Set(String).new
       @indexes.each do |idx|
-        idx.each_entry { |id, e| files << e.path unless idx.library_file?(id) }
+        idx.warmup_files.each { |p| files << p }
       end
       files.to_a.sort!
     end
