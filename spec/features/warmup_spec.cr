@@ -65,4 +65,25 @@ describe "background warm-up" do
       c.cleanup
     end
   end
+
+  it "does not mark a file complete for references when a body exceeds warm-up slices", tags: "slow" do
+    c = FeatureClient.new(files, PRELUDE_FILES, warmup: {enabled: true})
+    begin
+      c.server.warmup_slice = -1.second
+      c.server.warmup_max_slices = 1
+      c.server.warmup_interval = 1
+      deadline = Time.instant + 10.seconds
+      until c.server.warmup_done
+        raise "warm-up did not finish" if Time.instant > deadline
+        sleep 20.milliseconds
+      end
+      c.server.warmup_yields.should be > 0
+      c.server.warmup_bodies.should eq 0
+      u = c.open("src/model.cr")
+      refs = c.request("textDocument/references", {textDocument: {uri: u}, position: c.pos("src/model.cr", "name"), context: {includeDeclaration: false}})
+      refs.as_a.size.should eq 2
+    ensure
+      c.cleanup
+    end
+  end
 end

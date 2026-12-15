@@ -36,6 +36,9 @@ module ClearLS::LSP
     getter warmup_bodies = 0
     # Bodies aborted by a slice boundary (resumed later).
     getter warmup_yields = 0
+    property warmup_slice : Time::Span = SLICE
+    property warmup_max_slices : Int32 = MAX_SLICES
+    property warmup_interval : Int32 = Cooperative::INTERVAL
     @last_activity = Time.instant
     @warmup_generation = 0
 
@@ -86,20 +89,26 @@ module ClearLS::LSP
           # The file body as nil: offset 0 may be inside a leading def.
           starts = [nil] of UInt32?
           state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
+          complete = true
           starts.each do |s|
             return unless warmup_wait(gen)
-            break if @vfs.revision_of(state.id) != state.revision
+            if @vfs.revision_of(state.id) != state.revision
+              complete = false
+              break
+            end
             t = Time.instant
             case warmup_body(gen, idx, typing, state, file_bodies, s)
             when .stale? then return
+            when .incomplete?
+              # The body used every slice; leave the file un-marked so
+              # `References` still inspects it instead of trusting partial facts.
+              complete = false
             when .done?
               busy += t.elapsed
               bodies += 1
             end
-            # `.incomplete?`: the body used every slice; go on with the next
-            # file rather than holding the dispatcher for it.
           end
-          if @vfs.revision_of(state.id) == state.revision
+          if complete && @vfs.revision_of(state.id) == state.revision
             typing.mark_call_facts_complete(state.id, state.revision)
           end
         ensure
@@ -127,7 +136,7 @@ module ClearLS::LSP
                             state : FileState, bodies : IDE::Bodies, offset : UInt32?) : BodyStep
       slices = 0
       loop do
-        Cooperative.arm(SLICE) { gen != @warmup_generation || !@state.initialized? }
+        Cooperative.arm(@warmup_slice, interval: @warmup_interval) { gen != @warmup_generation || !@state.initialized? }
         begin
           # Call facts only (what a search reads), not the whole Infer:
           # keeping every body's would cost ~460 MB on Marten.
@@ -138,7 +147,7 @@ module ClearLS::LSP
         rescue Cooperative::Abort
           @warmup_yields += 1
           slices += 1
-          return BodyStep::Incomplete if slices >= MAX_SLICES
+          return BodyStep::Incomplete if slices >= @warmup_max_slices
           # Let the dispatcher serve whatever was queued, then carry on with
           # this body (its summaries so far stay cached).
           Fiber.yield
