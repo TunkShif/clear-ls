@@ -74,3 +74,107 @@ describe "Types::Summaries invalidation" do
     caller_local(typing, state, "v").should eq "String"
   end
 end
+
+# A mutual recursion re-walked from each call site used to recompute each
+# inner member once per path (an exponential blow-up: `def interpret` in
+# `macros/methods.cr` computed 17,152 summaries for 313 distinct
+# (def, ancestors) pairs). A cut result is memoized for the ancestors it
+# was computed under.
+private def cycle_fixture
+  parser = Syntax::Parser.new
+  map = Semantics::DefMap.new(Set(String).new)
+  prelude_id = FileId.new(0_u32)
+  map.add_file(prelude_id, Items::Lower.lower(parser.parse(PRELUDE)))
+
+  # ping -> pong -> ping, each also returning an Int32 on the way out, and
+  # `entry` calling both so each is reached from several paths.
+  src = <<-CR
+    def ping(n : Int32)
+      return 0 if n <= 0
+      pong(n - 1) + 1
+    end
+
+    def pong(n : Int32)
+      return 1 if n <= 0
+      ping(n - 1) + 2
+    end
+
+    def entry
+      a = ping(3)
+      b = pong(3)
+      a + b
+    end
+    CR
+
+  vfs = VFS.new
+  uri = "file:///cycle.cr"
+  id = vfs.id_for(uri)
+  map.add_file(id, Items::Lower.lower(parser.parse(src)))
+  typing = IDE::Typing.new(map, vfs)
+  state = vfs.open(uri, src, 1_i64)
+  {vfs, typing, state, uri, src}
+end
+
+describe "Types::Summaries cycle cut reuse" do
+  it "does not recompute a cycle member once per path" do
+    _, typing, state, _, _ = cycle_fixture
+    bodies = IDE::Bodies.new(state)
+    off = state.text.byte_index("  a = ping").not_nil!.to_u32
+
+    typing.infer_at(state, bodies, off)
+    # Three defs, each summarised a handful of times; the blow-up produced
+    # thousands. Bound it well below the exponential count.
+    typing.summaries.computed.should be < 100
+    typing.summaries.cut_hits.should be > 0
+  end
+
+  it "returns the same type as an uncut recomputation" do
+    vfs, typing, state, uri, src = cycle_fixture
+    bodies = IDE::Bodies.new(state)
+    off = state.text.byte_index("  a = ping").not_nil!.to_u32
+    _, inf = typing.infer_at(state, bodies, off).not_nil!
+    body = bodies.at(off).not_nil!
+    b = body.bindings.find! { |x| x.name == "a" }
+    typing.table.to_s(inf.binding_type(b.id)).should eq "Int32"
+
+    # A fresh Typing has an empty cut cache: it recomputes from scratch and
+    # must agree.
+    fresh = IDE::Typing.new(typing.def_map, vfs)
+    _, inf2 = fresh.infer_at(state, IDE::Bodies.new(state), off).not_nil!
+    b2 = IDE::Bodies.new(state).at(off).not_nil!.bindings.find! { |x| x.name == "a" }
+    fresh.table.to_s(inf2.binding_type(b2.id)).should eq "Int32"
+  end
+
+  it "drops a cut result when the def it came from is edited" do
+    vfs, typing, state, uri, src = cycle_fixture
+    bodies = IDE::Bodies.new(state)
+    off = state.text.byte_index("  a = ping").not_nil!.to_u32
+    typing.infer_at(state, bodies, off)
+    typing.summaries.cut_stored.should be > 0
+
+    # `pong` no longer takes part in the recursion, so `ping`'s summary
+    # changes. The pre-edit cut result must not be served.
+    edited_src = src.sub("ping(n - 1) + 2", %("s"))
+    edited = vfs.change(uri, 2, [{nil.as(LineCol?), nil.as(LineCol?), edited_src}], PositionEncoding::UTF16)
+    typing.invalidate_summaries(edited.id)
+
+    # The incremental answer must equal a from-scratch one: that is what a
+    # stale cut result would break.
+    incremental = local_types(typing, edited, off)
+    fresh = IDE::Typing.new(typing.def_map, vfs)
+    scratch = local_types(fresh, edited, off)
+    incremental.should eq scratch
+  end
+end
+
+# Type of every local of the body at *off*, as `name => type`.
+private def local_types(typing, state, off : UInt32) : Hash(String, String)
+  bodies = IDE::Bodies.new(state)
+  body, inf = typing.infer_at(state, bodies, off).not_nil!
+  result = {} of String => String
+  body.bindings.each do |b|
+    next unless b.kind.local? || b.kind.block_arg?
+    result[b.name] = typing.table.to_s(inf.binding_type(b.id))
+  end
+  result
+end

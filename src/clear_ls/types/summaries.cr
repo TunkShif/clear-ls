@@ -75,6 +75,9 @@ module ClearLS::Types
     # Call shapes (argument types, block value) kept per def and receiver;
     # further shapes reuse a coarser one.
     MAX_SHAPES = 16
+    # Entries kept in `@cut_cache` before it is dropped wholesale (it holds
+    # one entry per distinct (def, ancestors) pair).
+    MAX_CUT_ENTRIES = 20_000
 
     getter computed = 0
     getter hits = 0
@@ -82,7 +85,22 @@ module ClearLS::Types
     getter uncached = 0
     # Summaries dropped by `#invalidate_file`.
     getter invalidated = 0
+    # Cut summaries served from, and stored in, `@cut_cache`.
+    getter cut_hits = 0
+    getter cut_stored = 0
     @cache = {} of AnyKey => Summary
+
+    # Results computed with a cycle cut, keyed by the key and by the exact
+    # stack of summaries above it. A cut result is only valid for the
+    # ancestors that were being computed with it: the same def, called
+    # again under the same ancestors, calls the same summaries and cuts
+    # them at the same places, so it computes the same answer.
+    #
+    # Without this, a mutual cycle re-walked from each of its call sites
+    # recomputes an inner member once per path: `def interpret` in
+    # `macros/methods.cr` computed 17,152 summaries for 313 distinct
+    # (def, ancestors) pairs (18 s). Bounded by that count.
+    @cut_cache = {} of AnyKey => Hash(Array(AnyKey), {Summary, Int32, Set(Read)})
 
     def size : Int32
       @cache.size
@@ -189,7 +207,9 @@ module ClearLS::Types
       rev = @revision_of.try(&.call(file)) || 0_u64
       seeds = Set(Read).new
       gone = [] of AnyKey
-      @cache.each_key do |k|
+      # Changed defs, from both caches: a def always computed with a cut has
+      # no `@cache` entry at all.
+      (@cache.each_key.to_a + @cut_cache.each_key.to_a).uniq!.each do |k|
         case k
         when Key
           next unless k[0] == fid
@@ -247,6 +267,17 @@ module ClearLS::Types
         note_read(k)
         return Summary.new(@table.pending, [] of TyId)
       end
+      # A cut result computed before under exactly these ancestors is the
+      # same answer: same def, same ancestors, so the same summaries are
+      # called and cut in the same places.
+      ctx = @stack.empty? ? nil : @stack.dup
+      if ctx && (hit = @cut_cache[k]?.try(&.[ctx]?))
+        @cut_hits += 1
+        @hits += 1
+        @lowest_cut = Math.min(@lowest_cut, hit[1])
+        note_read(k)
+        return hit[0]
+      end
       if @depth >= MAX_DEPTH || @computed >= MAX_TOTAL
         # Budget answer: the caller's summary is partial; it may be cached
         # (a deeper chain would only be cut again), but not the whole stack.
@@ -276,17 +307,35 @@ module ClearLS::Types
         @lowest_cut = saved_cut if aborted
       end
       cut = @lowest_cut
-      # Cached unless a cycle through an outer def was cut beneath us; the
-      # cycle head (cut == level) caches its first-iteration result.
-      @cache[k] = result if cut >= level
-      # Recorded for cut summaries too: they are recomputed, but a cached
-      # body result that read one still has to be dropped when an input
-      # changes (`#invalidate_file` queues them like any other).
+      # The cycle head (cut == level) caches its first-iteration result in
+      # the main cache. A result cut through an outer def is only valid for
+      # the ancestors it was computed under, so it goes in the context
+      # cache (this is the same result the next identical re-walk would
+      # recompute).
+      if cut >= level
+        @cache[k] = result
+        @cut_cache.delete(k)
+      elsif ctx
+        store_cut(k, ctx, result, cut, frame)
+      end
+      # Recorded for cut summaries too: they are reused, but a cached body
+      # result that read one still has to be dropped when an input changes
+      # (`#invalidate_file` queues them like any other).
       record(k, frame)
       @lowest_cut = Math.min(saved_cut, cut >= level ? Int32::MAX : cut)
       @uncached += 1 unless cut >= level
       note_read(k)
       result
+    end
+
+    # Remembers *k*'s cut result for the ancestors in *ctx*.
+    private def store_cut(k : AnyKey, ctx : Array(AnyKey), result : Summary, cut : Int32, frame : Set(Read)) : Nil
+      if @cut_cache.size >= MAX_CUT_ENTRIES && !@cut_cache.has_key?(k)
+        @cut_cache.clear
+      end
+      per = (@cut_cache[k] ||= Hash(Array(AnyKey), {Summary, Int32, Set(Read)}).new)
+      per[ctx] = {result, cut, frame}
+      @cut_stored += 1
     end
 
     # Records that the innermost reader (the summary being computed, else
@@ -345,6 +394,9 @@ module ClearLS::Types
         end
       end
       @ends.delete(k) if k.is_a?(Key)
+      # A cut result for this key was computed from the same inputs: drop it
+      # too, or a later re-walk under those ancestors answers stale.
+      @cut_cache.delete(k)
       @invalidated += 1 if @cache.delete(k)
       read_of(k).try { |r| queue << r }
     end
