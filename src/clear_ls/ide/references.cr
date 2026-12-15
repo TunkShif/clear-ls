@@ -53,6 +53,21 @@ module ClearLS::IDE
     end
   end
 
+  # A generic type parameter (`T` of `class Box(T)`) or `forall` free
+  # variable (`U` of `def map forall U`).
+  class TypeParamTarget < RefTarget
+    getter role : TypeParams::Role
+    getter decl_file : FileId
+    getter decl_range : TextRange
+    getter owner_name : String
+    getter owner_sites : Array(Semantics::Site)
+    getter owner_member_files : Array(FileId)
+
+    def initialize(name, @role, @decl_file, @decl_range, @owner_name, @owner_sites, @owner_member_files = [] of FileId)
+      super(name)
+    end
+  end
+
   # Everything one accessor macro argument generates (`property name`):
   # its getters (`name`, `name?`), setter (`name=`) and ivar (`@name`),
   # searched and renamed as one symbol. *base* is the written name
@@ -118,7 +133,7 @@ module ClearLS::IDE
     end
 
     def target_at(ctx : Context, offset : UInt32) : RefTarget?
-      t = ivar_target(ctx, offset) || method_target(ctx, offset) || path_target(ctx, offset)
+      t = ivar_target(ctx, offset) || type_param_target(ctx, offset) || method_target(ctx, offset) || path_target(ctx, offset)
       accessor_target(ctx, offset, t) || t
     end
 
@@ -186,9 +201,8 @@ module ClearLS::IDE
     # References of *target* in every candidate file.
     def find(target : RefTarget, from : FileId) : Array(Reference)
       found = [] of Reference
-      if target.is_a?(AccessorTarget)
-        return accessor_refs(target, from)
-      end
+      return accessor_refs(target, from) if target.is_a?(AccessorTarget)
+      return type_param_refs(target) if target.is_a?(TypeParamTarget)
       word = case target
              when PathTarget then target.name.split("::").last
              when IvarTarget then target.name.lchop('@').lchop('@')
@@ -279,6 +293,7 @@ module ClearLS::IDE
     def rename_plan(ctx : Context, offset : UInt32, new_name : String?, search = true) : RenamePlan
       target = target_at(ctx, offset) || return refuse("nothing to rename here")
       return accessor_rename(ctx, target, offset, new_name, search) if target.is_a?(AccessorTarget)
+      return type_param_rename(ctx, target, offset, new_name, search) if target.is_a?(TypeParamTarget)
       sites = target_sites(target)
       case target
       when MethodTarget
@@ -495,6 +510,181 @@ module ClearLS::IDE
       return nil unless node.kind.instance_var? || node.kind.class_var?
       owner = ivar_owner(ctx, node.text, node.kind.class_var?, offset) || return nil
       IvarTarget.new(node.text, ctx.typing.def_map[owner].full_name, node.kind.class_var?)
+    end
+
+    private def type_param_target(ctx : Context, offset : UInt32) : TypeParamTarget?
+      map = ctx.typing.def_map
+      text_of = ->(f : FileId) { f == ctx.state.id ? ctx.state.text : @context_for.call(f).try(&.state.text) }
+      hit = TypeParams.at(ctx.state, offset, map, text_of) || return nil
+      if hit.role.free_var?
+        return TypeParamTarget.new(hit.name, hit.role, hit.decl_file, hit.decl, "", [] of Semantics::Site)
+      end
+      owner_id = hit.owner_id || return nil
+      info = map[owner_id]
+      member_files = [] of FileId
+      info.each_member_site { |s| member_files << s.file }
+      TypeParamTarget.new(hit.name, hit.role, hit.decl_file, hit.decl, info.full_name, info.sites, member_files.uniq)
+    end
+
+    private def type_param_files(target : TypeParamTarget, word : String) : Array(FileId)
+      return [target.decl_file] if target.role.free_var?
+      files = Set(FileId).new
+      target.owner_sites.each { |s| files << s.file }
+      files.concat(target.owner_member_files)
+      owner_files = target.owner_sites.map(&.file).to_set
+      short = target.owner_name.split("::").last
+      word_hits = @index.files_with_word(short).to_set
+      @index.files_with_word(word).each do |f|
+        next unless word_hits.includes?(f)
+        files << f if @index.visible_files(f).any? { |vf| owner_files.includes?(vf) }
+      end
+      if files.size > @max_candidates
+        raise CandidateLimit.new("`#{word}` appears in #{files.size} files (limit #{@max_candidates}); search not run")
+      end
+      files.to_a
+    end
+
+    private def matches_type_param_owner?(map : Semantics::DefMap, oid : Semantics::TypeId, target : TypeParamTarget, owner_keys : Set({Int32, UInt32})) : Bool
+      return false unless map[oid].full_name == target.owner_name
+      owner_keys.empty? || map[oid].sites.any? { |s| owner_keys.includes?(site_key(s)) }
+    end
+
+    private def type_param_refs(target : TypeParamTarget) : Array(Reference)
+      found = [] of Reference
+      no_text = ->(_f : FileId) { nil.as(String?) }
+      files = type_param_files(target, target.name)
+      owner_keys = target.owner_sites.map { |s| site_key(s) }.to_set
+      files.each_with_index do |file, i|
+        @checkpoint.call("#{i} of #{files.size} candidate files searched", file)
+        ctx = @context_for.call(file) || next
+        map = ctx.typing.def_map
+        ctx.state.tree.walk_code do |node|
+          next !node.kind.comment? unless node.kind.constant?
+          if node.text == target.name && (r = TypeParams.resolve(ctx.state, node, target.name, map, no_text))
+            if target.role.free_var?
+              if r.role.free_var? && r.decl_file == target.decl_file && r.decl == target.decl_range
+                found << Reference.new(file, node.range, true, node.range == target.decl_range)
+              end
+            elsif r.role.type_param? && (oid = r.owner_id) && matches_type_param_owner?(map, oid, target, owner_keys)
+              found << Reference.new(file, node.range, true, TypeParams.declaration?(node, r))
+            end
+          end
+          false
+        end
+      end
+      dedupe(found)
+    end
+
+    private def type_param_rename(ctx : Context, target : TypeParamTarget, offset : UInt32, new_name : String?, search : Bool) : RenamePlan
+      if new_name && !new_name.matches?(TYPE_NAME)
+        return refuse("#{new_name.inspect} is not a valid type parameter name")
+      end
+      if target.role.free_var?
+        return refuse("`#{target.name}` is declared outside the workspace") if @index.library_file?(target.decl_file)
+      else
+        if target.owner_sites.any? { |s| @index.library_file?(s.file) }
+          return refuse("`#{target.name}` is declared outside the workspace")
+        end
+        if target.owner_sites.any? { |s| !s.item.origin.source? && !s.item.exact_source? }
+          return refuse("`#{target.name}` is defined by a macro or the compiler")
+        end
+      end
+      unless search
+        r = cursor_range(ctx, target, offset) || return refuse("nothing to rename here")
+        return RenamePlan.new(nil, nil, r)
+      end
+      refs = type_param_refs(target)
+      if refs.any? { |r| @index.library_file?(r.file) }
+        return refuse("`#{target.name}` is used outside the workspace")
+      end
+      if new_name && new_name != target.name
+        if err = type_param_collision(ctx, target, refs, new_name)
+          return refuse(err)
+        end
+      end
+      range = refs.find { |r| r.file == ctx.state.id && r.range.touches?(offset) }.try(&.range)
+      RenamePlan.new(refs, nil, range)
+    end
+
+    private def type_param_collision(ctx : Context, target : TypeParamTarget, refs : Array(Reference), new_name : String) : String?
+      if target.role.free_var?
+        return free_var_collision(target, new_name)
+      end
+      map = ctx.typing.def_map
+      if (owner_id = map.lookup_path("::" + target.owner_name)) && map[owner_id].type_params.includes?(new_name)
+        return "`#{target.owner_name}` already has a type parameter `#{new_name}`"
+      end
+      refs.each do |r|
+        next if r.declaration
+        fctx = @context_for.call(r.file) || next
+        node = fctx.state.tree.node_at(r.range.start, r.range.end, named: true) || next
+        def_node = TypeParams.enclosing_def(node) || next
+        if def_node.field(Syntax::Field::Forall).try(&.named_children.any? { |c| c.text == new_name })
+          return "renaming `#{target.name}` to `#{new_name}` would be shadowed by `forall #{new_name}`"
+        end
+      end
+      owner_keys = target.owner_sites.map { |s| site_key(s) }.to_set
+      type_param_files(target, new_name).each do |file|
+        fctx = @context_for.call(file) || next
+        fmap = fctx.typing.def_map
+        collision = false
+        fctx.state.tree.walk_code do |node|
+          next !node.kind.comment? unless node.kind.constant?
+          next false if node.text.starts_with?("::")
+          seg = node.text.split("::", 2).first
+          next false unless seg == new_name
+          if (oid = collision_owner(fctx.state, node, new_name, fmap)) && matches_type_param_owner?(fmap, oid, target, owner_keys)
+            collision = true
+            next false
+          end
+          false
+        end
+        return "`#{new_name}` is already used in `#{target.owner_name}`" if collision
+      end
+      nil
+    end
+
+    private def free_var_collision(target : TypeParamTarget, new_name : String) : String?
+      dctx = @context_for.call(target.decl_file) || return nil
+      decl_node = dctx.state.tree.node_at(target.decl_range.start, target.decl_range.end, named: true) || return nil
+      def_node = TypeParams.enclosing_def(decl_node) || return nil
+      forall_node = def_node.field(Syntax::Field::Forall)
+      if forall_node.try(&.named_children.any? { |c| c.text == new_name })
+        return "method already has free variable `#{new_name}`"
+      end
+      def_name = def_node.field(Syntax::Field::Name)
+      collision = false
+      def_node.walk do |n|
+        next !n.kind.comment? unless n.kind.constant?
+        next false if forall_node && n.parent == forall_node
+        next false if def_name && n.start_byte < def_name.start_byte
+        next false if n.text.starts_with?("::")
+        seg = n.text.split("::", 2).first
+        collision = true if seg == new_name
+        false
+      end
+      collision ? "`#{new_name}` is already referenced in this method" : nil
+    end
+
+    private def collision_owner(state : FileState, node : Syntax::Node, name : String, map : Semantics::DefMap) : Semantics::TypeId?
+      cur = node.parent
+      while n = cur
+        if n.kind.method_def? || n.kind.abstract_method_def?
+          if (f = n.field(Syntax::Field::Forall)) && f.named_children.any? { |c| c.text == name }
+            return nil
+          end
+          if (recv = n.fields(Syntax::Field::ClassNode).find(&.named?)) && recv.text != "self" &&
+             (name_node = n.field(Syntax::Field::Name)) && node.start_byte >= name_node.start_byte
+            return map.namespace_at(state.id, name_node.start_byte)
+          end
+        elsif TypeParams.type_decl?(n)
+          header = n.field(Syntax::Field::Name) || return nil
+          return nil if node.start_byte < header.end_byte && !TypeParams.in_params?(header, node)
+          return map.namespace_at(state.id, n.start_byte + 1)
+        end
+        cur = n.parent
+      end
+      nil
     end
 
     # The type whose `@x` this is: the nearest ancestor of the enclosing

@@ -20,8 +20,10 @@ module ClearLS::IDE
       FreeVar
     end
 
-    # *decl*: the declaring token; *owner*: `Box(T)` or the def's name.
-    record Hit, name : String, role : Role, decl_file : FileId, decl : TextRange, owner : String, range : TextRange
+    # *decl*: the declaring token; *owner*: `Box(T)` or the def's name;
+    # *owner_id*: the owning type's id for `TypeParam` hits.
+    record Hit, name : String, role : Role, decl_file : FileId, decl : TextRange, owner : String, range : TextRange,
+      owner_id : Semantics::TypeId? = nil
 
     # *text_of*: text of another file (a reopening's header elsewhere).
     alias TextOf = Proc(FileId, String?)
@@ -63,18 +65,60 @@ module ClearLS::IDE
     def self.uses(state : FileState, hit : Hit, map : Semantics::DefMap) : Array(TextRange)
       found = [] of TextRange
       found << hit.decl if hit.decl_file == state.id
+      no_text = ->(_f : FileId) { nil.as(String?) }
       state.tree.walk_code do |n|
         if n.kind.constant? && n.text == hit.name && n.range != hit.decl
-          r = resolve(state, n, hit.name, map, ->(_f : FileId) { nil.as(String?) })
-          found << n.range if r && r.decl_file == hit.decl_file && (r.decl == hit.decl || hit.decl_file != state.id)
+          r = resolve(state, n, hit.name, map, no_text)
+          found << n.range if r && same_param?(hit, r)
         end
         true
       end
       found.uniq.sort_by(&.start)
     end
 
-    private def self.type_decl?(n : Syntax::Node) : Bool
+    def self.same_param?(a : Hit, b : Hit) : Bool
+      return false unless a.role == b.role && a.name == b.name
+      if a.role.free_var?
+        a.decl_file == b.decl_file && a.decl == b.decl
+      else
+        !a.owner_id.nil? && a.owner_id == b.owner_id
+      end
+    end
+
+    # Whether *node* (already resolved to *hit*) is a declaring parameter
+    # token: a `forall U` token, or a param inside `class/struct/module Foo(T)`'s
+    # header (on any reopening that writes the parameter list).
+    def self.declaration?(node : Syntax::Node, hit : Hit) : Bool
+      return node.range == hit.decl if hit.role.free_var?
+      cur = node.parent
+      while n = cur
+        return false if n.kind.method_def? || n.kind.abstract_method_def?
+        if type_decl?(n)
+          header = n.field(Syntax::Field::Name) || return false
+          return param_token(header, hit.name) == node
+        end
+        cur = n.parent
+      end
+      false
+    end
+
+    def self.enclosing_def(node : Syntax::Node) : Syntax::Node?
+      cur = node.parent
+      while n = cur
+        return n if n.kind.method_def? || n.kind.abstract_method_def?
+        return nil if type_decl?(n)
+        cur = n.parent
+      end
+      nil
+    end
+
+    def self.type_decl?(n : Syntax::Node) : Bool
       n.kind.class_def? || n.kind.struct_def? || n.kind.module_def?
+    end
+
+    def self.in_params?(header : Syntax::Node, node : Syntax::Node) : Bool
+      params = header.field(Syntax::Field::Params) || return false
+      params.range.touches?(node.start_byte)
     end
 
     # *name* among the params of type declaration *decl*, or of another
@@ -83,11 +127,11 @@ module ClearLS::IDE
       header = decl.field(Syntax::Field::Name) || return nil
       # The header's own name (`Box` in `class Box(T)`) is not a param.
       return nil if node.start_byte < header.end_byte && !in_params?(header, node)
+      ns = map.namespace_at(state.id, decl.start_byte + 1)
       if (d = param_token(header, name))
-        return Hit.new(name, Role::TypeParam, state.id, d.range, owner_text(header), node.range)
+        return Hit.new(name, Role::TypeParam, state.id, d.range, owner_text(header), node.range, owner_id: ns)
       end
       # A reopening without params: the type's params, declared elsewhere.
-      ns = map.namespace_at(state.id, decl.start_byte + 1)
       type_param_on_type(state, ns, node, name, map, text_of)
     end
 
@@ -98,12 +142,7 @@ module ClearLS::IDE
       tp = site.item.header.not_nil!
       text = site.file == state.id ? state.text : text_of.call(site.file)
       Hit.new(name, Role::TypeParam, site.file, text.try { |t| param_range(t, site, name) } || site.item.name_range,
-        "#{info.full_name}(#{tp.type_params.join(", ")})", node.range)
-    end
-
-    private def self.in_params?(header : Syntax::Node, node : Syntax::Node) : Bool
-      params = header.field(Syntax::Field::Params) || return false
-      params.range.touches?(node.start_byte)
+        "#{info.full_name}(#{tp.type_params.join(", ")})", node.range, owner_id: ns)
     end
 
     # `T` in `Box(T)` / `Pair(K, *V)`.

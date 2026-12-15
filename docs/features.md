@@ -6,8 +6,8 @@
   method calls and `require` paths. For an overloaded method, it goes to the
   overloads that match the call's arguments.
 - **Find references** and **document highlights**, based on resolved
-  identity. Overloads, unrelated methods that share a name, and other programs
-  are kept apart.
+  identity. Overloads, unrelated methods that share a name, type parameters
+  (and `forall` variables), and other programs are kept apart.
 - **Go to implementation**: overrides, implementers of an abstract `def`,
   and subtypes.
 - **Go to type definition**: the declaration of the inferred type of a
@@ -81,9 +81,10 @@
 ## Refactoring and code actions
 
 - **Rename** across the program, by identity. Rename refuses to run if any
-  use can't be confirmed, and it renames a method's overrides with it. An
-  accessor such as `property name` is renamed as one symbol: `name`,
-  `name=`, `name?`, `@name` and named `new` arguments.
+  use can't be confirmed, and it renames a method's overrides and a type
+  parameter's reopening headers with it. An accessor such as `property name`
+  is renamed as one symbol: `name`, `name=`, `name?`, `@name` and named `new`
+  arguments.
 - **Quick fixes** from compiler diagnostics ("did you mean", missing
   `require`).
 - **Rewrite blocks** between `{ ... }` and `do ... end`.
