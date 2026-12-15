@@ -175,6 +175,37 @@ module ClearLS
       @ids[canonical_uri(uri)]?.try { |id| @files[id]? }
     end
 
+    def file_by_id?(id : FileId) : FileState?
+      @files[id]?
+    end
+
+    def memory_stats
+      open_overlays = 0
+      disk_loaded = 0
+      text_bytes = 0_i64
+      @files.each_value do |state|
+        if state.overlay?
+          open_overlays += 1
+        else
+          disk_loaded += 1
+        end
+        text_bytes += state.text.bytesize
+      end
+      disk_only_bytes = 0_i64
+      @disk.each do |id, state|
+        disk_only_bytes += state.text.bytesize unless @files[id]?.try(&.same?(state))
+      end
+      {
+        interned_uris: @uris.size,
+        files_total:   @files.size,
+        open_overlays: open_overlays,
+        disk_loaded:   disk_loaded,
+        disk_cache:    @disk.size,
+        line_indexes:  @line_indexes.size,
+        text_bytes:    text_bytes + disk_only_bytes,
+      }
+    end
+
     def open?(uri : String) : Bool
       file?(uri).try(&.overlay?) || false
     end

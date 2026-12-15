@@ -98,6 +98,16 @@ class Client:
         self.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": self.versions[uri]},
                                                "contentChanges": [{"text": text}]})
 
+    def change_edits(self, path, content_changes):
+        uri = "file://" + path
+        self.versions[uri] = self.versions.get(uri, 1) + 1
+        self.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": self.versions[uri]},
+                                               "contentChanges": content_changes})
+
+    def close_doc(self, path):
+        uri = "file://" + path
+        self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+
     @staticmethod
     def at(path, line, character):
         return {"textDocument": {"uri": "file://" + path}, "position": {"line": line, "character": character}}

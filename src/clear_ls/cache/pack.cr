@@ -428,6 +428,10 @@ module ClearLS::Cache
     @payload_base = 0
     @bytes : Bytes
 
+    def bytesize : Int64
+      @bytes.bytesize.to_i64
+    end
+
     def self.read(path : String) : Pack
       new(File.open(path, &.getb_to_end))
     rescue ex : File::Error | IO::Error

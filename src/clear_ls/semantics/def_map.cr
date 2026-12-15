@@ -120,6 +120,27 @@ module ClearLS::Semantics
       @types[0]
     end
 
+    def memory_stats
+      member_sites = 0
+      @types.each do |t|
+        t.members.each_value { |sites| member_sites += sites.size }
+      end
+      reflected = 0
+      @reflected_def_bodies.each_value { |h| reflected += h.size }
+      exp = @expansions.memory_stats
+      {
+        types:                  @types.size,
+        member_sites:           member_sites,
+        attached_facts:         @attached_facts.size,
+        reflected_def_bodies:   reflected,
+        constant_values:        @constant_values.size,
+        ancestors_cache:        @ancestors_cache.size,
+        expansions:             exp[:expansions],
+        expansion_cached_trees: exp[:cached_trees],
+        expansion_text_bytes:   exp[:text_bytes],
+      }
+    end
+
     def [](id : TypeId) : TypeInfo
       @types[id.value]
     end

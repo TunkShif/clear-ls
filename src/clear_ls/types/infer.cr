@@ -196,9 +196,15 @@ module ClearLS::Types
     # Names of defs anywhere that take a named block param (`&block`),
     # per DefMap (shared by every Infer of one Typing).
     @@capturing_names = {} of UInt64 => Set(String)
+    @@capturing_names_rebuilds = Atomic(Int64).new(0_i64)
+
+    def self.capturing_names_rebuilds : Int64
+      @@capturing_names_rebuilds.get
+    end
 
     private def capturing_name?(name : String) : Bool
       names = @@capturing_names[map.object_id] ||= begin
+        @@capturing_names_rebuilds.add(1)
         @@capturing_names.clear
         set = Set(String).new
         map.types.each do |info|

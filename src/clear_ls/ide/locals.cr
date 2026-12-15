@@ -32,6 +32,16 @@ module ClearLS::IDE
       of_node(@state.tree.root)
     end
 
+    def memory_stats
+      exprs = 0
+      bindings = 0
+      @cache.each do |e|
+        exprs += e.body.exprs.size
+        bindings += e.body.bindings.size
+      end
+      {bodies: @cache.size, exprs: exprs, bindings: bindings}
+    end
+
     private def of_node(node : Syntax::Node) : HIR::Body
       if cached = @cache.find { |e| e.node_range == node.range }
         return cached.body
@@ -67,6 +77,19 @@ module ClearLS::IDE
 
     def evict(id : FileId) : Nil
       @entries.delete(id)
+    end
+
+    def memory_stats
+      bodies = 0
+      exprs = 0
+      bindings = 0
+      @entries.each_value do |(_, b)|
+        s = b.memory_stats
+        bodies += s[:bodies]
+        exprs += s[:exprs]
+        bindings += s[:bindings]
+      end
+      {files: @entries.size, bodies: bodies, exprs: exprs, bindings: bindings}
     end
   end
 

@@ -79,6 +79,12 @@ module ClearLS::Syntax
   # (`Parser#reparse`). Sharing across fibers is safe for reads; use
   # `#copy` before handing the tree to another thread.
   class Tree
+    @@live_trees = Atomic(Int64).new(0_i64)
+
+    def self.live_count : Int64
+      @@live_trees.get
+    end
+
     getter text : String
     getter line_index : LineIndex
     # Byte ranges (in this text) whose structure changed relative to the tree
@@ -94,9 +100,11 @@ module ClearLS::Syntax
     @branch_lock = Mutex.new
 
     protected def initialize(@raw, @text, @line_index, @changed_ranges = nil)
+      @@live_trees.add(1)
     end
 
     def finalize
+      @@live_trees.sub(1)
       LibTreeSitter.ts_tree_delete(@raw)
     end
 

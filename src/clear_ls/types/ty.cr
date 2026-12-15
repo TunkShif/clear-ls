@@ -63,6 +63,10 @@ module ClearLS::Types
       @types[id.value]
     end
 
+    def size : Int32
+      @types.size
+    end
+
     def intern(ty : Ty) : TyId
       @ids[ty.key] ||= begin
         @types << ty

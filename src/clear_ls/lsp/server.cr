@@ -140,7 +140,7 @@ module ClearLS::LSP
         return
       end
       return if msg.response?
-      touch_activity
+      touch_activity unless msg.method == "clearLs/memoryStats" || msg.method == "clearLs/perfStats"
       canonicalize(msg)
 
       if msg.request?
@@ -190,10 +190,12 @@ module ClearLS::LSP
         start_job(id, method, msg.params)
         return
       end
+      started = Time.instant
       result = request(method, msg.params)
       if result.is_a?(Deferred)
-        spawn(name: "clear-ls-deferred") { finish_deferred(id, method, result) }
+        spawn(name: "clear-ls-deferred") { finish_deferred(id, method, result, started) }
       else
+        record_request_timing(method, started.elapsed)
         @transport.write(JsonRpc.response(id, result))
       end
     rescue ex : ResponseError
@@ -228,7 +230,9 @@ module ClearLS::LSP
           # A search parses many files; their freed trees stay in malloc
           # arenas otherwise (`Memory`).
           ClearLS::Memory.trim if @jobs.empty?
-          Log.debug { "job #{method} #{id}: #{(Time.instant - job.started).total_milliseconds.round}ms#{job.cancelled? ? " (cancelled)" : ""}" }
+          elapsed = Time.instant - job.started
+          record_request_timing(method, elapsed)
+          Log.debug { "job #{method} #{id}: #{elapsed.total_milliseconds.round}ms#{job.cancelled? ? " (cancelled)" : ""}" }
         end
       end
     end
@@ -274,8 +278,10 @@ module ClearLS::LSP
       @jobs[id]?.try(&.cancel(ErrorCode::RequestCancelled, "cancelled"))
     end
 
-    private def finish_deferred(id : RequestId?, method : String, deferred : Deferred) : Nil
-      @transport.write(JsonRpc.response(id, deferred.block.call))
+    private def finish_deferred(id : RequestId?, method : String, deferred : Deferred, started : Time::Instant = Time.instant) : Nil
+      result = deferred.block.call
+      record_request_timing(method, started.elapsed)
+      @transport.write(JsonRpc.response(id, result))
     rescue ex : ResponseError
       @transport.write(JsonRpc.error(id, ex.code, ex.message || ""))
     rescue ex
@@ -297,6 +303,8 @@ module ClearLS::LSP
       when "clearLs/syntaxTree"  then syntax_tree(params)
       when "clearLs/expandMacro" then expand_macro(params)
       when "clearLs/clearCache"  then clear_cache
+      when "clearLs/memoryStats" then memory_stats(params)
+      when "clearLs/perfStats"   then perf_stats(params)
       else
         idx = request_index(method, params)
         idx ? with_index(idx) { feature_request(method, params) } : feature_request(method, params)

@@ -1116,6 +1116,66 @@ module ClearLS::Workspace
       h
     end
 
+    def memory_stats
+      words_total = 0_i64
+      @words.each_value { |s| words_total += s.size }
+      built = [] of NamedTuple(
+        kind: String,
+        files: Int32,
+        types: Int32,
+        member_sites: Int32,
+        attached_facts: Int32,
+        reflected_def_bodies: Int32,
+        constant_values: Int32,
+        ancestors_cache: Int32,
+        expansions: Int32,
+        expansion_cached_trees: Int32,
+        expansion_text_bytes: Int64,
+      )
+      add_view = ->(kind : String, v : View) do
+        if m = v.def_map
+          ms = m.memory_stats
+          built << {
+            kind:                   kind,
+            files:                  v.files.try(&.size) || 0,
+            types:                  ms[:types],
+            member_sites:           ms[:member_sites],
+            attached_facts:         ms[:attached_facts],
+            reflected_def_bodies:   ms[:reflected_def_bodies],
+            constant_values:        ms[:constant_values],
+            ancestors_cache:        ms[:ancestors_cache],
+            expansions:             ms[:expansions],
+            expansion_cached_trees: ms[:expansion_cached_trees],
+            expansion_text_bytes:   ms[:expansion_text_bytes],
+          }
+        end
+      end
+      add_view.call("project", @project_view)
+      @spec_views.each_value { |v| add_view.call("spec", v) }
+      @file_views.each_value { |v| add_view.call("file", v) }
+      @nested_views.each_value { |v| add_view.call("nested", v) }
+      @library_view.try { |v| add_view.call("library", v) }
+
+      {
+        root:            @project.root,
+        entries:         @entries.size,
+        words_files:     @words.size,
+        words_total:     words_total,
+        rebuilds:        @rebuilds,
+        view_stats:      view_stats,
+        expansion_cache: {
+          entries:         @expansion_cache.size,
+          total_bytes:     @expansion_cache.total_bytes,
+          hits:            @expansion_cache.hits,
+          misses:          @expansion_cache.misses,
+          persistent_hits: @expansion_cache.persistent_hits,
+        },
+        built_def_maps: built,
+        store_cache:    @store.try(&.memory_stats),
+        local_cache:    @local.try(&.memory_stats),
+      }
+    end
+
     # Sum of `BuildStats` over every view with a built DefMap. Views whose
     # map is still lazy contribute nothing.
     def def_map_stats : Semantics::BuildStats

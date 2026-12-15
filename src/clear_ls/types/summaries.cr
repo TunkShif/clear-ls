@@ -58,6 +58,11 @@ module ClearLS::Types
     # Summaries recomputed later because a cut or budget made them partial.
     getter uncached = 0
     @cache = {} of AnyKey => Summary
+
+    def size : Int32
+      @cache.size
+    end
+
     # Summaries being computed, outermost first.
     @stack = [] of AnyKey
     # Lowest stack level a recursion cut referred to while computing the

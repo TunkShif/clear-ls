@@ -212,5 +212,15 @@ module ClearLS::Semantics
     def drop_tree(id : UInt32) : Nil
       @trees.delete(id)
     end
+
+    def memory_stats
+      text_bytes = 0_i64
+      @expansions.each { |e| text_bytes += e.text.bytesize }
+      {
+        expansions:   @expansions.size,
+        cached_trees: @trees.size,
+        text_bytes:   text_bytes,
+      }
+    end
   end
 end

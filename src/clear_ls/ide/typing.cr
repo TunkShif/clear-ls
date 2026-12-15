@@ -576,6 +576,41 @@ module ClearLS::IDE
       count
     end
 
+    def memory_stats
+      results_stale = 0
+      @results.each_key do |(file_id, rev, _)|
+        cur = @vfs.file_by_id?(file_id).try(&.revision)
+        results_stale += 1 if cur.nil? || cur != rev
+      end
+      call_facts_bodies = 0
+      call_facts_calls = 0
+      @call_facts.each_value do |(_, per_body)|
+        call_facts_bodies += per_body.size
+        per_body.each_value do |calls|
+          calls.each_value { |arr| call_facts_calls += arr.size }
+        end
+      end
+      texts_bytes = 0_i64
+      @texts.each_value { |t| texts_bytes += t.bytesize }
+      {
+        results_total:      @results.size,
+        results_stale:      results_stale,
+        call_facts_files:   @call_facts.size,
+        call_facts_bodies:  call_facts_bodies,
+        call_facts_calls:   call_facts_calls,
+        trees:              @trees.size,
+        fact_nodes:         @fact_nodes.size,
+        texts_count:        @texts.size,
+        texts_bytes:        texts_bytes,
+        expansions:         @expansions.size,
+        summaries_cached:   @summaries.size,
+        summaries_computed: @summaries.computed,
+        summaries_hits:     @summaries.hits,
+        summaries_uncached: @summaries.uncached,
+        type_table_size:    @table.size,
+      }
+    end
+
     @texts = {} of FileId => String
 
     private def file_text(file : FileId) : String?
