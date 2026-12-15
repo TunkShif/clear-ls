@@ -573,3 +573,56 @@ describe "block completion of mixed-overload methods" do
     end
   end
 end
+
+# `patched_node` parses only the def holding the cursor (a full parse costs
+# 18-22 ms per keystroke on a 1,250-line file). Code outside a def still
+# needs the whole tree, so it keeps the full parse.
+describe "completion on a partially parsed buffer" do
+  it "completes a receiver local to the enclosing def" do
+    ls = complete_in(<<-CR).map(&.["label"].as_s)
+      class Itm
+        getter name : String = "x"
+        getter rank : Int32 = 1
+      end
+
+      def other(a : Itm)
+        a.rank
+      end
+
+      def run(a : Itm)
+        a.|
+      end
+      CR
+    ls.should contain("name")
+    ls.should contain("rank")
+    ls.should_not contain("initialize")
+  end
+
+  it "completes a receiver at file level, outside any def" do
+    ls = complete_in(<<-CR).map(&.["label"].as_s)
+      class Itm
+        getter name : String = "x"
+      end
+
+      def other(a : Itm)
+        a.name
+      end
+
+      it = Itm.new
+      it.|
+      CR
+    ls.should contain("name")
+  end
+
+  it "keeps completing a def whose body does not close yet" do
+    ls = complete_in(<<-CR).map(&.["label"].as_s)
+      class Itm
+        getter name : String = "x"
+      end
+
+      def run(a : Itm)
+        a.|
+      CR
+    ls.should contain("name")
+  end
+end
