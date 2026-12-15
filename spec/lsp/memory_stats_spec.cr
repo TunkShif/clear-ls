@@ -208,4 +208,24 @@ describe "clearLs/memoryStats" do
       FileUtils.rm_rf(dir)
     end
   end
+
+  it "disposes transient Syntax::Tree instances deterministically and idempotently" do
+    parser = Syntax::Parser.new
+    begin
+      before = Syntax::Tree.live_count
+      t1 = parser.parse("def f; 1; end\n")
+      Syntax::Tree.live_count.should eq before + 1
+
+      # reparse disposes its intermediate edited copy immediately.
+      t2 = parser.reparse(t1, [Syntax::TextEdit.new(TextRange.new(7_u32, 8_u32), "2")])
+      Syntax::Tree.live_count.should eq before + 2
+
+      t1.dispose
+      t1.dispose # idempotent
+      t2.dispose
+      Syntax::Tree.live_count.should eq before
+    ensure
+      parser.dispose
+    end
+  end
 end

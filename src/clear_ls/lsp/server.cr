@@ -704,8 +704,12 @@ module ClearLS::LSP
           keep_rev = @vfs.current_revision_of(closed_id)
           @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: keep_rev == 0_u64 ? nil : keep_rev) }
         elsif state = @vfs.read_transient(uri)
-          @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: state.revision) }
-          edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
+          begin
+            @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: state.revision) }
+            edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
+          ensure
+            state.tree.dispose
+          end
         else
           @typings.each_value { |(_, t)| t.evict_file(closed_id) }
         end

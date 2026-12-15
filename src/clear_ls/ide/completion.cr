@@ -287,32 +287,36 @@ module ClearLS::IDE
     private def members(text : String, start : UInt32, offset : UInt32, prefix : String) : Array(CompletionItem)
       patched, at = patch(text, start, offset, PLACEHOLDER)
       call_node, state = patched_node(patched, at)
-      return [] of CompletionItem unless call_node && state
-      recv = if recv_node = call_node.field(Syntax::Field::Receiver)
-               receiver_type(state, recv_node)
-             elsif call_node.kind.implicit_object_call?
-               # `&.|` / `when .|`: the block argument or case subject.
-               implicit_receiver_type(state, call_node)
-             end
-      return [] of CompletionItem unless recv
-      recv_t, inf = recv
-      items = method_items(recv_t, prefix)
-      # `forward_missing_to`: the target's methods, after the type's own.
-      if fwd = inf.forward_target(recv_t)
-        own = items.map(&.label).to_set
-        method_items(fwd, prefix).each { |i| items << i.copy_with(sort_text: "3#{i.sort_text}") unless own.includes?(i.label) }
+      begin
+        return [] of CompletionItem unless call_node && state
+        recv = if recv_node = call_node.field(Syntax::Field::Receiver)
+                 receiver_type(state, recv_node)
+               elsif call_node.kind.implicit_object_call?
+                 # `&.|` / `when .|`: the block argument or case subject.
+                 implicit_receiver_type(state, call_node)
+               end
+        return [] of CompletionItem unless recv
+        recv_t, inf = recv
+        items = method_items(recv_t, prefix)
+        # `forward_missing_to`: the target's methods, after the type's own.
+        if fwd = inf.forward_target(recv_t)
+          own = items.map(&.label).to_set
+          method_items(fwd, prefix).each { |i| items << i.copy_with(sort_text: "3#{i.sort_text}") unless own.includes?(i.label) }
+        end
+        # The `.` before the word, and whether this is `&.` (short block).
+        dot = start - 1
+        short_block = dot > 0 && text.byte_at(dot - 1) == '&'.ord
+        items = items.map { |i| shape_member(i, dot, offset, short_block) } if @options.setter_snippets
+        # A block is never written after `&.x` (it is the block), nor when
+        # the call already continues (`xs.map(` / `xs.map {` after the word).
+        rest = text.byte_slice(offset, Math.min(2, text.bytesize - offset)).lstrip
+        if @options.snippets && @options.block_snippets && !short_block && !rest.starts_with?('{') && !rest.starts_with?('(') && !rest.starts_with?("do")
+          items = items.flat_map { |i| with_block(i, start, offset) }
+        end
+        items
+      ensure
+        state.try(&.tree.dispose)
       end
-      # The `.` before the word, and whether this is `&.` (short block).
-      dot = start - 1
-      short_block = dot > 0 && text.byte_at(dot - 1) == '&'.ord
-      items = items.map { |i| shape_member(i, dot, offset, short_block) } if @options.setter_snippets
-      # A block is never written after `&.x` (it is the block), nor when
-      # the call already continues (`xs.map(` / `xs.map {` after the word).
-      rest = text.byte_slice(offset, Math.min(2, text.bytesize - offset)).lstrip
-      if @options.snippets && @options.block_snippets && !short_block && !rest.starts_with?('{') && !rest.starts_with?('(') && !rest.starts_with?("do")
-        items = items.flat_map { |i| with_block(i, start, offset) }
-      end
-      items
     end
 
     # `map` → `map { |${1:x}| $0 }` for methods whose every overload
@@ -697,29 +701,33 @@ module ClearLS::IDE
       _, state = patched_node(patched, at)
       with_self = nil.as(Types::TyId?)
       inf = nil.as(Types::Infer?)
-      if state
-        bodies = Bodies.new(state)
-        if body = bodies.at(at)
-          _, inf = @typing.infer_at(state, bodies, at, cache: false) || {nil, nil}
-          with_self = inf.try(&.with_self_at(at))
-          body.visible_bindings(at).each do |b|
-            next unless b.name.starts_with?(prefix) && b.name != PLACEHOLDER && seen.add?(b.name)
-            # Type at the cursor (flow-sensitive), else the join of writes.
-            detail = inf.try do |i|
-              t = i.binding_type_at(b.id, at) || i.binding_type(b.id)
-              @typing.table.unknown?(t) ? nil : @typing.table.to_s(t)
+      begin
+        if state
+          bodies = Bodies.new(state)
+          if body = bodies.at(at)
+            _, inf = @typing.infer_at(state, bodies, at, cache: false) || {nil, nil}
+            with_self = inf.try(&.with_self_at(at))
+            body.visible_bindings(at).each do |b|
+              next unless b.name.starts_with?(prefix) && b.name != PLACEHOLDER && seen.add?(b.name)
+              # Type at the cursor (flow-sensitive), else the join of writes.
+              detail = inf.try do |i|
+                t = i.binding_type_at(b.id, at) || i.binding_type(b.id)
+                @typing.table.unknown?(t) ? nil : @typing.table.to_s(t)
+              end
+              items << CompletionItem.new(b.name, CompletionKind::Variable, detail: detail, sort_text: "0#{b.name}")
             end
-            items << CompletionItem.new(b.name, CompletionKind::Variable, detail: detail, sort_text: "0#{b.name}")
           end
         end
+        # Methods callable on self (instance or class side) and top-level defs.
+        map = @typing.def_map
+        ns = map.namespace_at(@state.id, start)
+        # Inside `with x yield` blocks, calls without a receiver go to x.
+        # Otherwise self is what inference sees here: the metaclass in
+        # type bodies and `def self.x`, the instance in instance defs.
+        self_t = with_self || inf.try(&.self_type_at(at)) || @typing.self_type(ns)
+      ensure
+        state.try(&.tree.dispose)
       end
-      # Methods callable on self (instance or class side) and top-level defs.
-      map = @typing.def_map
-      ns = map.namespace_at(@state.id, start)
-      # Inside `with x yield` blocks, calls without a receiver go to x.
-      # Otherwise self is what inference sees here: the metaclass in
-      # type bodies and `def self.x`, the instance in instance defs.
-      self_t = with_self || inf.try(&.self_type_at(at)) || @typing.self_type(ns)
       unless @typing.table.unknown?(self_t)
         method_items(self_t, prefix).each do |i|
           items << CompletionItem.new(i.label, i.kind, i.detail, i.documentation, "1#{i.sort_text}", i.insert_text, i.overloads) if seen.add?(i.label)
@@ -835,42 +843,47 @@ module ClearLS::IDE
       end
       return nil unless text.byte_slice(line_start, start - line_start).strip.empty?
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "#{keyword} #{PLACEHOLDER}").apply(text)
-      tree = Syntax::Parser.new.parse(patched)
-      at = start + keyword.bytesize + 1
-      leaf = tree.node_at(at, at + PLACEHOLDER.bytesize)
-      clause = leaf.try(&.parent)
-      case_node = clause.try(&.parent)
-      Syntax.keep_alive(tree)
-      return nil unless clause && case_node && case_node.kind.case? && (clause.kind.in? || clause.kind.when?)
-      subject = case_node.field(Syntax::Field::Cond) || return nil
-      # `in` needs every clause to be `in` (the compiler: "expected
-      # 'when', not 'in'"), and the same for `when`.
-      others = case_node.named_children.select { |c| (c.kind.in? || c.kind.when?) && c.range != clause.range }
-      return nil if keyword == "in" && others.any?(&.kind.when?)
-      return nil if keyword == "when" && others.any?(&.kind.in?)
-      written = others.flat_map { |c| c.fields(Syntax::Field::Cond).select(&.named?).map(&.text) }.to_set
-      state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x1000_0000_0000_0000_u64, @state.version, tree)
-      bodies = Bodies.new(state)
-      _, inf = @typing.infer_at(state, bodies, subject.start_byte, cache: false) || return nil
-      body = bodies.at(subject.start_byte) || return nil
-      expr = body.exprs.find { |e| e.range == subject.range && !e.kind.seq? } || return nil
-      t = inf.type_of(expr.id)
-      return nil if @typing.table.unknown?(t)
-      branches = case_branches(t) || return nil
-      missing = branches.reject { |b| written.includes?(b) }
-      return nil if missing.empty? || missing.size > MAX_BRANCHES
-      # Relative to the line: the client adds its indent to every line
-      # (`insertTextMode: adjustIndentation`, Neovim's `vim.snippet` does
-      # the same) and turns `\t` into its indent unit.
-      snippet = String.build do |io|
-        missing.each_with_index do |b, k|
-          io << '\n' if k > 0
-          io << keyword << ' ' << b.gsub('$', "\\$") << "\n\t$" << (k + 1 == missing.size ? 0 : k + 1)
+      parser = Syntax::Parser.new
+      tree = parser.parse(patched)
+      begin
+        at = start + keyword.bytesize + 1
+        leaf = tree.node_at(at, at + PLACEHOLDER.bytesize)
+        clause = leaf.try(&.parent)
+        case_node = clause.try(&.parent)
+        return nil unless clause && case_node && case_node.kind.case? && (clause.kind.in? || clause.kind.when?)
+        subject = case_node.field(Syntax::Field::Cond) || return nil
+        # `in` needs every clause to be `in` (the compiler: "expected
+        # 'when', not 'in'"), and the same for `when`.
+        others = case_node.named_children.select { |c| (c.kind.in? || c.kind.when?) && c.range != clause.range }
+        return nil if keyword == "in" && others.any?(&.kind.when?)
+        return nil if keyword == "when" && others.any?(&.kind.in?)
+        written = others.flat_map { |c| c.fields(Syntax::Field::Cond).select(&.named?).map(&.text) }.to_set
+        state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x1000_0000_0000_0000_u64, @state.version, tree)
+        bodies = Bodies.new(state)
+        _, inf = @typing.infer_at(state, bodies, subject.start_byte, cache: false) || return nil
+        body = bodies.at(subject.start_byte) || return nil
+        expr = body.exprs.find { |e| e.range == subject.range && !e.kind.seq? } || return nil
+        t = inf.type_of(expr.id)
+        return nil if @typing.table.unknown?(t)
+        branches = case_branches(t) || return nil
+        missing = branches.reject { |b| written.includes?(b) }
+        return nil if missing.empty? || missing.size > MAX_BRANCHES
+        # Relative to the line: the client adds its indent to every line
+        # (`insertTextMode: adjustIndentation`, Neovim's `vim.snippet` does
+        # the same) and turns `\t` into its indent unit.
+        snippet = String.build do |io|
+          missing.each_with_index do |b, k|
+            io << '\n' if k > 0
+            io << keyword << ' ' << b.gsub('$', "\\$") << "\n\t$" << (k + 1 == missing.size ? 0 : k + 1)
+          end
         end
+        CompletionItem.new("#{keyword} … (#{missing.size} missing)", CompletionKind::Snippet,
+          detail: missing.join(", "), sort_text: "00#{keyword}", insert_text: snippet,
+          edit_range: TextRange.new(start, offset), filter_text: keyword, snippet: true, adjust_indent: true)
+      ensure
+        tree.dispose
+        parser.dispose
       end
-      CompletionItem.new("#{keyword} … (#{missing.size} missing)", CompletionKind::Snippet,
-        detail: missing.join(", "), sort_text: "00#{keyword}", insert_text: snippet,
-        edit_range: TextRange.new(start, offset), filter_text: keyword, snippet: true, adjust_indent: true)
     end
 
     # Branch patterns covering *t*, or nil when the type can't be covered
@@ -972,24 +985,29 @@ module ClearLS::IDE
       end
       return nil if text.byte_slice(line_start, start - line_start).strip.empty?
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "do\nend").apply(text)
-      tree = Syntax::Parser.new.parse(patched)
-      state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x2000_0000_0000_0000_u64, @state.version, tree)
-      block = tree.node_at(start, start + 2)
-      while (b = block) && !(b.kind.block? && b.start_byte == start)
-        block = b.parent
+      parser = Syntax::Parser.new
+      tree = parser.parse(patched)
+      begin
+        state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x2000_0000_0000_0000_u64, @state.version, tree)
+        block = tree.node_at(start, start + 2)
+        while (b = block) && !(b.kind.block? && b.start_byte == start)
+          block = b.parent
+        end
+        call_node = block.try(&.parent)
+        return nil unless call_node && (call_node.kind.call? || call_node.kind.implicit_object_call?)
+        return nil unless call_node.field(Syntax::Field::Block).try(&.start_byte) == start
+        names = do_block_params(state, call_node)
+        return nil if names.nil?
+        fallback = %w(x y z w)
+        params = names.map_with_index { |n, k| "${#{k + 1}:#{n || fallback[k]? || "x#{k}"}}" }
+        bar = params.empty? ? "" : " |#{params.join(", ")}|"
+        CompletionItem.new("do", CompletionKind::Snippet, detail: "do#{bar.gsub(/\$\{\d+:([^}]*)\}/, "\\1")} ... end",
+          sort_text: "00do", insert_text: "do#{bar}\n\t$0\nend", edit_range: TextRange.new(start, offset),
+          filter_text: "do", snippet: true, adjust_indent: true)
+      ensure
+        tree.dispose
+        parser.dispose
       end
-      call_node = block.try(&.parent)
-      Syntax.keep_alive(tree)
-      return nil unless call_node && (call_node.kind.call? || call_node.kind.implicit_object_call?)
-      return nil unless call_node.field(Syntax::Field::Block).try(&.start_byte) == start
-      names = do_block_params(state, call_node)
-      return nil if names.nil?
-      fallback = %w(x y z w)
-      params = names.map_with_index { |n, k| "${#{k + 1}:#{n || fallback[k]? || "x#{k}"}}" }
-      bar = params.empty? ? "" : " |#{params.join(", ")}|"
-      CompletionItem.new("do", CompletionKind::Snippet, detail: "do#{bar.gsub(/\$\{\d+:([^}]*)\}/, "\\1")} ... end",
-        sort_text: "00do", insert_text: "do#{bar}\n\t$0\nend", edit_range: TextRange.new(start, offset),
-        filter_text: "do", snippet: true, adjust_indent: true)
     end
 
     # Block parameter names for the call's resolved defs: those of the
@@ -1062,7 +1080,12 @@ module ClearLS::IDE
 
     # Parses the patched text and finds the node holding the placeholder.
     private def patched_node(patched : String, at : UInt32) : {Syntax::Node?, FileState?}
-      tree = Syntax::Parser.new.parse(patched)
+      parser = Syntax::Parser.new
+      tree = begin
+        parser.parse(patched)
+      ensure
+        parser.dispose
+      end
       state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x8000_0000_0000_0000_u64, @state.version, tree)
       leaf = tree.node_at(at, at + 1)
       # The placeholder is the method name of the nearest call above it

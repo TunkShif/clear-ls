@@ -60,30 +60,35 @@ module ClearLS::LSP
         # Parse closed files transiently using VFS's stable disk revision so
         # warm-up fills CallFacts and Summaries without pinning every
         # workspace Syntax::Tree in VFS#@disk.
-        state = @vfs.file?(uri) || @vfs.read_transient(uri) || next
-        # Own bodies, dropped after the file: the server's body cache would
-        # keep every file's HIR (~120 MB on Marten); a search re-lowers the
-        # bodies it needs (lowering is cheap, inference is what's cached).
-        file_bodies = IDE::Bodies.new(state)
-        idx = index_for(state.id)
-        typing = with_index(idx) { typing(state) }
-        # The file body as nil: offset 0 may be inside a leading def.
-        starts = [nil] of UInt32?
-        state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
-        starts.each do |s|
-          return unless warmup_wait(gen)
-          break if @vfs.revision_of(state.id) != state.revision
-          t = Time.instant
-          # Call facts only (what a search reads), not the whole Infer:
-          # keeping every body's would cost ~460 MB on Marten.
-          with_index(idx) do
-            s ? typing.call_facts(state, file_bodies, s) : typing.body_call_facts(state, file_bodies.file_body)
+        opened_state = @vfs.file?(uri)
+        state = opened_state || @vfs.read_transient(uri) || next
+        begin
+          # Own bodies, dropped after the file: the server's body cache would
+          # keep every file's HIR (~120 MB on Marten); a search re-lowers the
+          # bodies it needs (lowering is cheap, inference is what's cached).
+          file_bodies = IDE::Bodies.new(state)
+          idx = index_for(state.id)
+          typing = with_index(idx) { typing(state) }
+          # The file body as nil: offset 0 may be inside a leading def.
+          starts = [nil] of UInt32?
+          state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
+          starts.each do |s|
+            return unless warmup_wait(gen)
+            break if @vfs.revision_of(state.id) != state.revision
+            t = Time.instant
+            # Call facts only (what a search reads), not the whole Infer:
+            # keeping every body's would cost ~460 MB on Marten.
+            with_index(idx) do
+              s ? typing.call_facts(state, file_bodies, s) : typing.body_call_facts(state, file_bodies.file_body)
+            end
+            busy += t.elapsed
+            bodies += 1
           end
-          busy += t.elapsed
-          bodies += 1
-        end
-        if @vfs.revision_of(state.id) == state.revision
-          typing.mark_call_facts_complete(state.id, state.revision)
+          if @vfs.revision_of(state.id) == state.revision
+            typing.mark_call_facts_complete(state.id, state.revision)
+          end
+        ensure
+          state.tree.dispose unless opened_state
         end
       end
       @warmup_bodies = bodies

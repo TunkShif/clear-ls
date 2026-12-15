@@ -840,7 +840,7 @@ module ClearLS::Workspace
           return Loaded.new(path, make_entry(path, tree), words, Cached::GlobalHit)
         end
         meta = Cache::FileMeta.new(path, text.bytesize.to_i64, mtime, hash)
-        return Loaded.new(path, make_entry(path, Items::Lower.lower(parser.parse(text))), words, Cached::GlobalMiss, meta)
+        return Loaded.new(path, make_entry(path, parse_and_lower(parser, text)), words, Cached::GlobalMiss, meta)
       end
       if local = @local
         # Local entries: size + mtime, so a hit doesn't read the file.
@@ -853,17 +853,26 @@ module ClearLS::Workspace
         text = File.read(path)
         words = library_path?(path) ? nil : Index.words(text)
         meta = Cache::FileMeta.new(path, info.size, Cache::Local.mtime(info), 0_u64)
-        return Loaded.new(path, make_entry(path, Items::Lower.lower(parser.parse(text))), words, Cached::LocalMiss, meta)
+        return Loaded.new(path, make_entry(path, parse_and_lower(parser, text)), words, Cached::LocalMiss, meta)
       end
       text = File.read(path)
       words = library_path?(path) ? nil : Index.words(text)
-      Loaded.new(path, make_entry(path, Items::Lower.lower(parser.parse(text))), words)
+      Loaded.new(path, make_entry(path, parse_and_lower(parser, text)), words)
     rescue ex : IO::Error | File::Error
       Log.warn { "cannot read #{path}: #{ex.message}" }
       Loaded.new(path, nil, nil)
     rescue ex
       Log.error(exception: ex) { "failed to index #{path}" }
       Loaded.new(path, nil, nil)
+    end
+
+    private def parse_and_lower(parser : Syntax::Parser, text : String) : Items::ItemTree
+      tree = parser.parse(text)
+      begin
+        Items::Lower.lower(tree)
+      ensure
+        tree.dispose
+      end
     end
 
     # Hands a loaded file to its cache layer (indexing fiber only).
@@ -986,7 +995,7 @@ module ClearLS::Workspace
     private def try_dangling_member_cutoff(state : FileState, path : String, old : Entry) : Bool
       sanitized = sanitize_dangling_member_access(state.text, state.tree) || return false
       parser = (@sanitize_parser ||= Syntax::Parser.new)
-      sanitized_items = Items::Lower.lower(parser.parse(sanitized))
+      sanitized_items = parse_and_lower(parser, sanitized)
       sanitized_entry = make_entry(path, sanitized_items)
       return false unless sanitized_entry.requires == old.requires
 

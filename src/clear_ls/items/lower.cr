@@ -902,12 +902,21 @@ module ClearLS::Items
 
       if pieces.size > 1
         separate = pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
-        if separate.any?(&.has_error?)
+        has_err = begin
+          separate.any?(&.has_error?)
+        ensure
+          separate.each(&.dispose)
+        end
+        if has_err
           joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
-          unless joined.has_error?
-            lower_body(joined.root, dest, owner, vis: vis)
-            lower_macro_splits(body, dest, owner, vis)
-            return
+          begin
+            unless joined.has_error?
+              lower_body(joined.root, dest, owner, vis: vis)
+              lower_macro_splits(body, dest, owner, vis)
+              return
+            end
+          ensure
+            joined.dispose
           end
         end
       end
@@ -953,7 +962,11 @@ module ClearLS::Items
                                    pending_ann : Array(String), vis : Visibility) : Array(String)
       return pending_ann if ranges.empty?
       tree = parser.parse_ranges(@tree.text, ranges, @tree.line_index)
-      lower_body(tree.root, dest, owner, pending_ann, vis: vis)
+      begin
+        lower_body(tree.root, dest, owner, pending_ann, vis: vis)
+      ensure
+        tree.dispose
+      end
     end
 
     private def prepend_annotations(list : Array(String), extra : Array(String)) : Nil

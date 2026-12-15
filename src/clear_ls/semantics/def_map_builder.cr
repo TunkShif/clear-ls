@@ -301,6 +301,10 @@ module ClearLS::Semantics
       Log.debug { "def map: #{s}" }
       Log.warn { "def map: #{s}" } if s.any_capped?
       @def_map
+    ensure
+      @node_cache.clear
+      @syntax_trees.each_value(&.dispose)
+      @syntax_trees.clear
     end
 
     # Totals for the last `#build`.
