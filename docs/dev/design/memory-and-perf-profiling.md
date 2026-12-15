@@ -221,3 +221,64 @@ Key findings from the live attribution:
    `pack_buf` was `5.9–7.1 MB` (`+13.6 MB` GC live in `mem_profile`),
    less than 2% of the `812.6 MB` session total.
 
+## Optimization results (2026-12-15, local `dev/next`)
+
+Five incremental local commits were applied and measured with
+`tools/session_bench.py` (30 edits, 30 churn, warm cache, release build
+`-Dcrystal_tree_sitter_no_init`) on Linux x86_64:
+
+1. `94c0c5a` — Scope warm-up to project + grouped spec views, read closed
+   files transiently during warm-up, and add LRU caps to `VFS#@disk`
+   (`32`), `VFS#@line_indexes` (`256`), and `IDE::BodyCache` (`64`).
+2. `b7a972e` — Compact cached `Types::Infer` instances (`Infer#compact!`
+   drops CFG/dataflow/worklists/parser/tree while preserving query answers
+   and return type), bound `IDE::Typing#@results` (`256` LRU), and evict
+   stale revisions on `didChange` / `didClose`.
+3. `3dbff26` — Share one bounded `IDE::Typing::SourceCache` (`256` def
+   trees, `8` full trees, `128` texts) across all `IDE::Typing` views.
+4. `db95a74` — Reuse complete warmed `CallFact`s in `IDE::References`
+   without loading closed files into `VFS`/`BodyCache`, move
+   `capturing_names` cache onto `Semantics::DefMap` (eliminating cross-view
+   thrashing), avoid re-parsing/pinning on `didClose`, and LRU-evict idle
+   (no open buffer) non-project `Workspace::Index::View`s (`4`).
+5. `00126b1` — Deterministically dispose strictly-owned transient
+   `Syntax::Tree` and `Syntax::Parser` instances (`Parser#reparse`,
+   `Workspace::Index` workers, `warmup`, `did_close`, `DefMapBuilder#build`,
+   `Items::Lower`, `Completion`, `StatementSite`, `SignatureHelp`).
+
+### Before vs. after (`tools/session_bench.py`, `clear-ls`)
+
+| mode | metric | baseline (`c6ddf8d`) | after (`00126b1`) | delta |
+|---|---|---:|---:|---:|
+| `warmup=on` | peak OS RSS | 897.7 MB | 363.0 MB | -534.7 MB (-59.6%) |
+| `warmup=on` | post-GC+trim RSS | 812.6 MB | 349.1 MB | -463.5 MB (-57.0%) |
+| `warmup=on` | `warmup_idle` RSS | 560.8 MB | 198.5 MB | -362.3 MB (-64.6%) |
+| `warmup=on` | `edit_loop` RSS | 860.1 MB | 352.9 MB | -507.2 MB (-59.0%) |
+| `warmup=on` | final GC live | 518.2 MB | 220.9 MB | -297.3 MB (-57.4%) |
+| `warmup=on` | final libc used | 137.3 MB | 33.3 MB | -104.0 MB (-75.7%) |
+| `warmup=on` | final `trees_live` | 2750 | 347 | -2403 (-87.4%) |
+| `warmup=on` | built views | 44 | 9 | -35 |
+| `warmup=on` | `results (stale)` | 1128 (491) | 317 (0) | -811 (-491 stale) |
+| `warmup=on` | `inlayHint` p95 | 85.2 ms | 57.2 ms | -28.0 ms (-32.9%) |
+| `warmup=on` | `capturing_names_rebuilds` | 28 | 9 | -19 |
+| `warmup=off` | peak OS RSS | 559.0 MB | 341.0 MB | -218.0 MB (-39.0%) |
+| `warmup=off` | post-GC+trim RSS | 472.9 MB | 309.3 MB | -163.6 MB (-34.6%) |
+| `warmup=off` | `edit_loop` RSS | 551.0 MB | 284.0 MB | -267.0 MB (-48.5%) |
+| `warmup=off` | final GC live | 305.7 MB | 183.2 MB | -122.5 MB (-40.1%) |
+| `warmup=off` | final libc used | 89.5 MB | 59.1 MB | -30.4 MB (-34.0%) |
+| `warmup=off` | final `trees_live` | 1342 | 383 | -959 (-71.5%) |
+
+### Remaining high-leverage opportunities (not yet implemented)
+
+1. **Shared immutable stdlib/prelude `DefMap` base across views:** Each
+   built view (`project`, `spec`, `file`) still duplicates all ~480 prelude
+   files (~1,112 types, ~24,174 member sites, ~341 macro expansions),
+   costing ~10–15 MB GC live per simultaneously-open view.
+2. **Boehm GC heap return (`GC_FREE_SPACE_DIVISOR` / periodic trim):**
+   In `warmup=on`, `GC_heap` remains `279.8 MB` with `58.9 MB` free after
+   GC, and `libc_free` stays `82.6 MB` (partially unmapped via
+   `malloc_trim`).
+3. **Large-repo (`Marten`, `Crystal` compiler) verification:** The numbers
+   above were measured on `clear-ls` itself; larger repos with heavier
+   macro expansion and spec suites remain unbenchmarked on this branch.
+
