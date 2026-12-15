@@ -158,6 +158,7 @@ module ClearLS::IDE
       @summaries = Types::Summaries.new(@table)
       vfs = @vfs
       @summaries.revision_of = ->(id : FileId) { vfs.revision_of(id) }
+      @summaries.fingerprint_of = ->(id : FileId, rev : UInt64, r : TextRange) { range_fingerprint(id, rev, r) }
       # Ivar rule 4: a class method whose last expression is `new(...)`.
       Types::Infer.news_check = ->(site : Semantics::Site) { ends_in_new?(site) }
     end
@@ -261,24 +262,38 @@ module ClearLS::IDE
     end
 
     # Cached inference of *body* (one of *state*'s `Bodies`), compacted to
-    # drop transient solver state and bounded by an LRU.
+    # drop transient solver state and bounded by an LRU. The summaries it
+    # read are kept with it: an edit that drops one of them drops the
+    # result (`#invalidate_summaries`), even in a file this one only calls
+    # into.
     def infer_body(state : FileState, body : HIR::Body) : Types::Infer
       key = {state.id, state.revision, body.range}
       if cached = @results.delete(key)
         @results[key] = cached
         return cached
       end
-      inf = run(state, body).compact!
+      inf, reads = @summaries.open_scope { run(state, body) }
+      inf = inf.compact!
       if @max_results > 0
-        @results.shift if @results.size >= @max_results
+        if @results.size >= @max_results
+          if evicted = @results.shift?
+            @result_reads.delete(evicted[0])
+          end
+        end
         @results[key] = inf
+        @result_reads[key] = reads
       end
       inf
     end
 
+    # Summaries each cached `@results` entry read (`set` is empty after
+    # `#evict_file` drops its entry).
+    @result_reads = {} of {FileId, UInt64, TextRange} => Set(Types::Summaries::Read)
+
     # Drops cached inference results for *file* (e.g. after `didChange` or
     # `didClose`) so stale revisions do not linger in `@results`.
     def evict_file(file : FileId, keep_revision : UInt64? = nil) : Nil
+      @result_reads.reject! { |(fid, rev, _), _| fid == file && rev != keep_revision }
       @results.reject! { |(fid, rev, _), _| fid == file && rev != keep_revision }
       if keep_revision
         if (cf = @call_facts[file]?) && cf[0] != keep_revision
@@ -719,23 +734,66 @@ module ClearLS::IDE
         end
       end
       {
-        results_total:      @results.size,
-        results_stale:      results_stale,
-        call_facts_files:   @call_facts.size,
-        call_facts_bodies:  call_facts_bodies,
-        call_facts_calls:   call_facts_calls,
-        fact_nodes:         @fact_nodes.size,
-        expansions:         @expansions.size,
-        summaries_cached:   @summaries.size,
-        summaries_computed: @summaries.computed,
-        summaries_hits:     @summaries.hits,
-        summaries_uncached: @summaries.uncached,
-        type_table_size:    @table.size,
+        results_total:         @results.size,
+        results_stale:         results_stale,
+        call_facts_files:      @call_facts.size,
+        call_facts_bodies:     call_facts_bodies,
+        call_facts_calls:      call_facts_calls,
+        fact_nodes:            @fact_nodes.size,
+        expansions:            @expansions.size,
+        summaries_cached:      @summaries.size,
+        summaries_computed:    @summaries.computed,
+        summaries_hits:        @summaries.hits,
+        summaries_uncached:    @summaries.uncached,
+        summaries_invalidated: @summaries.invalidated,
+        type_table_size:       @table.size,
       }
     end
 
     private def file_text(file : FileId) : String?
       @sources.file_text(file, @vfs)
+    end
+
+    # Fingerprint of the text at *r* in *file*: what a def summary is keyed
+    # on. Nil when *r* is not plain text of the file (a compiler fact's
+    # range, a synthesized def), so `Summaries` falls back to the revision.
+    # Memoized per revision: every summary lookup asks for the def's text.
+    def range_fingerprint(file : FileId, rev : UInt64, r : TextRange) : UInt64?
+      memo = @fingerprints[file]?
+      if memo.nil? || memo[0] != rev
+        memo = {rev, {} of TextRange => UInt64}
+        @fingerprints[file] = memo
+      end
+      if fp = memo[1][r]?
+        return fp
+      end
+      text = if state = @vfs.file?(@vfs.uri(file))
+               state.revision == rev ? state.text : nil
+             else
+               file_text(file)
+             end
+      return nil unless text
+      return nil if r.end > text.bytesize || r.start > r.end
+      fp = StableHash.hash(text.to_slice[r.start.to_i, r.size.to_i])
+      memo[1][r] = fp
+      fp
+    end
+
+    # Per file: the revision the memo is for, and range fingerprints.
+    @fingerprints = {} of FileId => {UInt64, Hash(TextRange, UInt64)}
+
+    # Drops the summaries of *file*'s changed defs and every summary that
+    # read one, and the cached body results that read any of those. Called
+    # after an edit, before the next request.
+    def invalidate_summaries(file : FileId) : Nil
+      @fingerprints.delete(file)
+      dropped = @summaries.invalidate_file(file)
+      return if dropped.empty? || @result_reads.empty?
+      @result_reads.reject! do |key, reads|
+        stale = reads.intersects?(dropped)
+        @results.delete(key) if stale
+        stale
+      end
     end
   end
 end

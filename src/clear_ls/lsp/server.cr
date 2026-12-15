@@ -674,6 +674,9 @@ module ClearLS::LSP
       state = @vfs.change(doc["uri"].as_s, doc["version"].as_i64, changes, @encoding)
       @typing_sources.evict_file(state.id)
       @typings.each_value { |(_, t)| t.evict_file(state.id, keep_revision: state.revision) }
+      # Summaries are keyed on each def's own text: drop only the defs this
+      # edit changed, and the summaries that read them.
+      @typings.each_value { |(_, t)| t.invalidate_summaries(state.id) }
       decls_changed = indexes_touching(state.id).map(&.update(state)).any?
       edited(state.id, decls_changed)
       Log.debug do
