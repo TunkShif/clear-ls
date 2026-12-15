@@ -299,4 +299,74 @@ describe "capping long inlay hint labels" do
       full.should contain({25, ": VeryLongSecondComponent | VeryLongFirstComponent"})
     end
   end
+
+  nt_src = <<-CR
+    class VeryLongFirstValue
+    end
+
+    def feature_capabilities
+      {
+        documentSymbolProvider:  true,
+        workspaceSymbolProvider: true,
+        foldingRangeProvider:    true,
+      }
+    end
+
+    def short_head_entry
+      {name: "x", kind: 1, detail: "y"}
+    end
+
+    def maybe_capabilities(flag : Bool)
+      flag ? {documentSymbolProvider: true, hoverProvider: true} : nil
+    end
+
+    def make_pair_hash
+      {"k" => VeryLongFirstValue.new}
+    end
+
+    def make_pair_tuple
+      {VeryLongFirstValue.new, "tail", 1}
+    end
+
+    def use_structured
+      caps = feature_capabilities
+      tup = make_pair_tuple
+      map = make_pair_hash
+      fn = ->(a : Int32, b : Int32, c : VeryLongFirstValue) { c }
+      {caps, tup, map, fn}
+    end
+    CR
+
+  it "caps NamedTuple, Tuple, Hash, Proc, and nilable container hints while keeping full hover" do
+    with_client({"src/nt.cr" => nt_src}, PRELUDE_FILES) do |c|
+      u = c.open("src/nt.cr")
+      hints = -> {
+        c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 40, character: 0}}})
+          .as_a.map { |h| {h["position"]["line"].as_i + 1, h["label"].as_s} }
+      }
+      capped = hints.call
+      capped.should contain({4, " : NamedTuple(...)"})
+      capped.should contain({12, " : NamedTuple(name: String, ...)"})
+      capped.should contain({16, " : NamedTuple(...)?"})
+      capped.should contain({20, " : Hash(String, ...)"})
+      capped.should contain({24, " : Tuple(VeryLongFirstValue, ...)"})
+      capped.should contain({28, " : Tuple(...)"})
+      capped.should contain({29, ": NamedTuple(...)"})
+      capped.should contain({30, ": Tuple(VeryLongFirstValue, ...)"})
+      capped.should contain({31, ": Hash(String, ...)"})
+      capped.should contain({32, ": Proc(Int32, Int32, ...)"})
+
+      c.hover!("src/nt.cr", "feature_capabilities\n")
+        .should contain "NamedTuple(documentSymbolProvider: Bool, workspaceSymbolProvider: Bool, foldingRangeProvider: Bool)"
+
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {maxTypeLength: 0}}}})
+      full = hints.call
+      full.should contain({4, " : NamedTuple(documentSymbolProvider: Bool, workspaceSymbolProvider: Bool, foldingRangeProvider: Bool)"})
+      full.should contain({12, " : NamedTuple(name: String, kind: Int32, detail: String)"})
+      full.should contain({16, " : NamedTuple(documentSymbolProvider: Bool, hoverProvider: Bool)?"})
+      full.should contain({20, " : Hash(String, VeryLongFirstValue)"})
+      full.should contain({24, " : Tuple(VeryLongFirstValue, String, Int32)"})
+      full.should contain({32, ": Proc(Int32, Int32, VeryLongFirstValue, VeryLongFirstValue)"})
+    end
+  end
 end
