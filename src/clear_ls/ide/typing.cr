@@ -178,6 +178,30 @@ module ClearLS::IDE
     # body for a kept `Infer`: the background warm-up fills these, not
     # `@results`.
     @call_facts = {} of FileId => {UInt64, Hash(TextRange, BodyCalls)}
+    # Files whose every body has been populated in `@call_facts` at the
+    # recorded revision (e.g. by background warm-up), allowing `References`
+    # to scan call facts directly without re-parsing the file from disk.
+    @call_facts_complete = {} of FileId => UInt64
+
+    def mark_call_facts_complete(file : FileId, revision : UInt64) : Nil
+      @call_facts_complete[file] = revision
+    end
+
+    # When *file* has complete `@call_facts` for its current VFS revision,
+    # yields every `CallFact` matching any name in *names* and returns true.
+    # Returns false when the file is not completely cached at the current rev.
+    def each_complete_call_fact(file : FileId, names : Array(String), & : CallFact ->) : Bool
+      rev = @vfs.current_revision_of(file)
+      return false if rev == 0_u64 || @call_facts_complete[file]? != rev
+      entry = @call_facts[file]?
+      return true unless entry && entry[0] == rev
+      entry[1].each_value do |calls|
+        names.each do |n|
+          calls[n]?.try &.each { |c| yield c }
+        end
+      end
+      true
+    end
 
     # Calls of the body containing *offset*, by name; computed once per
     # file revision (from a cached `Infer` when there is one).
@@ -260,6 +284,12 @@ module ClearLS::IDE
         if (cf = @call_facts[file]?) && cf[0] != keep_revision
           @call_facts.delete(file)
         end
+        if @call_facts_complete[file]? != keep_revision
+          @call_facts_complete.delete(file)
+        end
+      else
+        @call_facts.delete(file)
+        @call_facts_complete.delete(file)
       end
     end
 

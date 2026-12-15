@@ -684,31 +684,52 @@ module ClearLS::LSP
 
     private def did_close(params : JSON::Any) : Nil
       uri = params["textDocument"]["uri"].as_s
-      @vfs.close(uri)
+      closed_text = @vfs.file?(uri).try(&.text)
+      @vfs.close(uri, reload: false)
       closed_id = @vfs.id_for(uri)
       evict_bodies(closed_id)
-      @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: @vfs.revision_of(closed_id)) }
+      @typing_sources.evict_file(closed_id)
       # Back to the disk contents (or forget an unsaved untitled buffer).
       return if @indexes.empty?
-      if state = @vfs.file?(uri)
-        edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
+      path = VFS.path_for(@vfs.uri(closed_id))
+      if path && File.file?(path)
+        disk_text = begin
+          File.read(path)
+        rescue File::Error | IO::Error
+          nil
+        end
+        if closed_text && disk_text && disk_text == closed_text
+          # Disk matches what was already indexed: skip re-parsing and do not
+          # pin the closed file in VFS#@disk.
+          keep_rev = @vfs.current_revision_of(closed_id)
+          @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: keep_rev == 0_u64 ? nil : keep_rev) }
+        elsif state = @vfs.read_transient(uri)
+          @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: state.revision) }
+          edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
+        else
+          @typings.each_value { |(_, t)| t.evict_file(closed_id) }
+        end
       else
-        id = @vfs.id_for(uri)
-        edited(id, true)
-        @indexes.each(&.remove(id))
+        @typings.each_value { |(_, t)| t.evict_file(closed_id) }
+        edited(closed_id, true)
+        @indexes.each(&.remove(closed_id))
       end
+      @indexes.each(&.evict_idle_views)
+      @typings.reject! { |_, (m, _)| @indexes.none?(&.live_map?(m)) }
     end
 
     # FileChangeType: 1 created, 2 changed, 3 deleted.
     private def did_change_watched(params : JSON::Any) : Nil
       params["changes"].as_a.each do |c|
         uri = c["uri"].as_s
+        watched_id = @vfs.id_for(uri)
         @vfs.disk_changed(uri)
-        @typing_sources.evict_file(@vfs.id_for(uri))
+        @typing_sources.evict_file(watched_id)
+        @typings.each_value { |(_, t)| t.evict_file(watched_id) } unless @vfs.open?(uri)
         compiler_saved(uri) if c["type"]?.try(&.as_i) != 3
         next if @indexes.empty? || @vfs.open?(uri)
         if c["type"]?.try(&.as_i) == 3
-          @indexes.each(&.remove(@vfs.id_for(uri)))
+          @indexes.each(&.remove(watched_id))
         elsif state = @vfs.load(uri)
           edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
         end

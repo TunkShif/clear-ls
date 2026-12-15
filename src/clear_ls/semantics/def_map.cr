@@ -109,6 +109,10 @@ module ClearLS::Semantics
     @explicit_def_sites = [] of {FileId, Items::Item, TypeId}
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
+    # Cached names of defs taking a named block param (`&block`), populated
+    # lazily by `Types::Infer#capturing_name?`. Lives on the DefMap so
+    # multiple live views never thrash a shared class cache.
+    property capturing_names : Set(String)? = nil
 
     PROGRAM = TypeId.new(0)
 

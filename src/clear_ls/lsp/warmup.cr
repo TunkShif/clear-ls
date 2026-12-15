@@ -72,6 +72,7 @@ module ClearLS::LSP
         state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
         starts.each do |s|
           return unless warmup_wait(gen)
+          break if @vfs.revision_of(state.id) != state.revision
           t = Time.instant
           # Call facts only (what a search reads), not the whole Infer:
           # keeping every body's would cost ~460 MB on Marten.
@@ -80,6 +81,9 @@ module ClearLS::LSP
           end
           busy += t.elapsed
           bodies += 1
+        end
+        if @vfs.revision_of(state.id) == state.revision
+          typing.mark_call_facts_complete(state.id, state.revision)
         end
       end
       @warmup_bodies = bodies

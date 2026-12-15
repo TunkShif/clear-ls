@@ -290,7 +290,7 @@ module ClearLS::LSP
           job.checkpoint
         end
         nil
-      end).tap do |f|
+      end, ->(file : FileId) { existing_typing(file) }).tap do |f|
         f.max_candidates = @settings.int("budgets.maxCandidates").to_i
       end
     end
@@ -625,6 +625,14 @@ module ClearLS::LSP
 
     private def typing(state : FileState) : IDE::Typing
       typing(state.id)
+    end
+
+    # Existing live `IDE::Typing` for *file* without building a new DefMap.
+    private def existing_typing(file : FileId) : IDE::Typing?
+      map = index.built_def_map_for?(file) || return nil
+      if (t = @typings[map.object_id]?) && t[0].same?(map)
+        t[1]
+      end
     end
 
     private def type_info(state : FileState) : IDE::TypeInfo

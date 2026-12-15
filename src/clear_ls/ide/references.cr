@@ -118,7 +118,8 @@ module ClearLS::IDE
     # stop the search (cancellation, budget) and yield to other work.
     def initialize(@index : Workspace::Index, @context_for : Proc(FileId, Context?),
                    @describe : Proc(Reference, String) = ->(r : Reference) { "#{r.file.value}:#{r.range.start}" },
-                   @checkpoint : Proc(String, FileId?, Nil) = ->(_p : String, _f : FileId?) { })
+                   @checkpoint : Proc(String, FileId?, Nil) = ->(_p : String, _f : FileId?) { },
+                   @typing_for : Proc(FileId, Typing?)? = nil)
     end
 
     # Most candidate files searched per request (a common name in a big
@@ -219,6 +220,12 @@ module ClearLS::IDE
         @checkpoint.call("#{i} of #{candidates.size} candidate files searched", file)
         # The file must see the target's declaration (one of them).
         next unless target.is_a?(IvarTarget) || @index.visible_files(file).any? { |f| target_files.includes?(f) }
+        if target.is_a?(MethodTarget) && (typing = @typing_for.try(&.call(file)))
+          if method_refs_from_complete_facts(file, typing, target, found)
+            break if found.size >= MAX_RESULTS
+            next
+          end
+        end
         ctx = @context_for.call(file) || next
         case target
         when MethodTarget then method_refs(ctx, target, found)
@@ -720,6 +727,35 @@ module ClearLS::IDE
 
     # -- method uses --------------------------------------------------------------------
 
+    private def method_call_names(target : MethodTarget) : Array(String)
+      # A C field or `$var` is both read (`s.x`) and written (`s.x = v`).
+      names = [target.name]
+      names << "#{target.name}=" if target.sites.any? { |st| st.item.kind.c_field? || st.item.kind.c_var? }
+      names
+    end
+
+    private def record_method_call_fact(file : FileId, keys : Set({Int32, UInt32}), c : Typing::CallFact, found : Array(Reference)) : Nil
+      if c.resolved && !c.targets.empty?
+        return unless c.targets.any? { |t| keys.includes?(t) }
+        exact = c.kind.unique? || c.kind.multiple_runtime_targets? || c.targets.all? { |t| keys.includes?(t) }
+        found << Reference.new(file, c.name_range, exact, false)
+      elsif !c.resolved || c.kind.name_only? || c.kind.unresolved?
+        # Unknown receiver or no fitting overload: same name, unknown
+        # identity. A receiverless call that resolved to nothing in a
+        # typed scope is not a use.
+        possible = !c.resolved || c.kind.name_only? || c.has_receiver
+        found << Reference.new(file, c.name_range, false, false) if possible
+      end
+    end
+
+    private def method_refs_from_complete_facts(file : FileId, typing : Typing, target : MethodTarget, found : Array(Reference)) : Bool
+      keys = target.sites.map { |s| site_key(s) }.to_set
+      names = method_call_names(target)
+      typing.each_complete_call_fact(file, names) do |c|
+        record_method_call_fact(file, keys, c, found)
+      end
+    end
+
     private def method_refs(ctx : Context, target : MethodTarget, found : Array(Reference)) : Nil
       keys = target.sites.map { |s| site_key(s) }.to_set
       text = ctx.state.text
@@ -729,27 +765,15 @@ module ClearLS::IDE
       word = /(?<![\w@$])#{Regex.escape(spelled)}(?![\w?!])/
       # By range: a file body starts where a leading def does.
       seen_bodies = Set(TextRange).new
+      names = method_call_names(target)
       text.scan(word) do |m|
         off = m.byte_begin(0).to_u32
         body = ctx.bodies.at(off) || next
         next unless seen_bodies.add?(body.range)
         @checkpoint.call("", nil) if seen_bodies.size > 1
         _, calls = ctx.typing.call_facts(ctx.state, ctx.bodies, off) || next
-        # A C field or `$var` is both read (`s.x`) and written (`s.x = v`).
-        names = [target.name]
-        names << "#{target.name}=" if target.sites.any? { |st| st.item.kind.c_field? || st.item.kind.c_var? }
         names.flat_map { |n| calls[n]? || [] of Typing::CallFact }.each do |c|
-          if c.resolved && !c.targets.empty?
-            next unless c.targets.any? { |t| keys.includes?(t) }
-            exact = c.kind.unique? || c.kind.multiple_runtime_targets? || c.targets.all? { |t| keys.includes?(t) }
-            found << Reference.new(ctx.state.id, c.name_range, exact, false)
-          elsif !c.resolved || c.kind.name_only? || c.kind.unresolved?
-            # Unknown receiver or no fitting overload: same name, unknown
-            # identity. A receiverless call that resolved to nothing in a
-            # typed scope is not a use.
-            possible = !c.resolved || c.kind.name_only? || c.has_receiver
-            found << Reference.new(ctx.state.id, c.name_range, false, false) if possible
-          end
+          record_method_call_fact(ctx.state.id, keys, c, found)
         end
       end
     end

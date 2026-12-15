@@ -71,6 +71,10 @@ module ClearLS::Workspace
     @project_view = View.new([] of FileId)
     # Views of workspace files outside the project's closure, by file.
     @file_views = {} of FileId => View
+    # LRU of non-project views with a built DefMap; idle views past
+    # `max_non_project_views` have their `def_map` dropped and rebuilt on demand.
+    @non_project_lru = [] of View
+    property max_non_project_views : Int32 = 4
     @facts = CompilerFacts.new
     # Session-level cache of declaration-level macro expansions across DefMap rebuilds.
     getter expansion_cache = Semantics::ExpansionCache.new
@@ -150,6 +154,38 @@ module ClearLS::Workspace
         return map_of(view_for(file))
       end
       map
+    end
+
+    # Already-built DefMap of the view that *file* belongs to, without
+    # creating views or building maps.
+    def built_def_map_for?(file : FileId) : Semantics::DefMap?
+      if (map = @project_view.def_map) && @project_view.files.try(&.includes?(file))
+        return map
+      end
+      entry = @entries[file]? || return @project_view.def_map
+      return @library_view.try(&.def_map) if library_path?(entry.path)
+      if (group = spec_group(entry))
+        return @spec_views[group]?.try(&.def_map)
+      end
+      if (sv = @support_views[file]?)
+        return sv.def_map
+      end
+      if entry.path.includes?("/spec/")
+        @spec_views.each_value do |v|
+          if (map = v.def_map) && v.files.try(&.includes?(file))
+            return map
+          end
+        end
+      end
+      if (fv = @file_views[file]?)
+        return fv.def_map
+      end
+      @nested_views.each_value do |v|
+        if (map = v.def_map) && v.files.try(&.includes?(file))
+          return map
+        end
+      end
+      nil
     end
 
     # The project view when *file* is in its closure (or not indexed),
@@ -343,7 +379,7 @@ module ClearLS::Workspace
     end
 
     private def map_of(view : View) : Semantics::DefMap
-      view.def_map ||= begin
+      map = view.def_map || begin
         @rebuilds += 1
         visible = files_of(view)
         roots = view_roots(view)
@@ -353,9 +389,9 @@ module ClearLS::Workspace
                   [] of FileId
                 end
         builder = make_builder
-        map = builder.build(roots, extra)
-        if map.stats.any_capped?
-          @on_def_map_capped.try &.call(map.stats)
+        built = builder.build(roots, extra)
+        if built.stats.any_capped?
+          @on_def_map_capped.try &.call(built.stats)
         end
         if view == @library_view
           unless builder.visited.subset_of?(visible)
@@ -375,13 +411,42 @@ module ClearLS::Workspace
         unless @facts.empty? && @stdlib_facts.empty?
           elapsed = Time.measure do
             file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
-            @fact_members = @stdlib_facts.apply(map, file_id, ->saved_text(String), visible) +
-                            @facts.apply(map, file_id, ->saved_text(String), visible)
+            @fact_members = @stdlib_facts.apply(built, file_id, ->saved_text(String), visible) +
+                            @facts.apply(built, file_id, ->saved_text(String), visible)
           end
           Log.debug { "applied compiler facts: #{@fact_members} members in #{elapsed.total_milliseconds.round(1)}ms" }
         end
-        map
+        view.def_map = built
       end
+      touch_non_project_view(view)
+      map
+    end
+
+    private def touch_non_project_view(view : View) : Nil
+      return if view.same?(@project_view) || @max_non_project_views <= 0
+      @non_project_lru.delete(view)
+      @non_project_lru << view
+      evict_idle_views
+    end
+
+    # Drops DefMaps of idle (no open editor buffer) non-project views past
+    # `max_non_project_views`, oldest first.
+    def evict_idle_views : Nil
+      return if @max_non_project_views <= 0
+      while @non_project_lru.size > @max_non_project_views
+        idx = @non_project_lru.index { |v| !view_has_open_file?(v) }
+        break unless idx
+        evicted = @non_project_lru.delete_at(idx)
+        evicted.def_map = nil
+      end
+    end
+
+    private def view_has_open_file?(view : View) : Bool
+      files = view.files || return false
+      @vfs.each_open_id do |id|
+        return true if files.includes?(id)
+      end
+      false
     end
 
     private def view_roots(view : View) : Array(FileId)
@@ -611,6 +676,7 @@ module ClearLS::Workspace
       @spec_views.clear
       @helper_groups.clear
       @support_views.clear
+      @non_project_lru.clear
     end
 
     def entry?(file : FileId) : Entry?

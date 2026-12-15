@@ -306,4 +306,62 @@ describe "DefIds and the word index" do
       idx.files_with_word("bar?").sort_by(&.value).should eq [a_id, b_id].sort_by(&.value)
     end
   end
+
+  it "evicts idle non-project views with an LRU while keeping the project view pinned" do
+    with_project({
+      "shard.yml"  => "name: x\ntargets:\n  x:\n    main: src/app.cr\n",
+      "src/app.cr" => "class App; end\n",
+      "tool1.cr"   => "class T1; end\n",
+      "tool2.cr"   => "class T2; end\n",
+      "tool3.cr"   => "class T3; end\n",
+    }) do |root|
+      vfs = VFS.new
+      idx = Index.new(project(root), vfs).tap(&.load(workers: 1))
+      idx.max_non_project_views = 2
+
+      proj_map = idx.def_map
+      t1 = vfs.id_for(VFS.uri_for(File.join(root, "tool1.cr")))
+      t2 = vfs.id_for(VFS.uri_for(File.join(root, "tool2.cr")))
+      t3 = vfs.id_for(VFS.uri_for(File.join(root, "tool3.cr")))
+
+      m1 = idx.def_map_for(t1)
+      m2 = idx.def_map_for(t2)
+      # Touch t1 so t2 becomes least recently used when t3 is built.
+      idx.def_map_for(t1).should be(m1)
+      m3 = idx.def_map_for(t3)
+
+      idx.live_map?(proj_map).should be_true
+      idx.live_map?(m1).should be_true
+      idx.live_map?(m3).should be_true
+      idx.live_map?(m2).should be_false
+      idx.built_def_map_for?(t2).should be_nil
+      idx.built_def_map_for?(t1).should be(m1)
+      idx.view_stats.should eq({"project" => 1, "file" => 2})
+
+      # Re-requesting an evicted view rebuilds its DefMap cleanly.
+      m2_rebuilt = idx.def_map_for(t2)
+      m2_rebuilt.should_not be(m2)
+      m2_rebuilt.lookup_path("T2").should_not be_nil
+      idx.live_map?(proj_map).should be_true
+
+      # Views with open editor buffers are protected while open, then evicted on close.
+      t1_uri = VFS.uri_for(File.join(root, "tool1.cr"))
+      t2_uri = VFS.uri_for(File.join(root, "tool2.cr"))
+      t3_uri = VFS.uri_for(File.join(root, "tool3.cr"))
+      vfs.open(t1_uri, File.read(File.join(root, "tool1.cr")), 1)
+      vfs.open(t2_uri, File.read(File.join(root, "tool2.cr")), 1)
+      vfs.open(t3_uri, File.read(File.join(root, "tool3.cr")), 1)
+      m1_open = idx.def_map_for(t1)
+      m2_open = idx.def_map_for(t2)
+      m3_open = idx.def_map_for(t3)
+      idx.live_map?(m1_open).should be_true
+      idx.live_map?(m2_open).should be_true
+      idx.live_map?(m3_open).should be_true
+      vfs.close(t1_uri, reload: false)
+      idx.evict_idle_views
+      idx.live_map?(m1_open).should be_false
+      idx.live_map?(m2_open).should be_true
+      idx.live_map?(m3_open).should be_true
+    end
+  end
 end

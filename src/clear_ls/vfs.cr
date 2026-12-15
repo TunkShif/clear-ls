@@ -191,10 +191,28 @@ module ClearLS
       @files[id]?
     end
 
+    def each_open_id(& : FileId ->) : Nil
+      @files.each do |id, state|
+        yield id if state.overlay?
+      end
+    end
+
     # Current revision of *id*: the open/loaded state's revision, else the
     # last observed disk revision (stable across `@disk` LRU evictions).
     def revision_of(id : FileId) : UInt64
       @files[id]?.try(&.revision) || @disk_revisions[id]?.try(&.[2]) || 0_u64
+    end
+
+    # Current revision of *id*, re-checking disk metadata when *id* is
+    # neither open nor currently loaded in `@files`.
+    def current_revision_of(id : FileId) : UInt64
+      if state = @files[id]?
+        return state.revision
+      end
+      if path = VFS.path_for(uri(id))
+        return disk_revision(id, path) || 0_u64
+      end
+      @disk_revisions[id]?.try(&.[2]) || 0_u64
     end
 
     def memory_stats
@@ -262,12 +280,17 @@ module ClearLS
       store(id, tree, version)
     end
 
-    # textDocument/didClose: drop the overlay and fall back to disk.
-    def close(uri : String) : Nil
+    # textDocument/didClose: drop the overlay and optionally fall back to disk.
+    def close(uri : String, reload : Bool = true) : Nil
       id = id_for(uri)
       @client_uris.delete(id)
       return unless @files[id]?.try(&.overlay?)
       @files.delete(id)
+      if !reload
+        @disk.delete(id)
+        bump
+        return
+      end
       if disk = @disk.delete(id)
         @disk[id] = disk
         @files[id] = disk
