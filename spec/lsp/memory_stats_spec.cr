@@ -30,8 +30,8 @@ describe "clearLs/memoryStats" do
       r["typings"]["entries"][0]["results_stale"].as_i.should eq 0
       r["stages"].raw.should be_nil
 
-      # Body-only edit bumps revision without rebuilding DefMap, so the
-      # earlier revision's Infer remains stale in Typing#@results.
+      # Body-only edit bumps revision without rebuilding DefMap; stale
+      # revisions are evicted from Typing#@results on didChange.
       c.notify("textDocument/didChange", {
         textDocument:   {uri: u, version: 2},
         contentChanges: [{text: "def compute(n : Int32)\n  x = n + 2\n  x\nend\n"}],
@@ -42,7 +42,8 @@ describe "clearLs/memoryStats" do
       })
 
       after_edit = c.request("clearLs/memoryStats", {} of String => String)
-      after_edit["typings"]["entries"][0]["results_stale"].as_i.should be >= 1
+      after_edit["typings"]["entries"][0]["results_stale"].as_i.should eq 0
+      after_edit["typings"]["entries"][0]["results_total"].as_i.should be >= 1
 
       # Closing falls back to disk parse in VFS#@disk / #@files.
       c.notify("textDocument/didClose", {textDocument: {uri: u}})
@@ -72,5 +73,30 @@ describe "clearLs/memoryStats" do
     ensure
       c.cleanup
     end
+  end
+
+  it "compacts cached Infer results and bounds Typing#@results with an LRU" do
+    vfs = VFS.new
+    state = vfs.open("file:///demo.cr", "def a\n  x = 1\n  x\nend\n\ndef b\n  y = \"hi\"\n  y\nend\n\ndef c\n  z = true\n  z\nend\n", 1)
+    map = Semantics::DefMap.new
+    typing = IDE::Typing.new(map, vfs, max_results: 2)
+    bodies = IDE::Bodies.new(state)
+
+    ba = bodies.at(state.text.index("x = 1").not_nil!.to_u32).not_nil!
+    bb = bodies.at(state.text.index("y = ").not_nil!.to_u32).not_nil!
+    bc = bodies.at(state.text.index("z = ").not_nil!.to_u32).not_nil!
+
+    ia = typing.infer_body(state, ba)
+    ia.cfg?.should be_nil
+    ia.return_type.should_not eq typing.table.no_return
+
+    ib = typing.infer_body(state, bb)
+    # Refresh ba so bb is least recently used when bc is inserted.
+    typing.infer_body(state, ba).should be(ia)
+    typing.infer_body(state, bc)
+
+    typing.memory_stats[:results_total].should eq 2
+    typing.infer_body(state, ba).should be(ia)
+    typing.infer_body(state, bb).should_not be(ib)
   end
 end

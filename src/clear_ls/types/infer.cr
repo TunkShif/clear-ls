@@ -287,11 +287,50 @@ module ClearLS::Types
       end
     end
 
+    @cached_return_type : TyId? = nil
+
     def return_type : TyId
+      if cached = @cached_return_type
+        return cached
+      end
       srcs = cfg.returns.select { |s| @live_out.includes?(s.block.value) }
       return @table.no_return if srcs.empty?
       ts = srcs.map { |s| s.expr.try { |x| source_value(x) } || nil_t }
       union_or_unknown(ts.uniq)
+    end
+
+    # Drops transient solver state, CST/source references, and native parsers
+    # once `run` completes. Call only for results cached in `IDE::Typing#@results`
+    # (never for uncached callers that replay `env_before`/`binding_type_at`).
+    def compact! : self
+      @cached_return_type = return_type if @cfg
+      @cfg = nil
+      @in.clear
+      @end_env.clear
+      @live_out.clear
+      @visits.clear
+      @pending.clear
+      @rank.clear
+      @by_rank.clear
+      @reached.clear
+      @env.clear
+      @captured.clear
+      @captured_types.clear
+      @jump_values.clear
+      @enter_block.clear
+      @reentries.clear
+      @param_texts.clear
+      @yields_cache.clear
+      @overridden_below.clear
+      @with_yield.clear
+      @const_cache.clear
+      @ivar_cache.clear
+      @tree = nil
+      @source = nil
+      @value_parser = nil
+      @expansion_parser = nil
+      @resolver = nil
+      self
     end
 
     # The type a call gets from this def's body when it is narrower than

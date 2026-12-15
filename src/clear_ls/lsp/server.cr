@@ -672,6 +672,7 @@ module ClearLS::LSP
         end
       end
       state = @vfs.change(doc["uri"].as_s, doc["version"].as_i64, changes, @encoding)
+      @typings.each_value { |(_, t)| t.evict_file(state.id, keep_revision: state.revision) }
       decls_changed = indexes_touching(state.id).map(&.update(state)).any?
       edited(state.id, decls_changed)
       Log.debug do
@@ -683,7 +684,9 @@ module ClearLS::LSP
     private def did_close(params : JSON::Any) : Nil
       uri = params["textDocument"]["uri"].as_s
       @vfs.close(uri)
-      evict_bodies(@vfs.id_for(uri))
+      closed_id = @vfs.id_for(uri)
+      evict_bodies(closed_id)
+      @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: @vfs.revision_of(closed_id)) }
       # Back to the disk contents (or forget an unsaved untitled buffer).
       return if @indexes.empty?
       if state = @vfs.file?(uri)

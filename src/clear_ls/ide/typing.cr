@@ -15,19 +15,21 @@ module ClearLS::IDE
 
     # Parsed def ranges (by file, open revision or 0, range) / file texts
     # we looked into (bounded, FIFO).
-    MAX_TREES = 256
+    MAX_TREES   = 256
+    MAX_RESULTS = 256
     @trees = {} of {FileId, UInt64, TextRange} => Syntax::Tree
     @parser = Syntax::Parser.new
-    # By file, revision and body range. Not the start alone: a file body
-    # starts where its first item does, so a file opening with `def`
-    # would share the def's entry.
+    # By file, revision and body range (bounded LRU). Not the start alone:
+    # a file body starts where its first item does, so a file opening with
+    # `def` would share the def's entry.
     @results = {} of {FileId, UInt64, TextRange} => Types::Infer
+    @max_results : Int32
 
     getter summaries : Types::Summaries
 
     getter crystal_version : String?
 
-    def initialize(@def_map : Semantics::DefMap, @vfs : VFS, @crystal_version : String? = nil)
+    def initialize(@def_map : Semantics::DefMap, @vfs : VFS, @crystal_version : String? = nil, @max_results : Int32 = MAX_RESULTS)
       @table = Types::TypeTable.new(@def_map)
       @summaries = Types::Summaries.new(@table)
       vfs = @vfs
@@ -110,9 +112,31 @@ module ClearLS::IDE
       {body, infer_body(state, body)}
     end
 
-    # Cached inference of *body* (one of *state*'s `Bodies`).
+    # Cached inference of *body* (one of *state*'s `Bodies`), compacted to
+    # drop transient solver state and bounded by an LRU.
     def infer_body(state : FileState, body : HIR::Body) : Types::Infer
-      @results[{state.id, state.revision, body.range}] ||= run(state, body)
+      key = {state.id, state.revision, body.range}
+      if cached = @results.delete(key)
+        @results[key] = cached
+        return cached
+      end
+      inf = run(state, body).compact!
+      if @max_results > 0
+        @results.shift if @results.size >= @max_results
+        @results[key] = inf
+      end
+      inf
+    end
+
+    # Drops cached inference results for *file* (e.g. after `didChange` or
+    # `didClose`) so stale revisions do not linger in `@results`.
+    def evict_file(file : FileId, keep_revision : UInt64? = nil) : Nil
+      @results.reject! { |(fid, rev, _), _| fid == file && rev != keep_revision }
+      if keep_revision
+        if (cf = @call_facts[file]?) && cf[0] != keep_revision
+          @call_facts.delete(file)
+        end
+      end
     end
 
     private def run(state : FileState, body : HIR::Body) : Types::Infer
