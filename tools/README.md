@@ -12,6 +12,9 @@ usage comment.
 | Probe | Use |
 |---|---|
 | `coverage ROOT PREFIX` | inference coverage of locals/block args in indexed files under PREFIX; slow defs. `SHOW=1`, `N=` |
+| `completion_bench ROOT FILE [RUNS]` | per-keystroke `IDE::Completion#complete` latency across in-def `.` positions of `FILE` |
+| `summary_blowup ROOT FILE LINE [REPEATS]` | summary computation count, hits, and time for the def at `FILE:LINE` (`REPEATS=2` measures warm cache) |
+| `decl_diff ROOT [--entry FILE] [--flag FLAG]...` | declaration-level `DefMap` dump and rebuild timings for `macro_diff/decl_diff.py` |
 | `types_dump ROOT PREFIX` | every local's type as `file:line name type`; input for `types_diff.py` |
 | `unknown_reasons ROOT PREFIX` | why locals stay unknown (unknown receiver, def without return type, ...) with samples |
 | `hover_probe ROOT FILE` | hovers every named token of FILE through a real server; misses grouped by CST kind. `ALL=1`, `SHOW=1` |

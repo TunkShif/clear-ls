@@ -12,9 +12,9 @@ start. Measured before writing it (October 2026, release build, Crystal
 - Resolved requires are not stored: they are resolved on every load
   (~7 ms on Marten across workers), which keeps glob requires and new
   files correct without invalidating dependents.
-- The build key is `VERSION` + `BUILD_ID` (`tools/build_id.sh`: commit,
-  digest of uncommitted `src/` changes, grammar commit) + `SCHEMA` (`8`) in
-  the header; the grammar ABI is implied by the grammar commit.
+- The build key is `VERSION` + `BUILD_ID` (`tools/build_id.sh`: digest of
+  every file under `src/`, committed or not, and the grammar commit) +
+  `SCHEMA` (`8`) in the header; the grammar ABI is implied by the grammar commit.
 - Local packs are keyed by Crystal version, target and `CRYSTAL_PATH`.
 - Commands: `clear-ls cache info|clear [ROOT]`; no `--no-cache` for the
   other CLI commands (they don't use the cache).
@@ -100,9 +100,9 @@ ignored and rewritten, never an error.
   ([development.md](../development.md#versions)).
 - `Cache::SCHEMA`: an integer bumped when the file format changes.
 - `Syntax::Grammar.abi_version` and the tree-sitter-crystal commit.
-- Dirty-tree builds (uncommitted changes, detected by the Makefile) add
-  the build time, so a work-in-progress binary never reads packs written
-  by an older one. Their packs are evicted like any other.
+- `src/` content digest (`tools/build_id.sh`): hashes every file under
+  `src/` (committed or not), so docs/spec/tools commits preserve packs while
+  any analyzer change invalidates and rewrites them cleanly.
 
 Crystal upgrades need no key: they change the stdlib path and version,
 so the pack name changes. Specs use a temp cache directory.

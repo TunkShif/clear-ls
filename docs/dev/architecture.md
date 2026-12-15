@@ -13,11 +13,11 @@ above it in this table):
 
 | Layer | Files | Role |
 |---|---|---|
-| base | `base/text_range.cr`, `line_index.cr`, `stable_hash.cr`, `memory.cr` | `TextRange`, `FileId`; byte ↔ point ↔ LSP position (utf-8/16/32), invalid UTF-8 safe; XXH64 for persisted hashes; `malloc_trim` |
+| base | `base/text_range.cr`, `line_index.cr`, `stable_hash.cr`, `memory.cr`, `cooperative.cr` | `TextRange`, `FileId`; byte ↔ point ↔ LSP position (utf-8/16/32), invalid UTF-8 safe; XXH64 for persisted hashes; `malloc_trim`; cooperative slice abort checkpoints |
 | syntax | `syntax/grammar.cr`, `kinds.cr` (generated), `node.cr`, `tree.cr` | static grammar FFI, `Kind`/`Field` enums by symbol id, `Node` wrapper, incremental `reparse`, `parse_ranges` (included ranges), plain `{% if %}` branches as code (`macro_branch`, `node_at`, `walk_code`) |
 | macros | `macros/value.cr`, `convert.cr`, `interpreter.cr`, `methods.cr`, `span_map.cr` | macro evaluator: CST → `Value` (incl. `TypeNodeV` over a host `TypeRef`), arg binding, `{% if/for/begin/verbatim %}`, `%var` fresh names, escapes, fail-closed method dispatch (`Expander` over a `Host`), `SpanMap` (`Exact`/`CallSite`/`MacroDef`) |
-| vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree) |
-| items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations, `MacroCall`, `InlineMacro`, statement `order`); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR recovery; selective built-in accessors/record/`forward_missing_to`; `fingerprint` / `structural_fingerprint` |
+| vfs | `vfs.cr` | `FileId` interning, overlays over disk, immutable `Snapshot`, `FileState` (revision, tree), bounded disk-state & line-index LRUs with stable `@disk_revisions` |
+| items | `items/item.cr`, `cond.cr`, `lower.cr`, `dump.cr` | CST → per-file `ItemTree` (declarations, `MacroCall`, `InlineMacro`, statement `order`); `{% if flag? %}` via reparsed ranges + `Cond`; ERROR & unclosed-def spill recovery (`spill_boundary`); selective built-in accessors/record/`forward_missing_to`; `fingerprint` / `structural_fingerprint` |
 | cache | `cache/pack.cr`, `store.cr`, `local.cr`, `facts.cr` | binary packs (`SCHEMA = 8`: string table, checksum, atomic write); global stdlib/shard item packs, stdlib facts pack, and `PackKind::Expansions` sibling packs; project-local packs with word sets and residual compiler facts |
 | semantics | `semantics/def_map.cr`, `def_map_builder.cr`, `decl_host.cr`, `decl_type_expr.cr`, `expansion_store.cr`, `build_stats.cr`, `def_id.cr` | program-order `DefMapBuilder` (declaration macro & hook expansion via `DeclHost`/`DeclTypeRef`/`UnionTypeRef` + `DeclTypeExpr` + `HostRead` log); `ExpansionStore` (lazy CST LRU, max 256) & `ExpansionCache` (65,536 entries / 64 MiB); `BuildStats` (stored expansions, bytes, failures, cap flags) on `DefMap#stats`; merged types, `lookup_path`, ancestors, `namespace_at` (`mapped_namespaces`, explicit-receiver `def` scopes), `owner_of`, `attached_facts`, `add_synthetic` |
 | workspace | `workspace/project.cr`, `require_resolver.cr`, `index.cr`, `compiler_facts.cr` | `crystal env` detection, `CrystalPath`-compatible requires, parallel indexing, session `ExpansionCache`, incremental early cutoff for DSL macro blocks (reads-covered), one DefMap per program view (`Index::View`), residual `CompilerFacts` (`filter_source_defs`, ivar dedup) |
@@ -26,7 +26,7 @@ above it in this table):
 | types | `types/ty.cr`, `type_expr.cr`, `infer.cr`, `call_resolver.cr`, `summaries.cr` | interned `Ty`, restriction parser, `Subst`, dataflow `Infer`, overload resolution, per-call-shape return summaries |
 | compiler | `compiler/job.cr`, `output.cr`, `toolchain.cr`, `checker.cr`, `exporter.cr` | `crystal` subprocesses and their output (no LSP types) |
 | ide | `ide/*.cr` | protocol-free features: analysis, locals, typing, completion, type info, tokens, signature help, navigation, references/rename |
-| lsp | `lsp/transport.cr`, `json_rpc.cr`, `server.cr`, `features.cr`, `diagnostics.cr`, `formatting.cr`, `expand.cr`, `code_actions.cr`, `job.cr`, `warmup.cr` | stdio server, one index per workspace root; `features.cr` and the others reopen `Server` |
+| lsp | `lsp/transport.cr`, `json_rpc.cr`, `server.cr`, `features.cr`, `settings.cr`, `diagnostics.cr`, `formatting.cr`, `expand.cr`, `code_actions.cr`, `job.cr`, `warmup.cr`, `memory_stats.cr`, `perf_stats.cr` | stdio server, one index per workspace root; `features.cr` and the others reopen `Server` |
 
 `compiler/` sits beside `types/`: it does not depend on analysis, and
 `workspace/compiler_facts.cr` turns its output into DefMap members.
@@ -34,8 +34,8 @@ above it in this table):
 CLI (`src/main.cr`): `lsp [--no-cache]`, `dump-cst [--ranges] FILE`,
 `dump-items FILE`, `dump-hir FILE LINE`, `dump-cfg FILE LINE`,
 `cache info|clear [ROOT]`, `version`. Requests beyond LSP:
-`clearLs/syntaxTree`, `clearLs/expandMacro`, `clearLs/clearCache` (see
-README).
+`clearLs/syntaxTree`, `clearLs/expandMacro`, `clearLs/clearCache`,
+`clearLs/memoryStats`, `clearLs/perfStats` (see README / [editors.md](../editors.md)).
 
 ## Pipeline
 
@@ -68,9 +68,15 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
   (`DeclHost.reads_covered?`). Unchanged sibling nested subtrees (such as
   `add_route`/`enforce_route_uniqueness` or `ECR.def_to_s`) are shifted and
   reused without re-evaluating constant mutations. Adding, editing, or
-  removing non-macro constant-receiver calls also stays in place via
-  `try_update_non_macro_calls_in_place` when declaration fingerprints and
-  relative statement order match. When an incomplete `.` or `::` before a
+  removing non-macro constant-receiver calls or plain `def`s also stays in
+  place via `DefMapBuilder#prepare_non_macro_or_def_update`
+  (`apply_tree_splice` / `apply_def_map_plan`) when fail-closed reflection,
+  hook, and compiler-fact guards hold, invalidating affected callers by
+  def and call-name reads (`Typing#invalidate_summaries`). In `Items::Lower`,
+  `spill_boundary` / `spill_trigger?` and recursive `lower_nodes` recover
+  downstream sibling declarations across unclosed `def`s without
+  misattributing downstream `@ivar` writes (`assigned_ivars(..., limit:)`).
+  When an incomplete `.` or `::` before a
   keyword (`end`, `if`, etc.) unbalances outer blocks,
   `Index#try_dangling_member_cutoff` retries with a byte-length-preserving
   sanitized copy so completion keystrokes keep downstream declarations intact.
@@ -91,10 +97,17 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
 - **Unknown stays unknown.** No name-based guessing; unions over 8 members
   widen to unknown; unknown arguments never eliminate an overload.
 - **Completion analyses a patched copy** of the buffer with `__cl__` at the
-  cursor (incomplete code parses badly otherwise). Signature help patches in
-  a placeholder plus `)`.
+  cursor (incomplete code parses badly otherwise). Inside a `def`,
+  `Completion#patched_node` parses only the enclosing def range
+  (`Parser#parse_ranges`), keeping file coordinates and falling back to a
+  full parse at file or type level. Signature help patches in a placeholder
+  plus `)`.
 - **Typing state** (`IDE::Typing`: TypeTable + caches) is recreated when the
-  DefMap object changes (`Server#typing`).
+  DefMap object changes (`Server#typing`). `Typing#@results` stores compacted
+  `Infer` results in a bounded LRU (evicting stale revisions), `Typing::SourceCache`
+  bounds shared def-range parses and closed-file texts across views, idle
+  non-project views LRU-evict, and transient `Syntax::Tree` / `Syntax::Parser`
+  instances dispose deterministically (`#dispose`).
 - **The compiler is authoritative but never blocks.** Diagnostics come only
   from `crystal build --no-codegen`; clear-ls publishes no approximate
   errors. Compiler work runs on fibers. Requests that need it either use
@@ -166,15 +179,25 @@ IDE: `CallContext` (textual enclosing-call scan), `SignatureHelp`,
 
 ### Summaries and generics
 
-`Types::Summaries` caches (def, file revision, fact index, self, args[,
-block value]) → return and yield types. The fact index keeps the summaries
-of items that share a location apart: the members one `{% for %}` generates,
-and the two overloads of one `delegate`. `Infer#summary` binds params
-(`param_args`) and the block value (`yield_value`), then runs an inner
-`Infer` in `summarising` mode. `Pending` (`ty.cr`) is the fixed-point seed: it
-vanishes from unions, doesn't end control flow, and reads as unknown.
-Over the shape cap, return summaries keep the block value (a missing one
-makes `yield` Pending) and yield summaries keep the argument types.
+`Types::Summaries` caches `(file, Item#object_id, def text fingerprint, fact key,
+self, args[, block value])` → return and yield types, keyed by `Item#object_id`
+and the def's own range hash (`Typing#range_fingerprint`) instead of file
+revision or byte offsets so unaffected and shifted defs survive body and
+in-place plain-def edits. A read graph (`@reads`/`@dependents`) tracks
+called defs and call names so `invalidate_file` / `invalidate_summaries`
+drops changed defs and their transitive readers. The fact index keeps the
+summaries of items that share a location apart: the members one `{% for %}`
+generates, and the two overloads of one `delegate`. `Infer#summary` binds
+params (`param_args`) and the block value (`yield_value`), then runs an
+inner `Infer` in `summarising` mode. Strongly connected components (direct
+and mutual recursion) are discovered on the fly via Tarjan SCCs and iterated
+to a fixed point (`solve_scc`, `MAX_SCC_ITERS = 4`, `MAX_SCC_SIZE = 256`,
+with `Pending` as the initial seed and `rollback_scc` on cooperative aborts)
+before committing cycle members to `@cache`. `Pending` (`ty.cr`) vanishes
+from unions, doesn't end control flow, and reads as unknown. Per-(def, receiver)
+shapes track live `Key`s in a `Set` cleaned on drop; over `MAX_SHAPES`,
+return summaries keep the block value (a missing one makes `yield` Pending)
+and yield summaries keep the argument types.
 Summaries also record the `with x yield` receiver (`Summary#with_self`),
 which becomes the implicit `self` of the caller's block (`@block_self`,
 `Infer#with_self_at` for completion).
@@ -187,8 +210,9 @@ resolve through `redef_call` using `current_def`.
 instead of their empty bodies; bodies with a `return` inside `{% %}`
 summarise to unknown.
 Budgets: depth 12, 16 shapes per (def, receiver), 20k summaries per
-generation. `Infer#contract` covers stdlib methods whose types come from
-macros. Constants: `const_expr_type`; big tables via `truncated_value`.
+scope (`@call_computed`), SCC size 256 / 4 passes. `Infer#contract` covers
+stdlib methods whose types come from macros. Constants: `const_expr_type`;
+big tables via `truncated_value`.
 
 ### Workspace identity
 
@@ -271,9 +295,13 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   operators), `with_block` (`Typing#block_param_names`). Items omit
   optional fields rather than sending `null`.
 - `IDE::TypeParams`: type params and `forall` variables at a constant
-  (CST scoping like the compiler), checked before constant resolution.
-- `IDE::AliasDisplay`: alias spellings for hints/hover, from written
-  types through flow; never part of inference.
+  (CST scoping like the compiler), checked before constant resolution;
+  supports references and rename across reopenings (`TypeParamTarget`).
+- `IDE::AliasDisplay` & `IDE::HintFormat` (`hint_format.cr`): alias
+  spellings for hints/hover (`type_info.cr`), from written types through
+  flow (never part of inference), plus union-boundary / hard truncation via
+  `inlayHints.maxTypeLength`. `TypeInfo#inlay_hints` pre-filters bodies by
+  hintable local/block-arg ranges before calling `infer_body`.
 
 ### Startup and caches
 
@@ -289,8 +317,8 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
 - `Cache::Pack` (`SCHEMA = 8`) layout, `PackKind::Expansions` sibling packs
   (`<pack>.expansions.pack` in `Cache::Store` for stdlib and shard depth-0
   expansions, hydrated lazily into `Index#expansion_cache` on miss and logged
-  in `index ready`), and `Cache::BUILD_ID` (commit, dirty digest, grammar
-  commit via `tools/build_id.sh`): see
+  in `index ready`), and `Cache::BUILD_ID` (`src-<digest of src/>+ts-<grammar>`
+  via `tools/build_id.sh`): see
   [persistent-cache.md](design/persistent-cache.md).
 - Compiler facts per entry point are pre-filtered by
   `CompilerFacts.filter_source_defs`, merged and `prepare`d on an `Isolated`
@@ -301,12 +329,15 @@ macros. Constants: `const_expr_type`; big tables via `truncated_value`.
   and `prepare`d on an `Isolated` execution context (`clear-ls-stdlib-facts`),
   then given to the indexes (`restore_stdlib_facts`). Export:
   `export_stdlib_facts` after a completed check, once per key and session.
-- `lsp/warmup.cr`: after indexing, a fiber infers every workspace body
-  while the server is idle (300 ms without messages, no job), restarting
-  on declaration changes. It fills summaries and `Typing#call_facts`
-  (name range, resolution kind, target keys per call), which
-  `References#method_refs` reads instead of keeping each body's `Infer`
-  (460 MB on Marten).
+- `lsp/warmup.cr`: after indexing, a fiber infers workspace project and
+  grouped spec views (`Index#warmup_files`, excluding loose scripts) while
+  the server is idle (300 ms without messages, no job), reading closed files
+  transiently and restarting on declaration changes. Each body runs in
+  100 ms `Cooperative` slices (`MAX_SLICES = 200`, aborting and resuming from
+  cached summaries so interactive requests never freeze). Complete files set
+  `mark_call_facts_complete` only when all bodies fit; `Typing#call_facts`
+  is read directly by `References#method_refs` without pinning `Infer`
+  objects or closed files in VFS.
 
 ### Type definition and range formatting
 
