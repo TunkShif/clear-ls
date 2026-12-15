@@ -11,12 +11,11 @@ module ClearLS::Types
   # type and the joined type of each `yield` argument.
   #
   # Summaries are computed when a call needs them and cached for the
-  # lifetime of the TypeTable (one DefMap generation). Recursion (a def
-  # whose summary is being computed is called again, directly or through
-  # other defs) answers Pending for the inner call, so the outer summary
-  # is built from the non-recursive paths, like a first fixed-point
-  # iteration. Results computed while a recursion was cut are only cached
-  # for the outermost def of the cycle (inner ones would keep the cut). Budgets bound nesting depth and total work per Typing.
+  # lifetime of the TypeTable (one DefMap generation). Strongly connected
+  # components (direct or mutual recursion) are discovered on the fly via
+  # Tarjan SCCs and iterated to a fixed point (`MAX_SCC_ITERS` sweeps over
+  # dirty members) before committing all converged cycle members together to
+  # `@cache`. Budgets bound nesting depth, SCC size, and total work per scope.
   #
   # # Invalidation
   #
@@ -58,6 +57,7 @@ module ClearLS::Types
     private record InitKey, file : Int32, start : UInt32, name_start : UInt32, rev : UInt64, self_t : Int32
 
     alias AnyKey = Key | EKey | InitKey
+    alias ShapeKey = { {Int32, UInt64, UInt32}, Int32 }
 
     # One thing a summary read: the def at `{file, item.object_id}`, the
     # whole file when id is `WHOLE_FILE` (macro expansions and initializer
@@ -72,52 +72,67 @@ module ClearLS::Types
     # Nesting depth of summaries being computed at once. Results are
     # cached, so depth bounds stack use rather than total work.
     MAX_DEPTH = 12
-    # Defs summarised per generation before giving up (protects against
+    # Defs summarised per scope before giving up (protects against
     # pathological fan-out in big files; cached entries are free).
     MAX_TOTAL = 20_000
     # Call shapes (argument types, block value) kept per def and receiver;
     # further shapes reuse a coarser one.
     MAX_SHAPES = 16
-    # Entries kept in `@cut_cache` before it is dropped wholesale (it holds
-    # one entry per distinct (def, ancestors) pair).
-    MAX_CUT_ENTRIES = 20_000
+    # Maximum fixed-point sweeps and members per Tarjan SCC.
+    MAX_SCC_ITERS =   4
+    MAX_SCC_SIZE  = 256
+
+    private class SccNode
+      getter key : AnyKey
+      getter compute_fn : Proc(Summary?)
+      property value : Summary
+      property version : Int32
+      property reads : Set(Read)
+      property scc_deps : Hash(AnyKey, Int32)
+      getter item : Items::Item?
+      getter shape_key : ShapeKey?
+      property lowlink : Int32
+
+      def initialize(
+        @key : AnyKey,
+        @compute_fn : Proc(Summary?),
+        @value : Summary,
+        @version : Int32,
+        @reads : Set(Read),
+        @scc_deps : Hash(AnyKey, Int32),
+        @item : Items::Item?,
+        @shape_key : ShapeKey?,
+        @lowlink : Int32,
+      )
+      end
+    end
 
     getter computed = 0
     getter hits = 0
-    # Summaries recomputed later because a cut or budget made them partial.
+    # Summaries left uncomputed due to budget cut (retained for stats compatibility).
     getter uncached = 0
     # Summaries dropped by `#invalidate_file`.
     getter invalidated = 0
-    # Cut summaries served from, and stored in, `@cut_cache`.
+    # Provisional SCC hits served from `@working` during discovery/fixpoint.
     getter cut_hits = 0
+    # Non-root SCC members staged for fixed-point solving.
     getter cut_stored = 0
+    # Dirty-member re-evaluations performed inside SCC fixed-point sweeps.
+    getter scc_iterations = 0
     @cache = {} of AnyKey => Summary
-
-    # Results computed with a cycle cut, keyed by the key and by the exact
-    # stack of summaries above it. A cut result is only valid for the
-    # ancestors that were being computed with it: the same def, called
-    # again under the same ancestors, calls the same summaries and cuts
-    # them at the same places, so it computes the same answer.
-    #
-    # Without this, a mutual cycle re-walked from each of its call sites
-    # recomputes an inner member once per path: `def interpret` in
-    # `macros/methods.cr` computed 17,152 summaries for 313 distinct
-    # (def, ancestors) pairs (18 s). Bounded by that count.
-    @cut_cache = {} of AnyKey => Hash(Array(AnyKey), {Summary, Int32, Set(Read)})
 
     def size : Int32
       @cache.size
     end
 
-    # Summaries being computed, outermost first.
+    # Tarjan SCC discovery stack and per-frame metadata.
     @stack = [] of AnyKey
-    # Lowest stack level a recursion cut referred to while computing the
-    # current summary.
-    @lowest_cut = Int32::MAX
+    @index_of = {} of AnyKey => Int32
+    @lowlink = [] of Int32
     # Distinct live call shapes per (file, item object_id, fact_key, self_t).
     # Maintained as a Set of live Keys and cleaned in `#drop_key` so repeated
-    # cut walks and post-edit recomputes never leak toward `MAX_SHAPES`.
-    @shapes = {} of { {Int32, UInt64, UInt32}, Int32 } => Set(Key)
+    # edits never leak toward `MAX_SHAPES`.
+    @shapes = {} of ShapeKey => Set(Key)
     @depth = 0
     @call_computed = 0
 
@@ -130,8 +145,11 @@ module ClearLS::Types
     # `Items::Item` for each cached def key, so `#invalidate_file` reads its
     # current (possibly shifted) range after `Item#move_to`.
     @items = {} of Key => Items::Item
-    # Read sets of the summaries being computed, outermost first.
+    # Read sets and intra-SCC dependency versions of the summaries being computed.
     @frames = [] of Set(Read)
+    @scc_dep_frames = [] of Hash(AnyKey, Int32)
+    @scc_members = [] of SccNode
+    @working = {} of AnyKey => SccNode
     # Read sets of the callers of `#open_scope` (one body inference), so
     # `Typing` can drop a cached result whose inputs changed.
     @scopes = [] of Set(Read)
@@ -156,8 +174,8 @@ module ClearLS::Types
 
     # Summary of the def at *site* for *self_t* and *args* (one type per
     # parameter position of the def; unknown entries leave the declared or
-    # unknown type). *compute* infers the body and returns the summary.
-    def get(site : Semantics::Site, self_t : TyId, args : Array(TyId), fallback : Array(TyId)? = nil, & : Array(TyId) -> Summary?) : Summary
+    # unknown type). *block* infers the body and returns the summary.
+    def get(site : Semantics::Site, self_t : TyId, args : Array(TyId), fallback : Array(TyId)? = nil, &block : Array(TyId) -> Summary?) : Summary
       def_key = {site.file.value.to_i32, site.item.object_id, def_hash(site), site.item.fact_key}
       # Unknown args carry no information: normalise so shapes are shared.
       args = [] of TyId if args.all? { |a| @table.unknown?(a) }
@@ -171,13 +189,9 @@ module ClearLS::Types
         args = fallback.try { |f| f.all? { |a| @table.unknown?(a) } ? nil : f } || [] of TyId
         k = key(def_key, self_t, args)
       end
-      res = compute(k) do
-        computed = yield args
-        (@shapes[shape_key] ||= Set(Key).new) << k unless args.empty?
-        computed
+      compute(k, item: site.item, shape_key: args.empty? ? nil : shape_key) do
+        block.call(args)
       end
-      @items[k] = site.item if @cache.has_key?(k) || @cut_cache.has_key?(k)
-      res
     end
 
     # Fingerprint of the def at *site*: its own text, or the file revision
@@ -192,19 +206,19 @@ module ClearLS::Types
     end
 
     # Summary of a macro expansion typed as a synthetic def (see
-    # `Infer#type_expansion`). Same cache, recursion-cut and budget logic
+    # `Infer#type_expansion`). Same cache, SCC fixed point and budget logic
     # as `get`, keyed by the expansion itself.
-    def expansion(text_hash : UInt64, ns : Int32, self_t : TyId, args : Array(TyId), file_id : Int32 = -1, & : -> Summary?) : Summary
-      compute({text_hash, ns, self_t.value, args.map(&.value), file_id}) { yield }
+    def expansion(text_hash : UInt64, ns : Int32, self_t : TyId, args : Array(TyId), file_id : Int32 = -1, &block : -> Summary?) : Summary
+      compute({text_hash, ns, self_t.value, args.map(&.value), file_id}) { block.call }
     end
 
     # Summary of a class-level ivar/cvar initializer expression (`@x = expr`,
     # untyped accessor/record defaults). Keyed separately from defs so
-    # generated accessors sharing `range.start` do not collide, and cycle-cut
-    # via `@stack`.
-    def ivar_init(site : Semantics::Site, self_t : TyId, & : -> Summary?) : Summary
+    # generated accessors sharing `range.start` do not collide, and solved
+    # via the same Tarjan SCC engine.
+    def ivar_init(site : Semantics::Site, self_t : TyId, &block : -> Summary?) : Summary
       rev = @revision_of.try(&.call(site.file)) || 0_u64
-      compute(InitKey.new(site.file.value.to_i32, site.item.range.start, site.item.name_range.start, rev, self_t.value)) { yield }
+      compute(InitKey.new(site.file.value.to_i32, site.item.range.start, site.item.name_range.start, rev, self_t.value)) { block.call }
     end
 
     # Drops the summaries of the defs of *file* whose text changed (or whose
@@ -223,9 +237,7 @@ module ClearLS::Types
       removed_set = removed_items.try(&.to_set)
       seeds = Set(Read).new
       gone = [] of AnyKey
-      # Changed defs, from both caches: a def always computed with a cut has
-      # no `@cache` entry at all.
-      (@cache.each_key.to_a + @cut_cache.each_key.to_a).uniq!.each do |k|
+      @cache.each_key.to_a.each do |k|
         case k
         when Key
           next unless k[0] == fid
@@ -289,9 +301,15 @@ module ClearLS::Types
       reader << {CALL_NAME_FILE, StableHash.hash(name)}
     end
 
-    # Cached, cycle-cut, budgeted summary computation shared by `get`
-    # (def shapes), `expansion` (macro expansion texts), and `ivar_init`.
-    private def compute(k : AnyKey, & : -> Summary?) : Summary
+    # Cached, Tarjan-SCC fixed-point, budgeted summary computation shared by
+    # `get` (def shapes), `expansion` (macro expansion texts), and `ivar_init`.
+    private def compute(
+      k : AnyKey,
+      *,
+      item : Items::Item? = nil,
+      shape_key : ShapeKey? = nil,
+      &block : -> Summary?
+    ) : Summary
       Cooperative.checkpoint
       @call_computed = 0 if @stack.empty? && @scopes.empty?
       if cached = @cache[k]?
@@ -299,88 +317,200 @@ module ClearLS::Types
         note_read(k)
         return cached
       end
-      # Recursive call: contributes nothing to the outer summary (Pending
-      # vanishes from unions), like the first iteration of a fixed point.
-      if level = @stack.index(k)
-        # Every summary between the cycle head and here depends on a cut.
-        @lowest_cut = Math.min(@lowest_cut, level)
+      # Active/provisional SCC hit: return the node's current provisional value
+      # (Pending on initial visit, converged value after earlier passes) and
+      # update Tarjan lowlink + intra-SCC dependency version.
+      if w = @working[k]?
+        unless @lowlink.empty?
+          @lowlink[-1] = Math.min(@lowlink[-1], @index_of[k]? || w.lowlink)
+        end
+        note_scc_dep(k, w.version)
         note_read(k)
-        return Summary.new(@table.pending, [] of TyId)
-      end
-      # A cut result computed before under exactly these ancestors is the
-      # same answer: same def, same ancestors, so the same summaries are
-      # called and cut in the same places.
-      ctx = @stack.empty? ? nil : @stack.dup
-      if ctx && (hit = @cut_cache[k]?.try(&.[ctx]?))
         @cut_hits += 1
         @hits += 1
-        @lowest_cut = Math.min(@lowest_cut, hit[1])
-        note_read(k)
-        return hit[0]
+        return w.value
       end
       if @depth >= MAX_DEPTH || @call_computed >= MAX_TOTAL
-        # Budget answer: the caller's summary is partial; it may be cached
-        # (a deeper chain would only be cut again), but not the whole stack.
         note_read(k)
         return unknown_summary
       end
+
+      level = @stack.size
+      scc_base = @scc_members.size
+      pending = Summary.new(@table.pending, [] of TyId)
+      node = SccNode.new(k, block, pending, 0, Set(Read).new, {} of AnyKey => Int32, item, shape_key, level)
+      @working[k] = node
+      if sk = shape_key
+        (@shapes[sk] ||= Set(Key).new) << k if k.is_a?(Key)
+      end
+
       @stack << k
+      @index_of[k] = level
+      @lowlink << level
       @depth += 1
       @computed += 1
       @call_computed += 1
-      level = @stack.size - 1
-      saved_cut = @lowest_cut
-      @lowest_cut = Int32::MAX
       frame = Set(Read).new
+      dep_frame = {} of AnyKey => Int32
       @frames << frame
+      @scc_dep_frames << dep_frame
+      pushed_frames = true
       aborted = false
+
       begin
-        result = yield || unknown_summary
+        result = block.call || unknown_summary
+        @frames.pop
+        @scc_dep_frames.pop
+        pushed_frames = false
+
+        if result != pending
+          node.value = result
+          node.version = 1
+        end
+        node.reads = frame
+        node.scc_deps = dep_frame
+        my_low = @lowlink[-1]
+        node.lowlink = my_low
+
+        if my_low == level
+          if @scc_members.size == scc_base && dep_frame.empty?
+            commit_node(node)
+          else
+            scc = @scc_members.pop(@scc_members.size - scc_base)
+            scc << node
+            unless solve_scc(scc, level, scc_base)
+              cur_low = @lowlink[-1]
+              scc.each do |m|
+                m.lowlink = cur_low
+                @scc_members << m
+              end
+              @cut_stored += scc.size
+              @lowlink[-2] = Math.min(@lowlink[-2], cur_low) if @lowlink.size >= 2
+            end
+          end
+        else
+          @scc_members << node
+          @cut_stored += 1
+          @lowlink[-2] = Math.min(@lowlink[-2], my_low) if @lowlink.size >= 2
+        end
       rescue ex : Cooperative::Abort
-        # Background work ran out of its slice. Leave the state as the
-        # caller found it and let the abort through; nothing is cached.
         aborted = true
         raise ex
       ensure
+        if pushed_frames
+          @frames.pop
+          @scc_dep_frames.pop
+        end
         @depth -= 1
         @stack.pop
-        @frames.pop
-        @lowest_cut = saved_cut if aborted
+        @index_of.delete(k)
+        @lowlink.pop
+        rollback_scc(scc_base, node) if aborted
       end
-      cut = @lowest_cut
-      # The cycle head (cut == level) caches its first-iteration result in
-      # the main cache. A result cut through an outer def is only valid for
-      # the ancestors it was computed under, so it goes in the context
-      # cache (this is the same result the next identical re-walk would
-      # recompute).
-      if cut >= level
-        @cache[k] = result
-        @cut_cache.delete(k)
-      elsif ctx
-        store_cut(k, ctx, result, cut, frame)
-      end
-      # Recorded for cut summaries too: they are reused, but a cached body
-      # result that read one still has to be dropped when an input changes
-      # (`#invalidate_file` queues them like any other).
-      record(k, frame)
-      @lowest_cut = Math.min(saved_cut, cut >= level ? Int32::MAX : cut)
-      @uncached += 1 unless cut >= level
+
       note_read(k)
-      result
+      if w_after = @working[k]?
+        note_scc_dep(k, w_after.version)
+      end
+      node.value
     end
 
-    # Remembers *k*'s cut result for the ancestors in *ctx*.
-    private def store_cut(k : AnyKey, ctx : Array(AnyKey), result : Summary, cut : Int32, frame : Set(Read)) : Nil
-      if @cut_cache.size >= MAX_CUT_ENTRIES && !@cut_cache.has_key?(k)
-        @cut_cache.each_key do |ck|
-          next if @cache.has_key?(ck)
-          drop_key_metadata(ck)
+    # Runs dirty-version fixed-point sweeps over an identified SCC at
+    # *root_level*. Returns `false` if a sweep discovers a new back-edge above
+    # *root_level* (meaning the SCC must merge into that outer ancestor's SCC).
+    private def solve_scc(scc : Array(SccNode), root_level : Int32, scc_base : Int32) : Bool
+      scc.each { |m| m.lowlink = root_level }
+      iters = 0
+      while iters < MAX_SCC_ITERS && scc.size <= MAX_SCC_SIZE && @call_computed < MAX_TOTAL
+        any_dirty = false
+        i = 0
+        while i < scc.size
+          break if @call_computed >= MAX_TOTAL
+          m = scc[i]
+          i += 1
+          next unless node_dirty?(m)
+          any_dirty = true
+
+          frame = Set(Read).new
+          dep_frame = {} of AnyKey => Int32
+          @frames << frame
+          @scc_dep_frames << dep_frame
+          @computed += 1
+          @call_computed += 1
+          @scc_iterations += 1
+          new_val = begin
+            m.compute_fn.call || unknown_summary
+          rescue ex : Cooperative::Abort
+            while @scc_members.size > scc_base
+              rollback_node(@scc_members.pop)
+            end
+            rollback_nodes(scc)
+            raise ex
+          ensure
+            @frames.pop
+            @scc_dep_frames.pop
+          end
+
+          while @scc_members.size > scc_base
+            absorbed = @scc_members.pop
+            absorbed.lowlink = root_level
+            scc << absorbed
+          end
+
+          if new_val != m.value
+            m.value = new_val
+            m.version += 1
+          end
+          m.reads = frame
+          m.scc_deps = dep_frame
+          return false if @lowlink[-1] < root_level
         end
-        @cut_cache.clear
+        break unless any_dirty
+        iters += 1
       end
-      per = (@cut_cache[k] ||= Hash(Array(AnyKey), {Summary, Int32, Set(Read)}).new)
-      per[ctx] = {result, cut, frame}
-      @cut_stored += 1
+
+      scc.each { |m| commit_node(m) }
+      true
+    end
+
+    private def node_dirty?(node : SccNode) : Bool
+      node.scc_deps.any? do |dep_k, seen_ver|
+        @working[dep_k]?.try { |w| w.version != seen_ver } || false
+      end
+    end
+
+    private def note_scc_dep(k : AnyKey, version : Int32) : Nil
+      df = @scc_dep_frames.last? || return
+      if existing = df[k]?
+        df[k] = version if version < existing
+      else
+        df[k] = version
+      end
+    end
+
+    private def commit_node(node : SccNode) : Nil
+      @working.delete(node.key)
+      @cache[node.key] = node.value
+      if (k = node.key).is_a?(Key) && (it = node.item)
+        @items[k] = it
+      end
+      record(node.key, node.reads)
+    end
+
+    private def rollback_node(node : SccNode) : Nil
+      return unless @working.delete(node.key)
+      drop_key_metadata(node.key) unless @cache.has_key?(node.key)
+    end
+
+    private def rollback_nodes(nodes : Array(SccNode)) : Nil
+      nodes.each { |n| rollback_node(n) }
+    end
+
+    private def rollback_scc(scc_base : Int32, node : SccNode) : Nil
+      while @scc_members.size > scc_base
+        rollback_node(@scc_members.pop)
+      end
+      rollback_node(node)
     end
 
     # Records that the innermost reader (the summary being computed, else
@@ -439,9 +569,6 @@ module ClearLS::Types
         end
       end
       drop_key_metadata(k)
-      # A cut result for this key was computed from the same inputs: drop it
-      # too, or a later re-walk under those ancestors answers stale.
-      @cut_cache.delete(k)
       @invalidated += 1 if @cache.delete(k)
       read_of(k).try { |r| queue << r }
     end

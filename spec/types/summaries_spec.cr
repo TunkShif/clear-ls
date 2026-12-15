@@ -126,7 +126,132 @@ describe "Types::Summaries cycle cut reuse" do
     # Three defs, each summarised a handful of times; the blow-up produced
     # thousands. Bound it well below the exponential count.
     typing.summaries.computed.should be < 100
+    typing.summaries.uncached.should eq 0
     typing.summaries.cut_hits.should be > 0
+  end
+
+  it "commits all cycle members so direct calls to inner members hit the cache" do
+    _, typing, state, _, _ = cycle_fixture
+    bodies = IDE::Bodies.new(state)
+    off = state.text.byte_index("  a = ping").not_nil!.to_u32
+    typing.infer_at(state, bodies, off)
+
+    cached_before = typing.summaries.size
+    cached_before.should be >= 2
+    computed_before = typing.summaries.computed
+    typing.evict_file(state.id)
+    local_types(typing, state, off).should eq({"a" => "Int32", "b" => "Int32"})
+    typing.summaries.computed.should eq computed_before
+  end
+
+  it "converges mutual recursion to a fixed point across passes" do
+    parser = Syntax::Parser.new
+    map = Semantics::DefMap.new(Set(String).new)
+    map.add_file(FileId.new(0_u32), Items::Lower.lower(parser.parse(PRELUDE)))
+
+    src = <<-CR
+      def alpha(n : Int32)
+        n <= 0 ? "ok" : beta(n - 1)
+      end
+
+      def beta(n : Int32)
+        n <= 0 ? 42 : alpha(n - 1)
+      end
+
+      def entry
+        x = alpha(2)
+        y = beta(2)
+        {x, y}
+      end
+      CR
+    vfs = VFS.new
+    uri = "file:///fp.cr"
+    id = vfs.id_for(uri)
+    map.add_file(id, Items::Lower.lower(parser.parse(src)))
+    typing = IDE::Typing.new(map, vfs)
+    state = vfs.open(uri, src, 1_i64)
+    off = src.byte_index("x = alpha").not_nil!.to_u32
+
+    got = local_types(typing, state, off)
+    got["x"].should eq "Int32 | String"
+    got["y"].should eq "Int32 | String"
+    typing.summaries.scc_iterations.should be > 0
+    typing.summaries.uncached.should eq 0
+  end
+
+  it "handles 4-def multi-path mutual cycles in O(nodes) computations and commits all members" do
+    parser = Syntax::Parser.new
+    map = Semantics::DefMap.new(Set(String).new)
+    map.add_file(FileId.new(0_u32), Items::Lower.lower(parser.parse(PRELUDE)))
+
+    src = <<-CR
+      def n1(k : Int32)
+        return 1 if k <= 0
+        k.even? ? n2(k - 1) : n3(k - 1)
+      end
+
+      def n2(k : Int32)
+        return "two" if k <= 0
+        k.even? ? n3(k - 1) : n4(k - 1)
+      end
+
+      def n3(k : Int32)
+        k.even? ? n4(k - 1) : n1(k - 1)
+      end
+
+      def n4(k : Int32)
+        k.even? ? n1(k - 1) : n2(k - 1)
+      end
+
+      def driver
+        a = n1(4)
+        b = n2(4)
+        c = n3(4)
+        d = n4(4)
+        {a, b, c, d}
+      end
+      CR
+    vfs = VFS.new
+    uri = "file:///diamond.cr"
+    id = vfs.id_for(uri)
+    map.add_file(id, Items::Lower.lower(parser.parse(src)))
+    typing = IDE::Typing.new(map, vfs)
+    state = vfs.open(uri, src, 1_i64)
+    off = src.byte_index("a = n1").not_nil!.to_u32
+
+    got = local_types(typing, state, off)
+    got.values.uniq.should eq ["Int32 | String"]
+    typing.summaries.computed.should be < 30
+    typing.summaries.uncached.should eq 0
+    typing.summaries.size.should be >= 4
+  end
+
+  it "terminates cleanly on recursive generic growth" do
+    parser = Syntax::Parser.new
+    map = Semantics::DefMap.new(Set(String).new)
+    map.add_file(FileId.new(0_u32), Items::Lower.lower(parser.parse(PRELUDE)))
+
+    src = <<-CR
+      def wrap(x, n : Int32)
+        n <= 0 ? x : wrap([x], n - 1)
+      end
+
+      def caller
+        r = wrap(1, 5)
+        r
+      end
+      CR
+    vfs = VFS.new
+    uri = "file:///grow.cr"
+    id = vfs.id_for(uri)
+    map.add_file(id, Items::Lower.lower(parser.parse(src)))
+    typing = IDE::Typing.new(map, vfs)
+    state = vfs.open(uri, src, 1_i64)
+    off = src.byte_index("r = wrap").not_nil!.to_u32
+
+    got = local_types(typing, state, off)
+    got.has_key?("r").should be_true
+    typing.summaries.computed.should be < 50
   end
 
   it "returns the same type as an uncut recomputation" do

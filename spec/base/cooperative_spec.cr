@@ -73,6 +73,44 @@ describe ClearLS::Cooperative do
     result.returns.should eq Types::TyId.new(1)
   end
 
+  it "leaves Summaries clean after an abort mid-SCC" do
+    table = Types::TypeTable.new(Semantics::DefMap.new)
+    summaries = Types::Summaries.new(table)
+    site_a = coop_site("scc_a")
+    site_b = coop_site("scc_b")
+    site_c = coop_site("scc_c")
+    t1 = table.type_param("A")
+    t2 = table.type_param("B")
+    args = [t1]
+
+    # Checkpoints: 1 entering a, 2 entering b, 3 recursive a inside b (cut -> b staged in @scc_members),
+    # 4 entering c inside a -> triggers Cooperative::Abort mid-SCC.
+    Cooperative.arm(0.seconds, interval: 4) { false }
+    expect_raises(Cooperative::Abort) do
+      summaries.get(site_a, t1, args) do |_|
+        b_res = summaries.get(site_b, t1, args) do |_|
+          summaries.get(site_a, t1, args) { Types::Summaries::Summary.new(t1, [] of Types::TyId) }
+          Types::Summaries::Summary.new(t1, [] of Types::TyId)
+        end
+        summaries.get(site_c, t1, args) { Types::Summaries::Summary.new(t2, [] of Types::TyId) }
+        b_res
+      end
+    end
+    Cooperative.disarm
+
+    summaries.size.should eq 0
+
+    # No leaked @working/@scc_members entries: running the cycle again commits both a and b cleanly.
+    res = summaries.get(site_a, t1, args) do |_|
+      summaries.get(site_b, t1, args) do |_|
+        a_cut = summaries.get(site_a, t1, args) { Types::Summaries::Summary.new(t1, [] of Types::TyId) }
+        a_cut.returns == table.pending ? Types::Summaries::Summary.new(t1, [] of Types::TyId) : Types::Summaries::Summary.new(t2, [] of Types::TyId)
+      end
+    end
+    res.returns.should eq t2
+    summaries.size.should eq 2
+  end
+
   it "stops aborting once disarmed" do
     Cooperative.arm(0.seconds, interval: 1) { false }
     Cooperative.disarm

@@ -180,9 +180,14 @@ module ClearLS::Items
     # *pending_annotations* is passed on to the next macro piece).
     private def lower_body(body : Syntax::Node, dest : Array(Item), owner : Item?,
                            pending_annotations = [] of String, vis : Visibility = Visibility::Public) : Array(String)
+      lower_nodes(body.named_children, dest, owner, pending_annotations, vis: vis)
+    end
+
+    private def lower_nodes(nodes : Array(Syntax::Node), dest : Array(Item), owner : Item?,
+                            pending_annotations = [] of String, vis : Visibility = Visibility::Public) : Array(String)
       macro_dest = owner ? owner.macro_calls : @macro_calls
       inline_dest = owner ? owner.inline_macros : @inline_macros
-      body.named_children.each do |node|
+      nodes.each do |node|
         if node.kind.annotation_node?
           pending_annotations << annotation_text(node)
           next
@@ -191,21 +196,23 @@ module ClearLS::Items
         start = dest.size
         mc_start = macro_dest.size
         im_start = inline_dest.size
-        recovered = [] of Item
-        lower_stmt(node, dest, owner, vis, recovered)
+        spilled = [] of Syntax::Node
+        lower_stmt(node, dest, owner, vis, spilled)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
           macro_dest[mc_start..].each(&.annotations.concat(pending_annotations))
           inline_dest[im_start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
         end
-        dest.concat(recovered) unless recovered.empty?
+        unless spilled.empty?
+          pending_annotations = lower_nodes(spilled, dest, owner, pending_annotations, vis: Visibility::Public)
+        end
       end
       prune_covered_expressions(dest, inline_dest)
       pending_annotations
     end
 
-    private def lower_stmt(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility, recovered : Array(Item)? = nil) : Nil
+    private def lower_stmt(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility, spilled : Array(Syntax::Node)? = nil) : Nil
       kind = node.kind
       case kind
       when .visibility_modifier?
@@ -215,22 +222,30 @@ module ClearLS::Items
             else                  Visibility::Public
             end
         node.named_children.each do |child|
-          lower_stmt(child, dest, owner, v, recovered) unless child.kind.private? || child.kind.protected?
+          lower_stmt(child, dest, owner, v, spilled) unless child.kind.private? || child.kind.protected?
         end
       when .module_def?, .class_def?, .struct_def?, .enum_def?, .lib_def?,
            .annotation_def?, .c_struct_def?, .union_def?
         dest << lower_type(node, TYPE_DEFS[kind], vis, owner)
       when .method_def?, .abstract_method_def?
+        spill_idx = (@tree.has_error? || @recovered) ? spill_boundary(node) : nil
         d = lower_def(node, ItemKind::Def, vis, is_abstract: kind.abstract_method_def?)
         dest << d
         if in_type_body?(owner) && (sig = d.signature) && kind.method_def? && (sig.receiver.nil? || sig.receiver == "self")
           name = sig.receiver ? "self.#{d.name}" : d.name
-          dest.concat(assigned_ivars(node, sig, name, d.order))
+          dest.concat(assigned_ivars(node, sig, name, d.order, limit: spill_idx))
         end
-        # Crystal forbids `def` inside `def`, so one there means error
-        # recovery attached following defs to an unterminated body (including
-        # `private`/`protected` defs and their preceding annotations).
-        recover_nested_defs(node, recovered || dest, owner) if @tree.has_error? || @recovered
+        # Crystal forbids declarations inside `def`, so one there means
+        # error recovery attached following class/module statements to an
+        # unterminated body: recover the entire tail in order.
+        if spill_idx && (body = node.field(Syntax::Field::Body))
+          tail = body.named_children[spill_idx..]
+          if spilled
+            spilled.concat(tail)
+          else
+            lower_nodes(tail, dest, owner, [] of String, vis: Visibility::Public)
+          end
+        end
       when .macro_def?
         dest << lower_def(node, ItemKind::Macro, vis, is_abstract: false)
       when .fun_def?
@@ -411,7 +426,7 @@ module ClearLS::Items
     # ivar items of the owner (type_inference.md: the compiler types
     # undeclared ivars from these syntactic forms). Nested blocks count;
     # nested defs and type bodies don't.
-    private def assigned_ivars(def_node : Syntax::Node, sig : Signature, def_name : String, order : UInt32) : Array(Item)
+    private def assigned_ivars(def_node : Syntax::Node, sig : Signature, def_name : String, order : UInt32, *, limit : Int32? = nil) : Array(Item)
       found = [] of Item
       # `def initialize(@x : T, @y = v)`: params that assign ivars (any def).
       def_node.field(Syntax::Field::Params).try &.named_children.each do |p|
@@ -431,64 +446,58 @@ module ClearLS::Items
       end
       body = def_node.field(Syntax::Field::Body) || return found
       params = sig.params.to_h { |p| {p.name || "", p} }
-      body.walk do |n|
-        next false if n.kind.method_def? || n.kind.class_def? || n.kind.struct_def? || n.kind.module_def? ||
-                      n.kind.macro_def? || n.kind.macro_content? || n.kind.proc_node?
-        if n.kind.assign? && (lhs = n.field(Syntax::Field::Lhs)) && (lhs.kind.instance_var? || lhs.kind.class_var?)
-          rhs = n.field(Syntax::Field::Rhs)
-          text = rhs.try(&.text) || ""
-          # `@x = name`: the param's restriction or default, if any.
-          if rhs && rhs.kind.identifier? && (p = params[rhs.text]?)
-            text = if r = p.restriction
-                     ": #{r}"
-                   elsif d = p.default
-                     "= #{d}"
-                   else
-                     "?"
-                   end
+      children = body.named_children
+      walk_count = limit ? Math.min(limit, children.size) : children.size
+      walk_count.times do |idx|
+        children[idx].walk do |n|
+          next false if n.kind.method_def? || n.kind.class_def? || n.kind.struct_def? || n.kind.module_def? ||
+                        n.kind.macro_def? || n.kind.macro_content? || n.kind.proc_node?
+          if n.kind.assign? && (lhs = n.field(Syntax::Field::Lhs)) && (lhs.kind.instance_var? || lhs.kind.class_var?)
+            rhs = n.field(Syntax::Field::Rhs)
+            text = rhs.try(&.text) || ""
+            # `@x = name`: the param's restriction or default, if any.
+            if rhs && rhs.kind.identifier? && (p = params[rhs.text]?)
+              text = if r = p.restriction
+                       ": #{r}"
+                     elsif d = p.default
+                       "= #{d}"
+                     else
+                       "?"
+                     end
+            end
+            k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
+            found << Item.new(k, lhs.text, n.range, lhs.range, origin: Origin::Assigned, doc: def_name,
+              conditions: @conds.dup, detail: text, order: order)
           end
-          k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
-          found << Item.new(k, lhs.text, n.range, lhs.range, origin: Origin::Assigned, doc: def_name,
-            conditions: @conds.dup, detail: text, order: order)
+          # `LibX.f(out @x)` (rule 7): assigned, but typed by compiler facts
+          # only; recorded with an untypeable value.
+          if n.kind.out? && (iv = n.named_child(0)) && iv.kind.instance_var?
+            found << Item.new(ItemKind::InstanceVar, iv.text, n.range, iv.range, origin: Origin::Assigned, doc: def_name,
+              conditions: @conds.dup, detail: "?", order: order)
+          end
+          true
         end
-        # `LibX.f(out @x)` (rule 7): assigned, but typed by compiler facts
-        # only; recorded with an untypeable value.
-        if n.kind.out? && (iv = n.named_child(0)) && iv.kind.instance_var?
-          found << Item.new(ItemKind::InstanceVar, iv.text, n.range, iv.range, origin: Origin::Assigned, doc: def_name,
-            conditions: @conds.dup, detail: "?", order: order)
-        end
-        true
       end
       found
     end
 
-    private def recover_nested_defs(node : Syntax::Node, dest : Array(Item), owner : Item?) : Nil
-      body = node.field(Syntax::Field::Body) || return
-      pending_annotations = [] of String
-      body.named_children.each do |stmt|
-        if stmt.kind.annotation_node?
-          pending_annotations << annotation_text(stmt)
-          next
-        end
-        next if stmt.kind.comment?
-        if stmt.kind.method_def? || stmt.kind.abstract_method_def? || visibility_wraps_def?(stmt)
-          start = dest.size
-          nested_recovered = [] of Item
-          lower_stmt(stmt, dest, owner, Visibility::Public, nested_recovered)
-          unless pending_annotations.empty?
-            dest[start..].each(&.annotations.concat(pending_annotations))
-            pending_annotations = [] of String
-          end
-          dest.concat(nested_recovered) unless nested_recovered.empty?
-        else
-          pending_annotations.clear unless pending_annotations.empty?
-        end
+    private def spill_boundary(def_node : Syntax::Node) : Int32?
+      body = def_node.field(Syntax::Field::Body) || return nil
+      children = body.named_children
+      idx = children.index { |n| spill_trigger?(n) } || return nil
+      while idx > 0 && (children[idx - 1].kind.annotation_node? || children[idx - 1].kind.comment?)
+        idx -= 1
       end
+      idx
     end
 
-    private def visibility_wraps_def?(node : Syntax::Node) : Bool
-      return false unless node.kind.visibility_modifier?
-      node.named_children.any? { |c| c.kind.method_def? || c.kind.abstract_method_def? }
+    private def spill_trigger?(node : Syntax::Node) : Bool
+      k = node.kind
+      k.method_def? || k.abstract_method_def? || k.macro_def? || k.fun_def? ||
+        k.visibility_modifier? ||
+        k.class_def? || k.struct_def? || k.module_def? || k.enum_def? || k.lib_def? ||
+        k.annotation_def? || k.c_struct_def? || k.union_def? ||
+        k.const_assign? || k.alias_node? || k.type_def? || k.include? || k.extend?
     end
 
     private def lower_def(node : Syntax::Node, kind : ItemKind, vis : Visibility, *, is_abstract : Bool) : Item

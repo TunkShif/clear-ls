@@ -1165,6 +1165,67 @@ describe Lower do
     qux.annotations.should eq ["AlwaysInline"]
     qux.signature.not_nil!.return_type.should eq "String"
   end
+
+  it "recovers mixed downstream declarations and avoids misattributing spilled ivars across an unclosed def" do
+    src = <<-CR
+      class Box
+        @[NoInline]
+        def foo(x : Value)
+          @local_in_foo = 1
+
+        include Mix
+
+        def bar
+          @inside_bar = 2
+        end
+
+        CONST = 1
+        @typed : Int32
+        @init = 1
+        getter prop : String
+        record Rec, a : Int32
+
+        # Nested struct doc
+        @[Packed]
+        private struct Sub
+        end
+
+        private def baz
+          3
+        end
+      end
+      CR
+    t = items_of(src)
+    box = find(t, "Box")
+    box.includes.should eq ["Mix"]
+    box.macro_calls.map(&.name).should eq ["getter", "record"]
+    box.children.map(&.name).should eq ["foo", "@local_in_foo", "bar", "@inside_bar", "CONST", "@typed", "@init", "prop", "@prop", "Rec", "Sub", "baz"]
+
+    foo = find(t, "foo")
+    foo.annotations.should eq ["NoInline"]
+    local_iv = box.children.find! { |c| c.name == "@local_in_foo" }
+    local_iv.origin.should eq Origin::Assigned
+    local_iv.doc.should eq "foo"
+
+    # `@init = 1` at class level must stay an initializer, NOT Origin::Assigned of `foo`.
+    class_iv = box.children.find! { |c| c.name == "@init" }
+    class_iv.origin.should eq Origin::Source
+    class_iv.initializer?.should be_true
+
+    bar_iv = box.children.find! { |c| c.name == "@inside_bar" }
+    bar_iv.origin.should eq Origin::Assigned
+    bar_iv.doc.should eq "bar"
+
+    sub = find(t, "Sub")
+    sub.kind.should eq ItemKind::Struct
+    sub.visibility.should eq Visibility::Private
+    sub.doc.should eq "Nested struct doc"
+    sub.annotations.should eq ["Packed"]
+
+    baz = find(t, "baz")
+    baz.visibility.should eq Visibility::Private
+    baz.annotations.should be_empty
+  end
 end
 
 describe "ItemTree#fingerprint" do
