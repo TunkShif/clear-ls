@@ -1,5 +1,6 @@
 require "./server"
 require "../ide/references"
+require "../base/cooperative"
 
 module ClearLS::LSP
   # Background warm-up: infers every body of the project's
@@ -12,9 +13,20 @@ module ClearLS::LSP
   # pushes the next step back. A declaration change (new DefMaps, so the
   # typings it filled are gone) restarts it from the first file.
   #
+  # A body is computed in slices of `SLICE`: the work is armed with
+  # `Cooperative` and aborted when the slice is spent, then resumed after
+  # yielding to the dispatcher. Summaries computed before the abort stay
+  # cached, so each slice makes progress and a body that needs seconds of
+  # inference no longer freezes `completion` and `hover` for that long.
+  #
   # Setting `warmup.enabled` (and `Server#warmup_allowed`).
   class Server
     IDLE = 300.milliseconds
+    # Wall time one body may spend before it gives the thread back.
+    SLICE = 100.milliseconds
+    # Slices one body may take before warm-up leaves it for the next round
+    # (a body that never fits is skipped rather than retried forever).
+    MAX_SLICES = 200
 
     private def warmup_enabled? : Bool
       @warmup_allowed && @settings.bool("warmup.enabled")
@@ -22,6 +34,8 @@ module ClearLS::LSP
 
     getter warmup_done = false
     getter warmup_bodies = 0
+    # Bodies aborted by a slice boundary (resumed later).
+    getter warmup_yields = 0
     @last_activity = Time.instant
     @warmup_generation = 0
 
@@ -76,13 +90,14 @@ module ClearLS::LSP
             return unless warmup_wait(gen)
             break if @vfs.revision_of(state.id) != state.revision
             t = Time.instant
-            # Call facts only (what a search reads), not the whole Infer:
-            # keeping every body's would cost ~460 MB on Marten.
-            with_index(idx) do
-              s ? typing.call_facts(state, file_bodies, s) : typing.body_call_facts(state, file_bodies.file_body)
+            case warmup_body(gen, idx, typing, state, file_bodies, s)
+            when .stale? then return
+            when .done?
+              busy += t.elapsed
+              bodies += 1
             end
-            busy += t.elapsed
-            bodies += 1
+            # `.incomplete?`: the body used every slice; go on with the next
+            # file rather than holding the dispatcher for it.
           end
           if @vfs.revision_of(state.id) == state.revision
             typing.mark_call_facts_complete(state.id, state.revision)
@@ -95,6 +110,43 @@ module ClearLS::LSP
       @warmup_done = true
       ClearLS::Memory.trim
       Log.info { "warm-up: #{bodies} bodies in #{files.size} files, #{busy.total_milliseconds.round}ms busy, #{(Time.instant - started).total_milliseconds.round}ms total" }
+    end
+
+    # What one call to `#warmup_body` did.
+    private enum BodyStep
+      Done       # the body's call facts are cached
+      Incomplete # it used `MAX_SLICES`; the next round tries it again
+      Stale      # the warm-up was restarted or the server is stopping
+    end
+
+    # Computes one body's call facts in slices of `SLICE`, giving the
+    # dispatcher a turn between them. An aborted slice leaves the `Typing`
+    # consistent (`Summaries#compute` unwinds its stack) and keeps the
+    # summaries it did compute, so each slice gets further.
+    private def warmup_body(gen : Int32, idx : Workspace::Index, typing : IDE::Typing,
+                            state : FileState, bodies : IDE::Bodies, offset : UInt32?) : BodyStep
+      slices = 0
+      loop do
+        Cooperative.arm(SLICE) { gen != @warmup_generation || !@state.initialized? }
+        begin
+          # Call facts only (what a search reads), not the whole Infer:
+          # keeping every body's would cost ~460 MB on Marten.
+          with_index(idx) do
+            offset ? typing.call_facts(state, bodies, offset) : typing.body_call_facts(state, bodies.file_body)
+          end
+          return BodyStep::Done
+        rescue Cooperative::Abort
+          @warmup_yields += 1
+          slices += 1
+          return BodyStep::Incomplete if slices >= MAX_SLICES
+          # Let the dispatcher serve whatever was queued, then carry on with
+          # this body (its summaries so far stay cached).
+          Fiber.yield
+          return BodyStep::Stale unless gen == @warmup_generation && @state.initialized?
+        ensure
+          Cooperative.disarm
+        end
+      end
     end
 
     # Workspace source files in the project view and grouped spec views

@@ -1,3 +1,4 @@
+require "../base/cooperative"
 require "./ty"
 
 module ClearLS::Types
@@ -232,6 +233,7 @@ module ClearLS::Types
     # Cached, cycle-cut, budgeted summary computation shared by `get`
     # (def shapes), `expansion` (macro expansion texts), and `ivar_init`.
     private def compute(k : AnyKey, & : -> Summary?) : Summary
+      Cooperative.checkpoint
       if cached = @cache[k]?
         @hits += 1
         note_read(k)
@@ -259,12 +261,19 @@ module ClearLS::Types
       @lowest_cut = Int32::MAX
       frame = Set(Read).new
       @frames << frame
+      aborted = false
       begin
         result = yield || unknown_summary
+      rescue ex : Cooperative::Abort
+        # Background work ran out of its slice. Leave the state as the
+        # caller found it and let the abort through; nothing is cached.
+        aborted = true
+        raise ex
       ensure
         @depth -= 1
         @stack.pop
         @frames.pop
+        @lowest_cut = saved_cut if aborted
       end
       cut = @lowest_cut
       # Cached unless a cycle through an outer def was cut beneath us; the

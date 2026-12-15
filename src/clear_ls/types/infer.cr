@@ -1,6 +1,7 @@
 require "../hir"
 require "../flow"
 require "../workspace/index"
+require "../base/cooperative"
 require "./type_expr"
 require "./call_resolver"
 require "./summaries"
@@ -598,6 +599,7 @@ module ClearLS::Types
       # feed back into their own parameters) must not hang the server.
       budget = cfg.blocks.size * (MAX_VISITS + 2) * 4
       while (r = @pending.index(true)) && (budget -= 1) >= 0
+        Cooperative.checkpoint
         @pending[r] = false
         b = cfg.blocks[@by_rank[r]]
         alive = transfer(b, @in[b.id.value])
