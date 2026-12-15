@@ -370,3 +370,45 @@ describe "capping long inlay hint labels" do
     end
   end
 end
+
+describe "inlay hint body pre-filter" do
+  src = <<-CR
+    def helper : Int32
+      1
+    end
+
+    def explicit_fn : Int32
+      hidden = helper
+      hidden
+    end
+    CR
+
+  it "skips inferring bodies without hintable locals or block args in the requested range" do
+    with_client({"src/filter.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/filter.cr")
+      # Header-only range (explicit return type, no local/block_arg in range):
+      # body inference must not run.
+      header_only = c.request("textDocument/inlayHint", {
+        textDocument: {uri: u},
+        range:        {start: {line: 4, character: 0}, end: {line: 4, character: 20}},
+      })
+      header_only.as_a.should be_empty
+
+      stats_before = c.request("clearLs/memoryStats")
+      results_before = stats_before["typings"]["entries"].as_a.sum(&.["results_total"].as_i)
+      results_before.should eq 0
+
+      # Expanding the range to include `hidden` infers the body and emits the hint.
+      full = c.request("textDocument/inlayHint", {
+        textDocument: {uri: u},
+        range:        {start: {line: 4, character: 0}, end: {line: 7, character: 0}},
+      })
+      got = full.as_a.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }
+      got.should eq [{5, ": Int32"}]
+
+      stats_after = c.request("clearLs/memoryStats")
+      results_after = stats_after["typings"]["entries"].as_a.sum(&.["results_total"].as_i)
+      results_after.should eq 1
+    end
+  end
+end

@@ -145,6 +145,29 @@ module ClearLS::Semantics
   # position once per file, and expanding declaration-level macro calls in
   # place against the partial `DefMap`.
   class DefMapBuilder
+    # Summary of plain `def` additions, signature edits, and removals applied
+    # in place, used by `IDE::Typing#invalidate_summaries` to invalidate only
+    # affected defs and callers.
+    record DefChanges,
+      removed_items : Array(UInt64) = [] of UInt64,
+      changed_names : Set(String) = Set(String).new do
+      def empty? : Bool
+        @removed_items.empty? && @changed_names.empty?
+      end
+    end
+
+    # Prepared non-macro-call / plain-`def` update against one `DefMap`,
+    # validated read-only before mutating any map or splicing `ItemTree`.
+    record InPlaceDefPlan,
+      def_map : DefMap,
+      file : FileId,
+      statement_pairs : Array({TextRange, TextRange}),
+      move_pairs : Array({Items::Item, Items::Item}),
+      children_splices : Array({Items::Item, Array(Items::Item)}),
+      merged_root_items : Array(Items::Item),
+      added_defs : Array({TypeId, Items::Item}),
+      removed_defs : Array({TypeId, Items::Item})
+
     MAX_DEPTH               =      32
     MAX_EXPANSIONS          =  50_000
     STEP_LIMIT              = 100_000
@@ -335,10 +358,14 @@ module ClearLS::Semantics
       new_text : String,
       *,
       move_tree : Bool = true,
+      def_changes : DefChanges? = nil,
     ) : Bool
       return false if old_tree.fingerprint == new_tree.fingerprint
       if old_tree.structural_fingerprint != new_tree.structural_fingerprint
-        return try_update_non_macro_calls_in_place(def_map, file, old_tree, new_tree, move_tree: move_tree)
+        plan = prepare_non_macro_or_def_update(def_map, file, old_tree, new_tree, new_text) || return false
+        DefMapBuilder.apply_tree_splice(old_tree, new_tree, plan) if move_tree
+        DefMapBuilder.apply_def_map_plan(plan, def_changes)
+        return true
       end
 
       old_calls = [] of {Items::MacroCall, TypeId}
@@ -457,44 +484,121 @@ module ClearLS::Semantics
       true
     end
 
-    private def try_update_non_macro_calls_in_place(
+    # Validates and plans an in-place update for edits that keep everything
+    # except non-macro constant-receiver calls and plain `def`s unchanged.
+    # Mutates neither *def_map* nor *old_tree*; call `apply_tree_splice` and
+    # `apply_def_map_plan` after every live view's `DefMap` succeeds.
+    def prepare_non_macro_or_def_update(
       def_map : DefMap,
       file : FileId,
       old_tree : Items::ItemTree,
       new_tree : Items::ItemTree,
-      *,
-      move_tree : Bool,
-    ) : Bool
-      if bodies = def_map.reflected_def_bodies[file]?
-        return false if bodies.any? { |r, _| !item_has_range?(old_tree.items, r) }
-      end
-
+      new_text : String? = nil,
+    ) : InPlaceDefPlan?
       file_exps = def_map.expansions.for_file(file)
       statement_pairs = [] of {TextRange, TextRange}
-      return false unless collect_non_macro_call_scope_pairs(
-                            def_map: def_map,
-                            file: file,
-                            file_exps: file_exps,
-                            old_items: old_tree.items,
-                            new_items: new_tree.items,
-                            old_reqs: old_tree.requires,
-                            new_reqs: new_tree.requires,
-                            old_top_mixins: old_tree.mixins,
-                            new_top_mixins: new_tree.mixins,
-                            old_mixins: nil,
-                            new_mixins: nil,
-                            old_calls: old_tree.macro_calls,
-                            new_calls: new_tree.macro_calls,
-                            old_inlines: old_tree.inline_macros,
-                            new_inlines: new_tree.inline_macros,
-                            ns: DefMap::PROGRAM,
-                            statement_pairs: statement_pairs,
-                          )
+      move_pairs = [] of {Items::Item, Items::Item}
+      children_splices = [] of {Items::Item, Array(Items::Item)}
+      added_defs = [] of {TypeId, Items::Item}
+      removed_defs = [] of {TypeId, Items::Item}
 
-      DefMapBuilder.shift_expansions_with_pairs(def_map, file, statement_pairs)
-      old_tree.move_to(new_tree) if move_tree
-      def_map.positions_changed
-      true
+      merged_root_items = collect_non_macro_or_def_scope(
+        def_map: def_map,
+        file: file,
+        file_exps: file_exps,
+        old_items: old_tree.items,
+        new_items: new_tree.items,
+        old_reqs: old_tree.requires,
+        new_reqs: new_tree.requires,
+        old_top_mixins: old_tree.mixins,
+        new_top_mixins: new_tree.mixins,
+        old_mixins: nil,
+        new_mixins: nil,
+        old_calls: old_tree.macro_calls,
+        new_calls: new_tree.macro_calls,
+        old_inlines: old_tree.inline_macros,
+        new_inlines: new_tree.inline_macros,
+        ns: DefMap::PROGRAM,
+        statement_pairs: statement_pairs,
+        move_pairs: move_pairs,
+        children_splices: children_splices,
+        added_defs: added_defs,
+        removed_defs: removed_defs,
+      ) || return nil
+
+      if bodies = def_map.reflected_def_bodies[file]?
+        moved = statement_pairs.to_h
+        text = new_text || @file_text.call(file)
+        bodies.each do |old_r, hash|
+          new_r = moved[old_r]? || return nil
+          if text
+            return nil if new_r.end > text.bytesize
+            return nil if StableHash.hash(text.byte_slice(new_r.start, new_r.size)) != hash
+          end
+        end
+      end
+
+      unless added_defs.empty? && removed_defs.empty?
+        return nil unless can_apply_def_edits_in_place?(
+                            def_map, file, new_tree, statement_pairs, added_defs, removed_defs
+                          )
+      end
+
+      InPlaceDefPlan.new(
+        def_map: def_map,
+        file: file,
+        statement_pairs: statement_pairs,
+        move_pairs: move_pairs,
+        children_splices: children_splices,
+        merged_root_items: merged_root_items,
+        added_defs: added_defs,
+        removed_defs: removed_defs,
+      )
+    end
+
+    # Splices *old_tree* to match *new_tree* while preserving unchanged `Item`
+    # object identities so existing `Summaries` and `DefMap` sites stay valid.
+    # Run before `apply_def_map_plan` so `insert_member` sees new offsets.
+    def self.apply_tree_splice(old_tree : Items::ItemTree, new_tree : Items::ItemTree, plan : InPlaceDefPlan) : Nil
+      plan.move_pairs.each { |(old_it, new_it)| old_it.move_shallow_to(new_it) }
+      plan.children_splices.each { |(old_ns, merged_children)| old_ns.children.replace(merged_children) }
+      old_tree.items.replace(plan.merged_root_items)
+      old_tree.requires.replace(new_tree.requires)
+      old_tree.mixins.replace(new_tree.mixins)
+      old_tree.macro_calls.replace(new_tree.macro_calls)
+      old_tree.inline_macros.replace(new_tree.inline_macros)
+    end
+
+    # Applies a validated `InPlaceDefPlan` to its `DefMap` and records any
+    # removed item IDs and changed method names in *def_changes*.
+    def self.apply_def_map_plan(plan : InPlaceDefPlan, def_changes : DefChanges? = nil) : Nil
+      map = plan.def_map
+      file = plan.file
+      capturing_touched = false
+
+      plan.removed_defs.each do |(ns, old_d)|
+        map.remove_member(ns, file, old_d)
+        capturing_touched ||= has_named_block_param?(old_d)
+        if dc = def_changes
+          dc.removed_items << old_d.object_id unless dc.removed_items.includes?(old_d.object_id)
+          dc.changed_names << old_d.name
+        end
+      end
+
+      plan.added_defs.each do |(ns, new_d)|
+        map.insert_member(ns, file, new_d)
+        capturing_touched ||= has_named_block_param?(new_d)
+        def_changes.try { |dc| dc.changed_names << new_d.name }
+      end
+
+      map.capturing_names = nil if capturing_touched
+      shift_expansions_with_pairs(map, file, plan.statement_pairs)
+      map.positions_changed
+    end
+
+    private def self.has_named_block_param?(item : Items::Item) : Bool
+      sig = item.signature || return false
+      sig.params.any? { |p| p.kind.block? && !p.name.nil? }
     end
 
     private def prepare_expansion_tree_update(
@@ -1601,6 +1705,7 @@ module ClearLS::Semantics
             )
             if hit = lookup_cached_expansion(cache, cache_key, persistable: persistable)
               if hit.failed
+                record_method_reflection_reads(hit.reads)
                 @failed_expansions += 1
                 return false
               end
@@ -1649,6 +1754,7 @@ module ClearLS::Semantics
             .expand_with_spans(macro_def, call_node, file_str, call_file_arg, macro_file_arg, caller_host: caller_host)
           all_reads = caller_host ? (caller_host.reads + decl_host.reads) : decl_host.reads
           unless res.ok?
+            record_method_reflection_reads(all_reads)
             @failed_expansions += 1
             if depth == 0 && cache_key && (cache = @cache)
               cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, all_reads, failed: true))
@@ -1664,6 +1770,7 @@ module ClearLS::Semantics
           skipped_file = res.skipped_file?
         end
 
+        record_method_reflection_reads(reads || cached_reads)
         lowered = lowered_expansion(text.not_nil!, ns, cached_tree)
         unless lowered
           @failed_expansions += 1
@@ -2065,6 +2172,7 @@ module ClearLS::Semantics
           )
           if hit = lookup_cached_expansion(cache, cache_key, persistable: true)
             if hit.failed
+              record_method_reflection_reads(hit.reads)
               @failed_expansions += 1
               return false
             end
@@ -2100,6 +2208,7 @@ module ClearLS::Semantics
           got = res.text
           span_map = res.span_map
           unless res.ok? && got && span_map
+            record_method_reflection_reads(decl_host.reads)
             @failed_expansions += 1
             if depth == 0 && cache_key && (cache = @cache)
               cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
@@ -2113,6 +2222,7 @@ module ClearLS::Semantics
           skipped = res.skipped_file?
         end
 
+        record_method_reflection_reads(reads || cached_reads)
         body = text.not_nil!
         if body.strip.empty?
           mutated_constants = false
@@ -2241,6 +2351,7 @@ module ClearLS::Semantics
             )
             if hit = lookup_cached_expansion(cache, cache_key, persistable: persistable)
               if hit.failed
+                record_method_reflection_reads(hit.reads)
                 @failed_expansions += 1
                 return
               end
@@ -2272,6 +2383,7 @@ module ClearLS::Semantics
           got = res.text
           span_map = res.span_map
           unless res.ok? && got && span_map
+            record_method_reflection_reads(decl_host.reads)
             @failed_expansions += 1
             if depth == 0 && cache_key && (cache = @cache)
               cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
@@ -2286,6 +2398,7 @@ module ClearLS::Semantics
           skipped = res.skipped_file?
         end
 
+        record_method_reflection_reads(reads || cached_reads)
         body = text.not_nil!
         if body.strip.empty?
           mutated_constants = false
@@ -2777,6 +2890,30 @@ module ClearLS::Semantics
       StableHash.hash(String.build { |io| item.declaration_fingerprint(io) })
     end
 
+    private def item_shallow_declaration_digest(item : Items::Item) : UInt64
+      StableHash.hash(String.build { |io| item.declaration_fingerprint(io, include_children: false) })
+    end
+
+    private def plain_editable_def?(item : Items::Item) : Bool
+      return false unless item.kind.def? && item.origin.source? && item.expansion.nil? && item.conditions.empty?
+      recv = item.signature.try(&.receiver)
+      recv.nil? || recv == "self"
+    end
+
+    private def collect_item_move_pairs(
+      old_items : Array(Items::Item),
+      new_items : Array(Items::Item),
+      move_pairs : Array({Items::Item, Items::Item}),
+      statement_pairs : Array({TextRange, TextRange}),
+    ) : Nil
+      old_items.each_with_index do |old_it, i|
+        new_it = new_items[i]? || break
+        statement_pairs << {old_it.range, new_it.range}
+        move_pairs << {old_it, new_it}
+        collect_item_move_pairs(old_it.children, new_it.children, move_pairs, statement_pairs)
+      end
+    end
+
     private def significant_old_call?(
       def_map : DefMap,
       file : FileId,
@@ -2811,7 +2948,7 @@ module ClearLS::Semantics
       !call.builtin && lookup_macro_in(def_map, call, ns, file).nil?
     end
 
-    private def collect_non_macro_call_scope_pairs(
+    private def collect_non_macro_or_def_scope(
       *,
       def_map : DefMap,
       file : FileId,
@@ -2830,24 +2967,27 @@ module ClearLS::Semantics
       new_inlines : Array(Items::InlineMacro),
       ns : TypeId,
       statement_pairs : Array({TextRange, TextRange}),
-    ) : Bool
-      return false unless old_items.size == new_items.size
-      return false unless (old_reqs ? old_reqs.size : 0) == (new_reqs ? new_reqs.size : 0)
-      return false unless (old_top_mixins ? old_top_mixins.size : 0) == (new_top_mixins ? new_top_mixins.size : 0)
-      return false unless (old_mixins ? old_mixins.size : 0) == (new_mixins ? new_mixins.size : 0)
-      return false unless old_inlines.size == new_inlines.size
+      move_pairs : Array({Items::Item, Items::Item}),
+      children_splices : Array({Items::Item, Array(Items::Item)}),
+      added_defs : Array({TypeId, Items::Item}),
+      removed_defs : Array({TypeId, Items::Item}),
+    ) : Array(Items::Item)?
+      return nil unless (old_reqs ? old_reqs.size : 0) == (new_reqs ? new_reqs.size : 0)
+      return nil unless (old_top_mixins ? old_top_mixins.size : 0) == (new_top_mixins ? new_top_mixins.size : 0)
+      return nil unless (old_mixins ? old_mixins.size : 0) == (new_mixins ? new_mixins.size : 0)
+      return nil unless old_inlines.size == new_inlines.size
 
       if old_reqs && new_reqs
         old_reqs.each_with_index do |orq, i|
           nrq = new_reqs[i]
-          return false unless orq.path == nrq.path && orq.conditions == nrq.conditions
+          return nil unless orq.path == nrq.path && orq.conditions == nrq.conditions
         end
       end
 
       if old_top_mixins && new_top_mixins
         old_top_mixins.each_with_index do |om, i|
           nm = new_top_mixins[i]
-          return false unless om.path == nm.path && om.extend == nm.extend && om.conditions == nm.conditions
+          return nil unless om.path == nm.path && om.extend == nm.extend && om.conditions == nm.conditions
           statement_pairs << {om.range, nm.range}
         end
       end
@@ -2855,19 +2995,19 @@ module ClearLS::Semantics
       if old_mixins && new_mixins
         old_mixins.each_with_index do |om, i|
           nm = new_mixins[i]
-          return false unless om.path == nm.path && om.extend == nm.extend && om.conditions == nm.conditions
+          return nil unless om.path == nm.path && om.extend == nm.extend && om.conditions == nm.conditions
           statement_pairs << {om.range, nm.range}
         end
       end
 
       old_inlines.each_with_index do |oim, i|
         nim = new_inlines[i]
-        return false unless oim.kind == nim.kind &&
-                            oim.visibility == nim.visibility &&
-                            oim.doc == nim.doc &&
-                            oim.annotations == nim.annotations &&
-                            oim.conditions == nim.conditions &&
-                            oim.text_hash == nim.text_hash
+        return nil unless oim.kind == nim.kind &&
+                          oim.visibility == nim.visibility &&
+                          oim.doc == nim.doc &&
+                          oim.annotations == nim.annotations &&
+                          oim.conditions == nim.conditions &&
+                          oim.text_hash == nim.text_hash
         statement_pairs << {oim.range, nim.range}
       end
 
@@ -2889,21 +3029,37 @@ module ClearLS::Semantics
             matched = true
             break
           else
-            return false unless non_macro_new_call?(def_map, file, nc, ns)
+            return nil unless non_macro_new_call?(def_map, file, nc, ns)
           end
         end
-        return false unless matched
+        return nil unless matched
       end
       while ni < new_calls.size
-        return false unless non_macro_new_call?(def_map, file, new_calls[ni], ns)
+        return nil unless non_macro_new_call?(def_map, file, new_calls[ni], ns)
         ni += 1
       end
 
-      # Verify relative declaration/directive/significant-call order did not change.
+      old_anchored = [] of Items::Item
+      old_buckets = {} of UInt64 => Deque({Int32, Items::Item})
+      old_items.each_with_index do |it, idx|
+        if plain_editable_def?(it)
+          d = item_declaration_digest(it)
+          (old_buckets[d] ||= Deque({Int32, Items::Item}).new) << {idx, it}
+        else
+          old_anchored << it
+        end
+      end
+      new_anchored = [] of Items::Item
+      new_items.each do |it|
+        new_anchored << it unless plain_editable_def?(it)
+      end
+      return nil unless old_anchored.size == new_anchored.size
+
+      # Verify relative order of non-plain-def declarations, directives, and significant calls.
       old_seq = [] of {UInt32, UInt8, Int32}
       new_seq = [] of {UInt32, UInt8, Int32}
-      old_items.each_with_index { |it, i| old_seq << {it.order, 1_u8, i} }
-      new_items.each_with_index { |it, i| new_seq << {it.order, 1_u8, i} }
+      old_anchored.each_with_index { |it, i| old_seq << {it.order, 1_u8, i} }
+      new_anchored.each_with_index { |it, i| new_seq << {it.order, 1_u8, i} }
       old_reqs.try &.each_with_index { |r, i| old_seq << {r.order, 2_u8, i} }
       new_reqs.try &.each_with_index { |r, i| new_seq << {r.order, 2_u8, i} }
       old_top_mixins.try &.each_with_index { |m, i| old_seq << {m.order, 3_u8, i} }
@@ -2916,42 +3072,194 @@ module ClearLS::Semantics
       new_sig_orders.each { |ord, k| new_seq << {ord, 6_u8, k} }
       old_seq.sort_by!(&.[0])
       new_seq.sort_by!(&.[0])
-      return false unless old_seq.size == new_seq.size
+      return nil unless old_seq.size == new_seq.size
       old_seq.each_with_index do |entry, i|
         other = new_seq[i]
-        return false unless entry[1] == other[1] && entry[2] == other[2]
+        return nil unless entry[1] == other[1] && entry[2] == other[2]
       end
 
-      old_items.each_with_index do |old_it, i|
-        new_it = new_items[i]
-        return false unless item_declaration_digest(old_it) == item_declaration_digest(new_it)
-        statement_pairs << {old_it.range, new_it.range}
+      old_anchored.each_with_index do |old_it, i|
+        new_it = new_anchored[i]
         if old_it.kind.namespace?
-          next if Items::Cond.all(old_it.conditions, @flags) == false
-          child_ns = resolve_item_namespace(def_map, old_it, ns) || return false
-          return false unless collect_non_macro_call_scope_pairs(
-                                def_map: def_map,
-                                file: file,
-                                file_exps: file_exps,
-                                old_items: old_it.children,
-                                new_items: new_it.children,
-                                old_reqs: nil,
-                                new_reqs: nil,
-                                old_top_mixins: nil,
-                                new_top_mixins: nil,
-                                old_mixins: old_it.mixins,
-                                new_mixins: new_it.mixins,
-                                old_calls: old_it.macro_calls,
-                                new_calls: new_it.macro_calls,
-                                old_inlines: old_it.inline_macros,
-                                new_inlines: new_it.inline_macros,
-                                ns: child_ns,
-                                statement_pairs: statement_pairs,
-                              )
+          if Items::Cond.all(old_it.conditions, @flags) == false
+            return nil unless item_declaration_digest(old_it) == item_declaration_digest(new_it)
+            statement_pairs << {old_it.range, new_it.range}
+            move_pairs << {old_it, new_it}
+            collect_item_move_pairs(old_it.children, new_it.children, move_pairs, statement_pairs)
+            next
+          end
+          return nil unless item_shallow_declaration_digest(old_it) == item_shallow_declaration_digest(new_it)
+          statement_pairs << {old_it.range, new_it.range}
+          move_pairs << {old_it, new_it}
+          child_ns = resolve_item_namespace(def_map, old_it, ns) || return nil
+          merged_children = collect_non_macro_or_def_scope(
+            def_map: def_map,
+            file: file,
+            file_exps: file_exps,
+            old_items: old_it.children,
+            new_items: new_it.children,
+            old_reqs: nil,
+            new_reqs: nil,
+            old_top_mixins: nil,
+            new_top_mixins: nil,
+            old_mixins: old_it.mixins,
+            new_mixins: new_it.mixins,
+            old_calls: old_it.macro_calls,
+            new_calls: new_it.macro_calls,
+            old_inlines: old_it.inline_macros,
+            new_inlines: new_it.inline_macros,
+            ns: child_ns,
+            statement_pairs: statement_pairs,
+            move_pairs: move_pairs,
+            children_splices: children_splices,
+            added_defs: added_defs,
+            removed_defs: removed_defs,
+          ) || return nil
+          children_splices << {old_it, merged_children}
+        else
+          return nil unless item_declaration_digest(old_it) == item_declaration_digest(new_it)
+          statement_pairs << {old_it.range, new_it.range}
+          move_pairs << {old_it, new_it}
+        end
+      end
+
+      merged_items = Array(Items::Item).new(new_items.size)
+      anc_idx = 0
+      last_matched_old_idx = -1
+      new_items.each do |new_it|
+        if plain_editable_def?(new_it)
+          d = item_declaration_digest(new_it)
+          if hit = old_buckets[d]?.try(&.shift?)
+            old_idx, old_d = hit
+            return nil if old_idx < last_matched_old_idx
+            last_matched_old_idx = old_idx
+            statement_pairs << {old_d.range, new_it.range}
+            move_pairs << {old_d, new_it}
+            merged_items << old_d
+          else
+            added_defs << {ns, new_it}
+            merged_items << new_it
+          end
+        else
+          merged_items << old_anchored[anc_idx]
+          anc_idx += 1
+        end
+      end
+
+      old_buckets.each_value do |deque|
+        deque.each { |(_, old_d)| removed_defs << {ns, old_d} }
+      end
+
+      merged_items
+    end
+
+    private def can_apply_def_edits_in_place?(
+      def_map : DefMap,
+      file : FileId,
+      new_tree : Items::ItemTree,
+      statement_pairs : Array({TextRange, TextRange}),
+      added_defs : Array({TypeId, Items::Item}),
+      removed_defs : Array({TypeId, Items::Item}),
+    ) : Bool
+      affected_ns = Set(TypeId).new
+      changed_names = Set(String).new
+      class_def_names = Set(String).new
+      removed_class_def_names = Set(String).new
+
+      removed_defs.each do |(ns, old_d)|
+        return false if def_map.attached_facts.has_key?(old_d.object_id)
+        affected_ns << ns
+        changed_names << old_d.name
+        if old_d.signature.try(&.receiver) == "self"
+          class_def_names << old_d.name
+          removed_class_def_names << old_d.name
+        end
+      end
+
+      added_defs.each do |(ns, new_d)|
+        affected_ns << ns
+        changed_names << new_d.name
+        class_def_names << new_d.name if new_d.signature.try(&.receiver) == "self"
+      end
+
+      # Guard 1: `method_added` hooks on any affected namespace or its ancestors.
+      affected_ns.each do |ns|
+        return false if def_map.ancestors(ns).any? do |a|
+                          def_map[a].members["method_added"]?.try(&.any?(&.item.kind.macro?)) || false
+                        end
+      end
+
+      # Guard 2: static fallback suppression / shadowed built-in ranges.
+      suppressed = def_map.expansions.suppressed_inline_ranges(file)
+      shadowed = def_map.expansions.shadowed_builtin_ranges(file)
+      if !suppressed.empty? || !shadowed.empty?
+        return false if removed_defs.any? { |(_, it)| covered_by_any?(suppressed, it.range) || covered_by_any?(shadowed, it.range) }
+        moved = statement_pairs.to_h
+        new_suppressed = suppressed.map { |r| moved[r]? || r }
+        new_shadowed = shadowed.map { |r| moved[r]? || r }
+        return false if added_defs.any? { |(_, it)| covered_by_any?(new_suppressed, it.range) || covered_by_any?(new_shadowed, it.range) }
+      end
+
+      # Guard 3: declaration-time macro reflection over methods of affected namespaces.
+      def_map.method_reflection_reads.each do |r|
+        tid = DeclHost.type_id_by_full_name(def_map, r.type_name) || return false
+        if r.query == "methods"
+          return false if affected_ns.includes?(tid)
+        elsif def_map.ancestors(tid).any? { |a| affected_ns.includes?(a) }
+          return false
+        end
+      end
+
+      # Guard 4: `def self.x` stops macro lookup of `x`.
+      unless class_def_names.empty?
+        return false if def_map.expansions.expansions.any? { |e| class_def_names.includes?(e.macro_name) }
+        return false if tree_has_macro_call?(new_tree, class_def_names)
+        unless removed_class_def_names.empty?
+          return false if removed_class_def_names.any? do |name|
+                            BUILTIN_NAMES.includes?(name) ||
+                            def_map.types.any? { |t| t.members[name]?.try(&.any?(&.item.kind.macro?)) || false }
+                          end
+        end
+      end
+
+      # Guard 5: compiler facts for the same owner/name in this file.
+      affected_ns.each do |ns|
+        info = def_map[ns]
+        changed_names.each do |name|
+          {"", "self."}.each do |prefix|
+            if sites = info.members["#{prefix}#{name}"]?
+              return false if sites.any? { |s| s.file == file && s.item.origin.compiler? }
+            end
+          end
         end
       end
 
       true
+    end
+
+    private def record_method_reflection_reads(reads : Array(HostRead)?) : Nil
+      return unless reads
+      reads.each do |r|
+        if r.is_a?(TypeMetaRead) && r.query.in?("methods", "all_methods", "has_method?")
+          @def_map.method_reflection_reads << r
+        end
+      end
+    end
+
+    private def covered_by_any?(ranges : Array(TextRange), target : TextRange) : Bool
+      ranges.any? { |r| r.covers?(target) }
+    end
+
+    private def tree_has_macro_call?(tree : Items::ItemTree, names : Set(String)) : Bool
+      return true if tree.macro_calls.any? { |mc| names.includes?(mc.name) }
+      found = false
+      tree.each_item do |it|
+        if it.macro_calls.any? { |mc| names.includes?(mc.name) }
+          found = true
+          break
+        end
+      end
+      found
     end
   end
 end

@@ -98,6 +98,11 @@ module ClearLS::Semantics
     # normal def-body edit still skips a rebuild. Keyed by the def item's
     # range; the value is `StableHash` of that def's source text.
     getter reflected_def_bodies = Hash(FileId, Hash(TextRange, UInt64)).new
+    # Method-list reflection queries (`@type.methods`, `all_methods`,
+    # `has_method?`) observed by any declaration-time macro, hook, or inline
+    # macro during this build — including ones whose output was empty or
+    # failed (so no `Expansion` was installed).
+    getter method_reflection_reads = [] of TypeMetaRead
     # Committed macro values for constants mutated during declaration macro
     # expansion, keyed by `{declaring_type_id, constant_name}`.
     getter constant_values = {} of {TypeId, String} => Macros::Value
@@ -229,6 +234,47 @@ module ClearLS::Semantics
           @explicit_def_sites << {file, item, owner}
           @namespace_sites = nil
         end
+      end
+    end
+
+    # Inserts a non-type member item into *ns* (or its resolved explicit receiver)
+    # in source order for *file*, keeping same-file overloads aligned with a full
+    # rebuild (`Docs#previous_overload_doc`).
+    def insert_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
+      owner = member_owner(ns, item)
+      sites = self[owner].members[member_key(item)]
+      site = Site.new(file, item)
+      last_le = nil.as(Int32?)
+      first_file = nil.as(Int32?)
+      sites.each_with_index do |s, i|
+        next unless s.file == file
+        first_file ||= i
+        last_le = i if s.item.range.start <= item.range.start
+      end
+      if idx = last_le
+        sites.insert(idx + 1, site)
+      elsif idx = first_file
+        sites.insert(idx, site)
+      else
+        sites << site
+      end
+      if owner != ns
+        @member_owners[item.object_id] = owner
+        if item.expansion.nil? && (item.origin.source? || item.exact_source?) && item.name_range.start <= item.range.end
+          @explicit_def_sites << {file, item, owner}
+          @namespace_sites = nil
+        end
+      end
+    end
+
+    # Removes a previously added member *item* belonging to *file* from *ns*
+    # (matched by `Item` object identity so same-name overloads stay intact).
+    def remove_member(ns : TypeId, file : FileId, item : Items::Item) : Nil
+      owner = @member_owners.delete(item.object_id) || member_owner(ns, item)
+      key = member_key(item)
+      if sites = self[owner].members[key]?
+        sites.reject! { |s| s.file == file && s.item.same?(item) }
+        self[owner].members.delete(key) if sites.empty?
       end
     end
 

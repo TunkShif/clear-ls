@@ -257,11 +257,13 @@ module ClearLS::LSP
     end
 
     # A file's text changed: jobs that read it are stale; a declaration
-    # change rebuilds the DefMaps every job works with, so all are.
-    private def edited(file : FileId, decls_changed : Bool) : Nil
+    # change rebuilds the DefMaps every job works with, and an in-place def
+    # change updates live DefMap members underneath running jobs, so all are
+    # cancelled. Only a full rebuild restarts background warm-up.
+    private def edited(file : FileId, decls_changed : Bool, *, cancel_all_jobs : Bool = decls_changed) : Nil
       warmup_restart if decls_changed
       return if @jobs.empty?
-      if decls_changed
+      if cancel_all_jobs
         @jobs.each_value { |j| j.cancel(ErrorCode::ContentModified, "declarations changed during #{j.method.split('/').last}") }
       else
         cancel_jobs_reading(file)
@@ -653,10 +655,41 @@ module ClearLS::LSP
 
     # -- text sync ----------------------------------------------------------
 
+    # Updates every touching index first (so `Item#move_to` shifts ranges
+    # before summary re-fingerprinting), then invalidates changed/removed defs
+    # and changed method names on live typings.
+    private def apply_index_update(state : FileState) : {Bool, Semantics::DefMapBuilder::DefChanges?}
+      decls_changed = false
+      merged_removed = [] of UInt64
+      merged_names = Set(String).new
+      indexes_touching(state.id).each do |idx|
+        changed, def_changes = idx.update_with_changes(state)
+        decls_changed ||= changed
+        if dc = def_changes
+          merged_removed.concat(dc.removed_items)
+          dc.changed_names.each { |n| merged_names << n }
+        end
+      end
+      changes = if merged_removed.empty? && merged_names.empty?
+                  nil
+                else
+                  Semantics::DefMapBuilder::DefChanges.new(merged_removed, merged_names)
+                end
+      @typings.each_value do |(m, t)|
+        next unless @indexes.any?(&.live_map?(m))
+        t.invalidate_summaries(
+          state.id,
+          removed_items: changes.try(&.removed_items),
+          changed_names: changes.try(&.changed_names),
+        )
+      end
+      {decls_changed, changes}
+    end
+
     private def did_open(params : JSON::Any) : Nil
       doc = params["textDocument"]
       state = @vfs.open(doc["uri"].as_s, doc["text"].as_s, doc["version"].as_i64)
-      indexes_touching(state.id).each(&.update(state))
+      apply_index_update(state)
       compiler_opened(state.uri)
       Log.debug { "didOpen #{state.uri} v#{state.version} (#{state.text.bytesize} bytes)" }
     end
@@ -674,11 +707,8 @@ module ClearLS::LSP
       state = @vfs.change(doc["uri"].as_s, doc["version"].as_i64, changes, @encoding)
       @typing_sources.evict_file(state.id)
       @typings.each_value { |(_, t)| t.evict_file(state.id, keep_revision: state.revision) }
-      # Summaries are keyed on each def's own text: drop only the defs this
-      # edit changed, and the summaries that read them.
-      @typings.each_value { |(_, t)| t.invalidate_summaries(state.id) }
-      decls_changed = indexes_touching(state.id).map(&.update(state)).any?
-      edited(state.id, decls_changed)
+      decls_changed, def_changes = apply_index_update(state)
+      edited(state.id, decls_changed, cancel_all_jobs: decls_changed || !def_changes.nil?)
       Log.debug do
         ranges = state.tree.changed_ranges.try(&.join(", ")) || "full"
         "didChange #{state.uri} v#{state.version}: #{changes.size} edit(s), changed [#{ranges}], error=#{state.tree.has_error?}, decls_changed=#{decls_changed}"
@@ -709,7 +739,8 @@ module ClearLS::LSP
         elsif state = @vfs.read_transient(uri)
           begin
             @typings.each_value { |(_, t)| t.evict_file(closed_id, keep_revision: state.revision) }
-            edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
+            decls_changed, def_changes = apply_index_update(state)
+            edited(state.id, decls_changed, cancel_all_jobs: decls_changed || !def_changes.nil?)
           ensure
             state.tree.dispose
           end
@@ -738,7 +769,8 @@ module ClearLS::LSP
         if c["type"]?.try(&.as_i) == 3
           @indexes.each(&.remove(watched_id))
         elsif state = @vfs.load(uri)
-          edited(state.id, indexes_touching(state.id).map(&.update(state)).any?)
+          decls_changed, def_changes = apply_index_update(state)
+          edited(state.id, decls_changed, cancel_all_jobs: decls_changed || !def_changes.nil?)
         end
       end
     end

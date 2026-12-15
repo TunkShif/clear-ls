@@ -1501,6 +1501,7 @@ module ClearLS::Types
         end
         # `def initialize(@x : T)` params.
         unless class_var
+          summaries.try &.note_call_name("initialize")
           info.members["initialize"]?.try &.each do |site|
             site.item.signature.try &.params.each do |p|
               next unless p.name == name && (r = p.restriction)
@@ -1511,7 +1512,7 @@ module ClearLS::Types
         end
         return table.union(types.uniq) unless types.empty?
         unless assigned.empty?
-          return assigned_ivar_type(map, table, anc, name, class_var, assigned)
+          return assigned_ivar_type(map, table, anc, name, class_var, assigned, summaries: summaries)
         end
       end
       table.unknown
@@ -1580,16 +1581,18 @@ module ClearLS::Types
     # reject the program). Nil joins in when some `initialize` of the type
     # doesn't assign it (or the type has none, for ivars only set later).
     def self.assigned_ivar_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
-                                name : String, class_var : Bool, sites : Array(Semantics::Site)) : TyId
+                                name : String, class_var : Bool, sites : Array(Semantics::Site),
+                                *, summaries : Summaries? = nil) : TyId
       info = map[owner]
       types = [] of TyId
       sites.each do |site|
-        t = assigned_value_type(map, table, owner, site.item.detail || "")
+        t = assigned_value_type(map, table, owner, site.item.detail || "", summaries: summaries)
         return table.unknown if table.unknown?(t)
         types << t
       end
       unless class_var
         # Nil unless every `initialize` of the type assigns it.
+        summaries.try &.note_call_name("initialize")
         inits = (info.members["initialize"]? || [] of Semantics::Site).select(&.item.kind.def?)
         all_init = !inits.empty? && inits.all? do |i|
           sites.any? { |s| s.file == i.file && i.item.range.covers?(s.item.range) }
@@ -1604,7 +1607,8 @@ module ClearLS::Types
       table.union(types.uniq)
     end
 
-    private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId, text : String) : TyId
+    private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId, text : String,
+                                         *, summaries : Summaries? = nil) : TyId
       ns = map[owner].namespace || Semantics::DefMap::PROGRAM
       if text.starts_with?(": ")
         return TypeExprParser.parse(text[2..], table, owner, map[owner].type_params)
@@ -1621,7 +1625,12 @@ module ClearLS::Types
         tr = table[tt]
         return table.unknown unless tr.kind.named?
         id = tr.def_id.not_nil!
-        return custom_new?(table, tt, v) ? table.unknown : tt if m[2] == "new"
+        if m[2] == "new"
+          summaries.try &.note_call_name("new")
+          summaries.try &.note_call_name("initialize")
+          return custom_new?(table, tt, v) ? table.unknown : tt
+        end
+        summaries.try &.note_call_name(m[2])
         map.lookup_member(id, "self.#{m[2]}").each do |site|
           r = site.item.signature.try(&.return_type) || next
           return TypeExprParser.parse(r, table, id, map[id].type_params, tt)
@@ -2353,6 +2362,7 @@ module ClearLS::Types
       name = e.name || return nil
       return nil unless e.receiver.nil? && name.in?("previous_def", "super")
       cur = @current_def || return @table.unknown
+      @summaries.try &.note_call_name(cur.item.name)
       owner = @ctx.ns
       sig = cur.item.signature
       class_side = !sig.try(&.receiver).nil?
@@ -2812,6 +2822,10 @@ module ClearLS::Types
     # inferred for it (operand types from the call's last evaluation).
     def resolve_call(call : HIR::Expr) : CallResolution
       name = call.name || return CallResolution.unresolved
+      if s = @summaries
+        s.note_call_name(name)
+        s.note_call_name("initialize") if name == "new"
+      end
       recv_t = call.receiver.try { |r| operand(r) } || implicit_receiver(call)
       receiver = recv_t || implicit_self(call)
       groups = method_groups(receiver, name, allow_private_macro: call.receiver.nil?)
@@ -2918,6 +2932,10 @@ module ClearLS::Types
     # instance types, `self.` methods (and `extend`ed modules) for
     # metaclasses. Unknown receivers have no groups.
     def method_groups(receiver_type : TyId, name : String, allow_private_macro : Bool = true) : Array({TyId, Array(MethodMatch)})
+      if s = @summaries
+        s.note_call_name(name)
+        s.note_call_name("initialize") if name == "new"
+      end
       without_redefined(method_groups_all(receiver_type, name, allow_private_macro))
     end
 

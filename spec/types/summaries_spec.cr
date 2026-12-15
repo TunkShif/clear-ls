@@ -1,4 +1,5 @@
 require "../spec_helper"
+require "file_utils"
 
 include ClearLS
 
@@ -177,4 +178,276 @@ private def local_types(typing, state, off : UInt32) : Hash(String, String)
     result[b.name] = typing.table.to_s(inf.binding_type(b.id))
   end
   result
+end
+
+private def with_summaries_index(files : Hash(String, String), &)
+  root = File.tempname("clear-ls-sum")
+  all_files = {
+    "shard.yml"      => "name: sum\ntargets:\n  sum:\n    main: src/main.cr\n",
+    "src/prelude.cr" => PRELUDE,
+  }.merge(files)
+  all_files.each do |rel, text|
+    full = File.join(root, rel)
+    Dir.mkdir_p(File.dirname(full))
+    File.write(full, text)
+  end
+  vfs = VFS.new
+  proj = Workspace::Project.new(root, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+  idx = Workspace::Index.new(proj, vfs)
+  idx.load(workers: 1)
+  yield idx, vfs, root
+ensure
+  FileUtils.rm_rf(root) if root
+end
+
+describe "Types::Summaries shift-awareness, bounded shapes, and in-place def edits" do
+  it "keeps shifted unchanged defs cached across byte-length-changing body edits" do
+    lib_src = <<-CR
+      def first
+        1
+      end
+
+      def shifted(x : Int32)
+        x + 1
+      end
+      CR
+    main_src = <<-CR
+      require "./prelude"
+      require "./lib"
+
+      def use_first
+        a = first
+        a
+      end
+
+      def use_shifted
+        b = shifted(2)
+        b
+      end
+      CR
+
+    with_summaries_index({"src/lib.cr" => lib_src, "src/main.cr" => main_src}) do |idx, vfs, root|
+      lib_uri = VFS.uri_for(File.join(root, "src/lib.cr"))
+      main_uri = VFS.uri_for(File.join(root, "src/main.cr"))
+      vfs.open(lib_uri, lib_src, 1)
+      main_state = vfs.open(main_uri, main_src, 1)
+
+      typing = IDE::Typing.new(idx.def_map, vfs)
+      off_first = main_src.byte_index("a = first").not_nil!.to_u32
+      off_shifted = main_src.byte_index("b = shifted").not_nil!.to_u32
+
+      local_types(typing, main_state, off_first)["a"].should eq "Int32"
+      local_types(typing, main_state, off_shifted)["b"].should eq "Int32"
+      cached_before = typing.summaries.size
+      cached_before.should be >= 2
+
+      # Grow `first`'s body so `shifted` shifts downward in bytes.
+      edited_lib = lib_src.sub("  1\n", "  1000000 + 2000000\n")
+      edited_state = vfs.change(lib_uri, 2, [{nil, nil, edited_lib}], PositionEncoding::UTF16)
+      changed, changes = idx.update_with_changes(edited_state)
+      changed.should be_false
+      changes.should be_nil
+      idx.rebuilds.should eq 1
+
+      typing.invalidate_summaries(edited_state.id)
+      typing.summaries.invalidated.should eq 1
+      typing.summaries.size.should eq cached_before - 1
+
+      # Evict main_state's body result so inferring `use_shifted` re-enters
+      # `Summaries` and proves `shifted` hit the cache despite moving.
+      typing.evict_file(main_state.id)
+      computed_before = typing.summaries.computed
+      hits_before = typing.summaries.hits
+      local_types(typing, main_state, off_shifted)["b"].should eq "Int32"
+      typing.summaries.computed.should eq computed_before
+      typing.summaries.hits.should be > hits_before
+    end
+  end
+
+  it "does not leak @shapes past MAX_SHAPES or hit MAX_TOTAL across repeated edits" do
+    src = <<-CR
+      require "./prelude"
+
+      def id_val(x)
+        x
+      end
+
+      def caller_int
+        a = id_val(1)
+        a
+      end
+
+      def caller_str
+        b = id_val("hi")
+        b
+      end
+      CR
+
+    with_summaries_index({"src/main.cr" => src}) do |idx, vfs, root|
+      uri = VFS.uri_for(File.join(root, "src/main.cr"))
+      state = vfs.open(uri, src, 1)
+      typing = IDE::Typing.new(idx.def_map, vfs)
+
+      25.times do |i|
+        edited_text = src.sub("def id_val(x)\n  x\nend", "def id_val(x)\n  #{" " * (i + 1)}x\nend")
+        state = vfs.change(uri, (i + 2).to_i64, [{nil, nil, edited_text}], PositionEncoding::UTF16)
+        changed, _ = idx.update_with_changes(state)
+        changed.should be_false
+        typing.evict_file(state.id, keep_revision: state.revision)
+        typing.invalidate_summaries(state.id)
+
+        off_int = state.text.byte_index("a = id_val").not_nil!.to_u32
+        local_types(typing, state, off_int)["a"].should eq "Int32"
+      end
+
+      # Without @shapes cleanup in drop_key_metadata, the 25 old Key fingerprints
+      # would exhaust MAX_SHAPES=16 and degrade id_val("hi") to unknown.
+      off_str = state.text.byte_index("b = id_val").not_nil!.to_u32
+      local_types(typing, state, off_str)["b"].should eq "String"
+    end
+  end
+
+  it "invalidates callers across in-place def add, rename, signature edit, removal, self.new, and super" do
+    app_src = <<-CR
+      class Alt
+      end
+
+      class Parent
+        def greet
+          1
+        end
+      end
+
+      class Child < Parent
+        def greet
+          super
+        end
+      end
+
+      class Box
+      end
+
+      def helper
+        1
+      end
+
+      def untouched
+        true
+      end
+      CR
+
+    main_src = <<-CR
+      require "./prelude"
+      require "./app"
+
+      def wrap_helper
+        helper
+      end
+
+      def wrap_child
+        Child.new.greet
+      end
+
+      def wrap_box
+        Box.new
+      end
+
+      def wrap_untouched
+        untouched
+      end
+
+      def entry_helper
+        h = wrap_helper
+        h
+      end
+
+      def entry_child
+        c = wrap_child
+        c
+      end
+
+      def entry_box
+        b = wrap_box
+        b
+      end
+
+      def entry_untouched
+        u = wrap_untouched
+        u
+      end
+      CR
+
+    with_summaries_index({"src/app.cr" => app_src, "src/main.cr" => main_src}) do |idx, vfs, root|
+      app_uri = VFS.uri_for(File.join(root, "src/app.cr"))
+      main_uri = VFS.uri_for(File.join(root, "src/main.cr"))
+      app_state = vfs.open(app_uri, app_src, 1)
+      main_state = vfs.open(main_uri, main_src, 1)
+
+      map = idx.def_map
+      rebuilds = idx.rebuilds
+      typing = IDE::Typing.new(map, vfs)
+
+      off_h = main_src.byte_index("h = wrap_helper").not_nil!.to_u32
+      off_c = main_src.byte_index("c = wrap_child").not_nil!.to_u32
+      off_b = main_src.byte_index("b = wrap_box").not_nil!.to_u32
+      off_u = main_src.byte_index("u = wrap_untouched").not_nil!.to_u32
+
+      local_types(typing, main_state, off_h)["h"].should eq "Int32"
+      local_types(typing, main_state, off_c)["c"].should eq "Int32"
+      local_types(typing, main_state, off_b)["b"].should eq "Box"
+      local_types(typing, main_state, off_u)["u"].should eq "Bool"
+
+      # 1. Signature edit on `helper`: invalidates `wrap_helper` while keeping `wrap_untouched` cached.
+      v2 = app_src.sub("def helper\n  1\nend", "def helper : String\n  \"s\"\nend")
+      s2 = vfs.change(app_uri, 2, [{nil, nil, v2}], PositionEncoding::UTF16)
+      ch2, dc2 = idx.update_with_changes(s2)
+      ch2.should be_false
+      idx.rebuilds.should eq rebuilds
+      typing.invalidate_summaries(s2.id, removed_items: dc2.try(&.removed_items), changed_names: dc2.try(&.changed_names))
+
+      local_types(typing, main_state, off_h)["h"].should eq "String"
+      typing.evict_file(main_state.id)
+      computed_before = typing.summaries.computed
+      hits_before = typing.summaries.hits
+      local_types(typing, main_state, off_u)["u"].should eq "Bool"
+      typing.summaries.computed.should eq computed_before
+      typing.summaries.hits.should be > hits_before
+
+      # 2. Rename `helper` -> `other_helper` and remove `Parent#greet`? First edit Parent#greet signature (`super` caller).
+      v3 = v2.sub("class Parent\n  def greet\n    1\n  end\nend", "class Parent\n  def greet : String\n    \"hi\"\n  end\nend")
+      s3 = vfs.change(app_uri, 3, [{nil, nil, v3}], PositionEncoding::UTF16)
+      ch3, dc3 = idx.update_with_changes(s3)
+      ch3.should be_false
+      idx.rebuilds.should eq rebuilds
+      typing.invalidate_summaries(s3.id, removed_items: dc3.try(&.removed_items), changed_names: dc3.try(&.changed_names))
+      local_types(typing, main_state, off_c)["c"].should eq "String"
+
+      # 3. Add `def self.new : Alt` to `Box` -> `Box.new` callers re-infer via `new`.
+      v4 = v3.sub("class Box\nend", "class Box\n  def self.new : Alt\n    Alt.new\n  end\nend")
+      s4 = vfs.change(app_uri, 4, [{nil, nil, v4}], PositionEncoding::UTF16)
+      ch4, dc4 = idx.update_with_changes(s4)
+      ch4.should be_false
+      idx.rebuilds.should eq rebuilds
+      typing.invalidate_summaries(s4.id, removed_items: dc4.try(&.removed_items), changed_names: dc4.try(&.changed_names))
+      local_types(typing, main_state, off_b)["b"].should eq "Alt"
+
+      # 4. Rename `helper` -> `helper_v2` -> `wrap_helper` drops stale String and becomes unknown.
+      v5 = v4.sub("def helper : String", "def helper_v2 : String")
+      s5 = vfs.change(app_uri, 5, [{nil, nil, v5}], PositionEncoding::UTF16)
+      ch5, dc5 = idx.update_with_changes(s5)
+      ch5.should be_false
+      idx.rebuilds.should eq rebuilds
+      typing.invalidate_summaries(s5.id, removed_items: dc5.try(&.removed_items), changed_names: dc5.try(&.changed_names))
+      local_types(typing, main_state, off_h)["h"].should eq "?"
+
+      # 5. Re-add `def helper : Bool` -> `wrap_helper` picks it up again.
+      v6 = v5 + "\ndef helper : Bool\n  true\nend\n"
+      s6 = vfs.change(app_uri, 6, [{nil, nil, v6}], PositionEncoding::UTF16)
+      ch6, dc6 = idx.update_with_changes(s6)
+      ch6.should be_false
+      idx.rebuilds.should eq rebuilds
+      typing.invalidate_summaries(s6.id, removed_items: dc6.try(&.removed_items), changed_names: dc6.try(&.changed_names))
+      local_types(typing, main_state, off_h)["h"].should eq "Bool"
+    end
+  end
 end

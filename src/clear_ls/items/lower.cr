@@ -191,19 +191,21 @@ module ClearLS::Items
         start = dest.size
         mc_start = macro_dest.size
         im_start = inline_dest.size
-        lower_stmt(node, dest, owner, vis)
+        recovered = [] of Item
+        lower_stmt(node, dest, owner, vis, recovered)
         unless pending_annotations.empty?
           dest[start..].each(&.annotations.concat(pending_annotations))
           macro_dest[mc_start..].each(&.annotations.concat(pending_annotations))
           inline_dest[im_start..].each(&.annotations.concat(pending_annotations))
           pending_annotations = [] of String
         end
+        dest.concat(recovered) unless recovered.empty?
       end
       prune_covered_expressions(dest, inline_dest)
       pending_annotations
     end
 
-    private def lower_stmt(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
+    private def lower_stmt(node : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility, recovered : Array(Item)? = nil) : Nil
       kind = node.kind
       case kind
       when .visibility_modifier?
@@ -213,7 +215,7 @@ module ClearLS::Items
             else                  Visibility::Public
             end
         node.named_children.each do |child|
-          lower_stmt(child, dest, owner, v) unless child.kind.private? || child.kind.protected?
+          lower_stmt(child, dest, owner, v, recovered) unless child.kind.private? || child.kind.protected?
         end
       when .module_def?, .class_def?, .struct_def?, .enum_def?, .lib_def?,
            .annotation_def?, .c_struct_def?, .union_def?
@@ -226,12 +228,9 @@ module ClearLS::Items
           dest.concat(assigned_ivars(node, sig, name, d.order))
         end
         # Crystal forbids `def` inside `def`, so one there means error
-        # recovery attached following defs to an unterminated body.
-        if node.has_error? || @recovered
-          node.field(Syntax::Field::Body).try &.named_children.each do |stmt|
-            lower_stmt(stmt, dest, owner, Visibility::Public) if stmt.kind.method_def? || stmt.kind.abstract_method_def?
-          end
-        end
+        # recovery attached following defs to an unterminated body (including
+        # `private`/`protected` defs and their preceding annotations).
+        recover_nested_defs(node, recovered || dest, owner) if @tree.has_error? || @recovered
       when .macro_def?
         dest << lower_def(node, ItemKind::Macro, vis, is_abstract: false)
       when .fun_def?
@@ -461,6 +460,35 @@ module ClearLS::Items
         true
       end
       found
+    end
+
+    private def recover_nested_defs(node : Syntax::Node, dest : Array(Item), owner : Item?) : Nil
+      body = node.field(Syntax::Field::Body) || return
+      pending_annotations = [] of String
+      body.named_children.each do |stmt|
+        if stmt.kind.annotation_node?
+          pending_annotations << annotation_text(stmt)
+          next
+        end
+        next if stmt.kind.comment?
+        if stmt.kind.method_def? || stmt.kind.abstract_method_def? || visibility_wraps_def?(stmt)
+          start = dest.size
+          nested_recovered = [] of Item
+          lower_stmt(stmt, dest, owner, Visibility::Public, nested_recovered)
+          unless pending_annotations.empty?
+            dest[start..].each(&.annotations.concat(pending_annotations))
+            pending_annotations = [] of String
+          end
+          dest.concat(nested_recovered) unless nested_recovered.empty?
+        else
+          pending_annotations.clear unless pending_annotations.empty?
+        end
+      end
+    end
+
+    private def visibility_wraps_def?(node : Syntax::Node) : Bool
+      return false unless node.kind.visibility_modifier?
+      node.named_children.any? { |c| c.kind.method_def? || c.kind.abstract_method_def? }
     end
 
     private def lower_def(node : Syntax::Node, kind : ItemKind, vis : Visibility, *, is_abstract : Bool) : Item

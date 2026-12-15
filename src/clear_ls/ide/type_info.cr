@@ -679,7 +679,7 @@ class method: `self` is `" << owner << ".class`"
       return_hints(range, hints, kinds.max_type_length) if kinds.return_types
       ivar_hints(range, hints, kinds.max_type_length) if kinds.ivars
       return hints unless kinds.locals || kinds.block_params
-      each_body_in(range) do |body, inf|
+      each_body_in(range, kinds) do |body, inf|
         ad = kinds.aliases ? alias_display(body, inf) : nil
         body.bindings.each do |b|
           next unless (b.kind.local? && kinds.locals) || (b.kind.block_arg? && kinds.block_params)
@@ -799,7 +799,7 @@ class method: `self` is `" << owner << ".class`"
       value.kind.call? && value.name == "new" && value.receiver.try { |r| body.expr(r).kind.const? } || false
     end
 
-    private def each_body_in(range : TextRange, & : HIR::Body, Types::Infer ->) : Nil
+    private def each_body_in(range : TextRange, kinds : InlayHintKinds, & : HIR::Body, Types::Infer ->) : Nil
       starts = [] of UInt32
       @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end
@@ -811,13 +811,26 @@ class method: `self` is `" << owner << ".class`"
       file_body = @bodies.file_body
       done << file_body.range
       starts.each do |s|
-        body, inf = @typing.infer_at(@state, @bodies, s) || next
+        body = @bodies.at(s) || next
         next unless done.add?(body.range)
-        yield body, inf
+        next unless body_has_hint_candidate?(body, range, kinds)
+        yield body, @typing.infer_body(@state, body)
       end
       # The file body last, as `at(0)` (not by offset: 0 may be inside a
       # def that opens the file).
+      return unless body_has_hint_candidate?(file_body, range, kinds)
       yield file_body, @typing.infer_body(@state, file_body)
+    end
+
+    private def body_has_hint_candidate?(body : HIR::Body, range : TextRange, kinds : InlayHintKinds) : Bool
+      body.bindings.any? do |b|
+        next false unless (b.kind.local? && kinds.locals) || (b.kind.block_arg? && kinds.block_params)
+        next false if body.scope(b.scope).kind.def? && b.scope.value != 0
+        next false if b.kind.block_arg? && b.restriction
+        next false unless range.touches?(b.name_range.start)
+        next false if b.kind.local? && obvious?(body, b)
+        !in_type_body?(b.name_range.start)
+      end
     end
   end
 end

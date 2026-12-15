@@ -901,6 +901,13 @@ module ClearLS::Workspace
     # Re-lowers an open/changed file from its current VFS state. Returns true
     # when declarations changed (DefMap invalidated).
     def update(state : FileState) : Bool
+      update_with_changes(state)[0]
+    end
+
+    # Like `#update`, and also returns any plain-`def` in-place changes so
+    # `IDE::Typing#invalidate_summaries` can invalidate affected callers
+    # without discarding the `Typing`.
+    def update_with_changes(state : FileState) : {Bool, Semantics::DefMapBuilder::DefChanges?}
       # An open buffer with no disk file counts as an existing file for
       # requires: update the resolver's set before this file's own
       # requires are computed, and re-resolve the other entries once the
@@ -918,15 +925,17 @@ module ClearLS::Workspace
       if !changed && old && reflected_def_bodies_changed?(state.id, state.text, old.items, items)
         changed = true
       end
+      def_changes = nil.as(Semantics::DefMapBuilder::DefChanges?)
       if changed
-        if old && !unsaved_changed &&
-           entry.requires == old.requires &&
-           try_early_cutoff(state, path, old, items, entry)
-          return false
-        end
-        if old && !unsaved_changed &&
-           try_dangling_member_cutoff(state, path, old)
-          return false
+        if old && !unsaved_changed
+          cutoff_changes = Semantics::DefMapBuilder::DefChanges.new
+          if try_dangling_member_cutoff(state, path, old, def_changes: cutoff_changes)
+            return {false, cutoff_changes.empty? ? nil : cutoff_changes}
+          end
+          if entry.requires == old.requires &&
+             try_early_cutoff(state, path, old, items, entry, def_changes: cutoff_changes)
+            return {false, cutoff_changes.empty? ? nil : cutoff_changes}
+          end
         end
         @entries[state.id] = entry
         invalidate_maps
@@ -953,12 +962,13 @@ module ClearLS::Workspace
         end
       end
       changed = rerequire_entries || changed if unsaved_changed
-      changed
+      {changed, def_changes}
     end
 
     # Attempts local early cutoff for edits that changed only macro-call text
-    # (e.g. typing inside a `def` body inside a DSL macro block): re-expands
-    # changed calls in place across every live DefMap containing *state.id*.
+    # (e.g. typing inside a `def` body inside a DSL macro block) or only
+    # non-macro calls / plain `def`s: updates every live DefMap containing
+    # *state.id* in place when safe.
     private def try_early_cutoff(
       state : FileState,
       path : String,
@@ -967,6 +977,7 @@ module ClearLS::Workspace
       new_entry : Entry,
       *,
       text : String = state.text,
+      def_changes : Semantics::DefMapBuilder::DefChanges? = nil,
     ) : Bool
       live_maps = [] of Semantics::DefMap
       each_view do |v|
@@ -978,6 +989,21 @@ module ClearLS::Workspace
       return false if live_maps.empty?
 
       builder = make_builder
+      if old.structural_fingerprint != new_entry.structural_fingerprint
+        plans = [] of Semantics::DefMapBuilder::InPlaceDefPlan
+        live_maps.each do |map|
+          plan = builder.prepare_non_macro_or_def_update(map, state.id, old.items, new_items, text) || return false
+          plans << plan
+        end
+        Semantics::DefMapBuilder.apply_tree_splice(old.items, new_items, plans.first)
+        plans.each do |plan|
+          Semantics::DefMapBuilder.apply_def_map_plan(plan, def_changes)
+          remap_reflected_def_bodies_with_pairs(plan.def_map, state.id, plan.statement_pairs)
+        end
+        @entries[state.id] = Entry.new(path, old.items, new_entry.fingerprint, new_entry.structural_fingerprint, new_entry.requires, new_entry.resolved_requires)
+        return true
+      end
+
       live_maps.each do |map|
         return false unless builder.try_update_in_place(map, state.id, old.items, new_items, text, move_tree: false)
       end
@@ -992,7 +1018,13 @@ module ClearLS::Workspace
     # (`end`, `if`, etc.) causes the parser to swallow the following block
     # boundary, blanks those operators (keeping byte offsets identical) and
     # checks whether declarations are unchanged or pass early cutoff.
-    private def try_dangling_member_cutoff(state : FileState, path : String, old : Entry) : Bool
+    private def try_dangling_member_cutoff(
+      state : FileState,
+      path : String,
+      old : Entry,
+      *,
+      def_changes : Semantics::DefMapBuilder::DefChanges? = nil,
+    ) : Bool
       sanitized = sanitize_dangling_member_access(state.text, state.tree) || return false
       parser = (@sanitize_parser ||= Syntax::Parser.new)
       sanitized_items = parse_and_lower(parser, sanitized)
@@ -1011,7 +1043,7 @@ module ClearLS::Workspace
         return true
       end
 
-      try_early_cutoff(state, path, old, sanitized_items, sanitized_entry, text: sanitized)
+      try_early_cutoff(state, path, old, sanitized_items, sanitized_entry, text: sanitized, def_changes: def_changes)
     end
 
     private def sanitize_dangling_member_access(text : String, tree : Syntax::Tree) : String?
@@ -1325,6 +1357,21 @@ module ClearLS::Workspace
           collect_moved_ranges(item, neu, moved)
         end
       end
+      updated = {} of TextRange => UInt64
+      bodies.each do |range, hash|
+        updated[moved[range]? || range] = hash
+      end
+      map.reflected_def_bodies[file] = updated
+    end
+
+    private def remap_reflected_def_bodies_with_pairs(
+      map : Semantics::DefMap,
+      file : FileId,
+      pairs : Array({TextRange, TextRange}),
+    ) : Nil
+      bodies = map.reflected_def_bodies[file]? || return
+      return if bodies.empty?
+      moved = pairs.to_h
       updated = {} of TextRange => UInt64
       bodies.each do |range, hash|
         updated[moved[range]? || range] = hash

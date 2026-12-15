@@ -1080,6 +1080,91 @@ describe Lower do
     t.each_item { |i| names << i.name }
     names.should eq ["A", "kept"]
   end
+
+  it "recovers downstream private/protected defs and annotations across an unclosed def (MISSING end)" do
+    src = <<-CR
+      class Interpreter
+        @[NoInline]
+        def foo(x : Value)
+          x.truthy?
+
+        private def bar(y : Int32) : Bool
+          true
+        end
+
+        protected def baz
+          1
+        end
+
+        # Doc for qux
+        @[AlwaysInline]
+        private def qux : String
+          "ok"
+        end
+      end
+      CR
+    t = items_of(src)
+    interp = find(t, "Interpreter")
+    interp.children.map(&.name).should eq ["foo", "bar", "baz", "qux"]
+
+    foo = find(t, "foo")
+    foo.annotations.should eq ["NoInline"]
+    foo.signature.not_nil!.params.map(&.name).should eq ["x"]
+
+    bar = find(t, "bar")
+    bar.visibility.should eq Visibility::Private
+    bar.annotations.should be_empty
+    bar.signature.not_nil!.to_s.should eq "(y : Int32) : Bool"
+
+    baz = find(t, "baz")
+    baz.visibility.should eq Visibility::Protected
+    baz.annotations.should be_empty
+
+    qux = find(t, "qux")
+    qux.visibility.should eq Visibility::Private
+    qux.doc.should eq "Doc for qux"
+    qux.annotations.should eq ["AlwaysInline"]
+    qux.signature.not_nil!.return_type.should eq "String"
+  end
+
+  it "recovers downstream private/protected defs across an unclosed def with header error (missing closing paren)" do
+    src = <<-CR
+      class Interpreter
+        @[NoInline]
+        def foo(x : Value
+          x.truthy?
+
+        private def bar(y : Int32) : Bool
+          true
+        end
+
+        protected def baz
+          1
+        end
+
+        # Doc for qux
+        @[AlwaysInline]
+        private def qux : String
+          "ok"
+        end
+      end
+      CR
+    Syntax::Parser.new.parse(src).has_error?.should be_true
+    t = items_of(src)
+    interp = find(t, "Interpreter")
+    interp.children.map(&.name).should eq ["foo", "bar", "baz", "qux"]
+    find(t, "foo").annotations.should eq ["NoInline"]
+    bar = find(t, "bar")
+    bar.visibility.should eq Visibility::Private
+    bar.annotations.should be_empty
+    bar.signature.not_nil!.to_s.should eq "(y : Int32) : Bool"
+    find(t, "baz").visibility.should eq Visibility::Protected
+    qux = find(t, "qux")
+    qux.visibility.should eq Visibility::Private
+    qux.doc.should eq "Doc for qux"
+    qux.annotations.should eq ["AlwaysInline"]
+    qux.signature.not_nil!.return_type.should eq "String"
+  end
 end
 
 describe "ItemTree#fingerprint" do

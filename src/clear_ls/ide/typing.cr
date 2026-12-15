@@ -782,17 +782,44 @@ module ClearLS::IDE
     # Per file: the revision the memo is for, and range fingerprints.
     @fingerprints = {} of FileId => {UInt64, Hash(TextRange, UInt64)}
 
-    # Drops the summaries of *file*'s changed defs and every summary that
-    # read one, and the cached body results that read any of those. Called
-    # after an edit, before the next request.
-    def invalidate_summaries(file : FileId) : Nil
+    # Drops the summaries of *file*'s changed defs (and any in-place removed
+    # defs or changed method names) and every summary that read one, and the
+    # cached body results and call facts that read any of those. Called after
+    # an edit (`Index#update`), before the next request.
+    def invalidate_summaries(
+      file : FileId,
+      removed_items : Enumerable(UInt64)? = nil,
+      changed_names : Enumerable(String)? = nil,
+    ) : Nil
       @fingerprints.delete(file)
-      dropped = @summaries.invalidate_file(file)
-      return if dropped.empty? || @result_reads.empty?
-      @result_reads.reject! do |key, reads|
-        stale = reads.intersects?(dropped)
-        @results.delete(key) if stale
-        stale
+      dropped = @summaries.invalidate_file(file, removed_items: removed_items, changed_names: changed_names)
+      if !dropped.empty? && !@result_reads.empty?
+        @result_reads.reject! do |key, reads|
+          stale = reads.intersects?(dropped)
+          @results.delete(key) if stale
+          stale
+        end
+      end
+      if changed_names && !changed_names.empty?
+        @expansions.clear
+        invalidate_call_facts_for_names(file, changed_names)
+      end
+    end
+
+    private def invalidate_call_facts_for_names(edited_file : FileId, changed_names : Enumerable(String)) : Nil
+      return if @call_facts.empty?
+      names = Set(String).new
+      changed_names.each { |n| names << n }
+      names << "new" if names.includes?("initialize")
+      @call_facts.each do |fid, (_, per_body)|
+        next if fid == edited_file
+        any_dropped = false
+        per_body.reject! do |_, calls|
+          hit = names.any? { |n| calls.has_key?(n) }
+          any_dropped ||= hit
+          hit
+        end
+        @call_facts_complete.delete(fid) if any_dropped
       end
     end
   end

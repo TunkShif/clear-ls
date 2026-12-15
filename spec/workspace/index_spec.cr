@@ -364,4 +364,137 @@ describe "DefIds and the word index" do
       idx.live_map?(m3_open).should be_true
     end
   end
+
+  it "updates plain defs in place across single and multi-view projects" do
+    shared_src = <<-CR
+      class Service
+        def ping : Int32
+          1
+        end
+      end
+      CR
+    app_src = "require \"./shared\"\n"
+    spec_src = "require \"../src/app\"\nclass SpecOnly; end\n"
+
+    with_project({
+      "shard.yml"        => "name: multi\ntargets:\n  multi:\n    main: src/app.cr\n",
+      "src/shared.cr"    => shared_src,
+      "src/app.cr"       => app_src,
+      "spec/app_spec.cr" => spec_src,
+    }) do |root|
+      vfs = VFS.new
+      idx = Index.new(project(root), vfs)
+      idx.load(workers: 1)
+
+      shared_uri = VFS.uri_for(File.join(root, "src/shared.cr"))
+      spec_id = vfs.id_for(VFS.uri_for(File.join(root, "spec/app_spec.cr")))
+      vfs.open(shared_uri, shared_src, 1)
+
+      proj_map = idx.def_map
+      spec_map = idx.def_map_for(spec_id)
+      rebuilds = idx.rebuilds
+      rebuilds.should eq 2
+
+      proj_svc = proj_map.lookup_path("Service").not_nil!
+      old_ping_id = proj_map[proj_svc].members["ping"].first.item.object_id
+
+      edited = <<-CR
+        class Service
+          def ping : String
+            "p"
+          end
+
+          def pong : Bool
+            true
+          end
+        end
+        CR
+      changed, changes = idx.update_with_changes(vfs.change(shared_uri, 2, [{nil, nil, edited}], PositionEncoding::UTF16))
+      changed.should be_false
+      idx.rebuilds.should eq rebuilds
+      idx.def_map.should be proj_map
+      idx.def_map_for(spec_id).should be spec_map
+
+      dc = changes.not_nil!
+      dc.changed_names.should eq Set{"ping", "pong"}
+      dc.removed_items.should eq [old_ping_id]
+
+      [proj_map, spec_map].each do |m|
+        svc = m.lookup_path("Service").not_nil!
+        m[svc].members["ping"].first.item.signature.not_nil!.return_type.should eq "String"
+        m[svc].members["pong"].size.should eq 1
+      end
+    end
+  end
+
+  it "is fail-closed and atomic across views when a second view rejects an in-place def edit" do
+    shared_src = <<-CR
+      class Target
+        def alpha : Int32
+          1
+        end
+      end
+      CR
+    app_src = "require \"./shared\"\n"
+    spec_src = <<-CR
+      class Target
+        macro method_added(m)
+          def tracked_{{m.name.id}}; end
+        end
+      end
+      require "../src/app"
+      CR
+
+    with_project({
+      "shard.yml"        => "name: atomic\ntargets:\n  atomic:\n    main: src/app.cr\n",
+      "src/shared.cr"    => shared_src,
+      "src/app.cr"       => app_src,
+      "spec/app_spec.cr" => spec_src,
+    }) do |root|
+      vfs = VFS.new
+      idx = Index.new(project(root), vfs)
+      idx.load(workers: 1)
+
+      shared_uri = VFS.uri_for(File.join(root, "src/shared.cr"))
+      shared_id = vfs.id_for(shared_uri)
+      spec_id = vfs.id_for(VFS.uri_for(File.join(root, "spec/app_spec.cr")))
+      vfs.open(shared_uri, shared_src, 1)
+
+      proj_map = idx.def_map
+      spec_map = idx.def_map_for(spec_id)
+      rebuilds = idx.rebuilds
+      proj_target = proj_map.lookup_path("Target").not_nil!
+      old_entry = idx.entry?(shared_id).not_nil!
+
+      edited = <<-CR
+        class Target
+          def alpha : Int32
+            1
+          end
+
+          def beta : Int32
+            2
+          end
+        end
+        CR
+      changed, changes = idx.update_with_changes(vfs.change(shared_uri, 2, [{nil, nil, edited}], PositionEncoding::UTF16))
+      changed.should be_true
+      changes.should be_nil
+
+      # Before rebuild, neither old.items nor the accepting first view was partially mutated.
+      proj_map[proj_target].members["beta"]?.should be_nil
+      old_entry.items.items.first.children.map(&.name).should eq ["alpha"]
+
+      rebuilt_proj = idx.def_map
+      rebuilt_spec = idx.def_map_for(spec_id)
+      rebuilt_proj.should_not be proj_map
+      rebuilt_spec.should_not be spec_map
+      idx.rebuilds.should eq rebuilds + 2
+
+      rebuilt_proj[rebuilt_proj.lookup_path("Target").not_nil!].members["beta"].size.should eq 1
+      sp_target = rebuilt_spec.lookup_path("Target").not_nil!
+      rebuilt_spec[sp_target].members["beta"].size.should eq 1
+      rebuilt_spec[sp_target].members["tracked_beta"].size.should eq 1
+    end
+  end
 end
