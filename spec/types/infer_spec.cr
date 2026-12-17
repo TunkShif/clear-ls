@@ -1661,3 +1661,48 @@ describe "Types::Infer over {% if %} branches" do
     type_of_local(r, "o").should eq "Int32"
   end
 end
+
+describe "Types::Infer parameter defaults" do
+  it "types and resolves calls inside parameter defaults" do
+    r = infer(<<-CR, line_of_def: 1)
+      class Client
+      end
+
+      module Dian
+        def self.steam_client : Client
+          Client.new
+        end
+      end
+
+      def build(s : String, len = s.size, client = Dian.steam_client)
+        s
+      end
+      CR
+    inf, body, _, table = r
+    type_of_expr(r, "Dian.steam_client").should eq "Client"
+    type_of_expr(r, "s.size").should eq "Int32"
+    call = body.exprs.find! { |e| e.kind.call? && e.name == "steam_client" }
+    res = inf.resolutions[call.id]
+    res.kind.should eq Types::ResolutionKind::Unique
+    res.candidates.map(&.item.name).should eq ["steam_client"]
+    # Default values do not pollute the method's return type.
+    table.to_s(inf.return_type).should eq "String"
+  end
+
+  it "keeps later defaults and the body reachable when a default raises" do
+    r = infer(<<-CR, line_of_def: 1)
+      module Dian
+        def self.value : Int32
+          42
+        end
+      end
+
+      def f(a = raise("missing"), b = Dian.value)
+        x = 1
+        x
+      end
+      CR
+    inf, _, _, table = r
+    type_of_expr(r, "Dian.value").should eq "Int32"
+    type_of_local(r, "x").should eq "Int32"
+    table.to_s(inf.return_type).should eq "Int32"

@@ -37,7 +37,7 @@ module ClearLS::HIR
         root = lower(node)
         return Body.new(node.range, add(ExprKind::Seq, node.range, children: [root]), @exprs, @bindings, @scopes)
       end
-      lower_params(node.field(Syntax::Field::Params), BindingKind::Param)
+      defaults = lower_params(node.field(Syntax::Field::Params), BindingKind::Param)
       root = if body = node.field(Syntax::Field::Body)
                lower(body)
              else
@@ -51,7 +51,7 @@ module ClearLS::HIR
       unless extra.empty?
         root = add(ExprKind::Begin, node.range, children: [root] + extra)
       end
-      Body.new(node.range, root, @exprs, @bindings, @scopes)
+      Body.new(node.range, root, @exprs, @bindings, @scopes, defaults)
     end
 
     # -- dispatch -------------------------------------------------------------
@@ -613,11 +613,12 @@ module ClearLS::HIR
 
     # -- parameters -----------------------------------------------------------
 
-    private def lower_params(list : Syntax::Node?, kind : BindingKind) : Nil
-      return unless list
+    private def lower_params(list : Syntax::Node?, kind : BindingKind) : Array(ExprId)
+      defaults = [] of ExprId
+      return defaults unless list
       list.named_children.each do |p|
         # Defaults see earlier params.
-        p.field(Syntax::Field::Default).try { |d| lower(d) }
+        p.field(Syntax::Field::Default).try { |d| defaults << lower(d) }
         name_node = p.field(Syntax::Field::Name)
         # Unpacked block params `|(a, b)|` arrive flattened by the grammar.
         next unless name_node
@@ -633,6 +634,7 @@ module ClearLS::HIR
           declare(text, bkind, p.range, name_node.range, p.field_text(Syntax::Field::Type))
         end
       end
+      defaults
     end
 
     # -- scopes and bindings ------------------------------------------------------

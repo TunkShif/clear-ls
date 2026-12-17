@@ -57,6 +57,18 @@ module ClearLS::Flow
     end
 
     def run : CFG
+      # Parameter defaults run conditionally when the caller omits the
+      # argument: each gets its own branch so a `raise` (NoReturn) in one
+      # default cannot make later defaults or the def body unreachable.
+      @body.param_defaults.each do |d|
+        def_b = new_block
+        after = new_block
+        goto(def_b, after)
+        @cur = def_b
+        lower(d)
+        goto(after)
+        @cur = after
+      end
       lower(@body.root)
       # The def's value: the body's last expression, joined with every
       # `return` (sources under `CFG#returns`).

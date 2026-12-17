@@ -12,9 +12,10 @@ module ClearLS::HIR
     getter exprs : Array(Expr)
     getter bindings : Array(Binding)
     getter scopes : Array(Scope)
+    getter param_defaults : Array(ExprId)
     @spans : Array({TextRange, ExprId})? = nil
 
-    def initialize(@range, @root, @exprs, @bindings, @scopes)
+    def initialize(@range, @root, @exprs, @bindings, @scopes, @param_defaults = [] of ExprId)
     end
 
     def expr(id : ExprId) : Expr

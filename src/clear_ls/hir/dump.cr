@@ -16,6 +16,10 @@ module ClearLS::HIR
         b.references.each { |r| io << ' ' << r.kind.to_s.downcase[0] << '@' << index.point(r.range.start) }
         io << '\n'
       end
+      body.param_defaults.each do |d|
+        io << "default:\n"
+        expr(body, d, index, 1, io)
+      end
       expr(body, body.root, index, 0, io)
     end
 
