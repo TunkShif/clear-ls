@@ -71,54 +71,65 @@ module ClearLS::LSP
       busy = Time::Span.zero
       files = warmup_files
       bodies = 0
-      files.each do |path|
-        return unless warmup_wait(gen)
-        uri = VFS.uri_for(path)
-        # Parse closed files transiently using VFS's stable disk revision so
-        # warm-up fills CallFacts and Summaries without pinning every
-        # workspace Syntax::Tree in VFS#@disk.
-        opened_state = @vfs.file?(uri)
-        state = opened_state || @vfs.read_transient(uri) || next
-        begin
-          # Own bodies, dropped after the file: the server's body cache would
-          # keep every file's HIR (~120 MB on Marten); a search re-lowers the
-          # bodies it needs (lowering is cheap, inference is what's cached).
-          file_bodies = IDE::Bodies.new(state)
-          idx = index_for(state.id)
-          typing = with_index(idx) { typing(state) }
-          # The file body as nil: offset 0 may be inside a leading def.
-          starts = [nil] of UInt32?
-          state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
-          complete = true
-          starts.each do |s|
-            return unless warmup_wait(gen)
-            if @vfs.revision_of(state.id) != state.revision
-              complete = false
-              break
-            end
-            t = Time.instant
-            case warmup_body(gen, idx, typing, state, file_bodies, s)
-            when .stale? then return
-            when .incomplete?
-              # The body used every slice; leave the file un-marked so
-              # `References` still inspects it instead of trusting partial facts.
-              complete = false
-            when .done?
-              busy += t.elapsed
-              bodies += 1
-            end
+      progress : ProgressHandle? = nil
+      begin
+        files.each_with_index do |path, file_idx|
+          return unless warmup_wait(gen)
+          if progress.nil?
+            progress = start_progress("Warming up workspace", "0/#{files.size} files", 0, await_create: true)
+            return unless gen == @warmup_generation && @state.initialized?
+          else
+            progress.report("#{file_idx}/#{files.size} files", (file_idx * 100) // files.size)
           end
-          if complete && @vfs.revision_of(state.id) == state.revision
-            typing.mark_call_facts_complete(state.id, state.revision)
+          uri = VFS.uri_for(path)
+          # Parse closed files transiently using VFS's stable disk revision so
+          # warm-up fills CallFacts and Summaries without pinning every
+          # workspace Syntax::Tree in VFS#@disk.
+          opened_state = @vfs.file?(uri)
+          state = opened_state || @vfs.read_transient(uri) || next
+          begin
+            # Own bodies, dropped after the file: the server's body cache would
+            # keep every file's HIR (~120 MB on Marten); a search re-lowers the
+            # bodies it needs (lowering is cheap, inference is what's cached).
+            file_bodies = IDE::Bodies.new(state)
+            idx = index_for(state.id)
+            typing = with_index(idx) { typing(state) }
+            # The file body as nil: offset 0 may be inside a leading def.
+            starts = [nil] of UInt32?
+            state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
+            complete = true
+            starts.each do |s|
+              return unless warmup_wait(gen)
+              if @vfs.revision_of(state.id) != state.revision
+                complete = false
+                break
+              end
+              t = Time.instant
+              case warmup_body(gen, idx, typing, state, file_bodies, s)
+              when .stale? then return
+              when .incomplete?
+                # The body used every slice; leave the file un-marked so
+                # `References` still inspects it instead of trusting partial facts.
+                complete = false
+              when .done?
+                busy += t.elapsed
+                bodies += 1
+              end
+            end
+            if complete && @vfs.revision_of(state.id) == state.revision
+              typing.mark_call_facts_complete(state.id, state.revision)
+            end
+          ensure
+            state.tree.dispose unless opened_state
           end
-        ensure
-          state.tree.dispose unless opened_state
         end
+        @warmup_bodies = bodies
+        @warmup_done = true
+        ClearLS::Memory.trim
+        Log.info { "warm-up: #{bodies} bodies in #{files.size} files, #{busy.total_milliseconds.round}ms busy, #{(Time.instant - started).total_milliseconds.round}ms total" }
+      ensure
+        progress.try(&.finish)
       end
-      @warmup_bodies = bodies
-      @warmup_done = true
-      ClearLS::Memory.trim
-      Log.info { "warm-up: #{bodies} bodies in #{files.size} files, #{busy.total_milliseconds.round}ms busy, #{(Time.instant - started).total_milliseconds.round}ms total" }
     end
 
     # What one call to `#warmup_body` did.

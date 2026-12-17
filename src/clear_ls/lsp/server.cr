@@ -2,6 +2,7 @@ require "log"
 require "./transport"
 require "./json_rpc"
 require "./job"
+require "./progress"
 require "./settings"
 require "../vfs"
 require "../version"
@@ -132,6 +133,9 @@ module ClearLS::LSP
       @exit_code || 1
     end
 
+    # Pending server-to-client request waiters (e.g. `window/workDoneProgress/create`).
+    @pending_requests = {} of RequestId => Channel(Bool)
+
     def dispatch(body : String) : Nil
       msg = begin
         Message.parse(body)
@@ -139,7 +143,12 @@ module ClearLS::LSP
         @transport.write(JsonRpc.error(nil, ex.code, ex.message || ""))
         return
       end
-      return if msg.response?
+      if msg.response?
+        if (id = msg.id) && (ch = @pending_requests.delete(id))
+          ch.send(msg.error.nil?)
+        end
+        return
+      end
       touch_activity unless msg.method == "clearLs/memoryStats" || msg.method == "clearLs/perfStats"
       canonicalize(msg)
 
@@ -301,10 +310,10 @@ module ClearLS::LSP
 
       case method
       when "initialize"          then initialize_request(params)
-      when "shutdown"            then stop_compiler; @indexes.each(&.flush_cache); @state = State::ShuttingDown; nil
+      when "shutdown"            then stop_compiler; @warmup_generation += 1; end_all_progress; @indexes.each(&.flush_cache); @state = State::ShuttingDown; nil
       when "clearLs/syntaxTree"  then syntax_tree(params)
       when "clearLs/expandMacro" then expand_macro(params)
-      when "clearLs/clearCache"  then clear_cache
+      when "clearLs/clearCache"  then clear_cache(params)
       when "clearLs/memoryStats" then memory_stats(params)
       when "clearLs/perfStats"   then perf_stats(params)
       else
@@ -422,11 +431,16 @@ module ClearLS::LSP
     # index (stdlib + workspace takes well under a second).
     @loaded = false
 
-    private def load_index : Nil
+    private def load_index(token : ProgressToken? = nil) : Nil
       return unless @indexes.empty?
       @loaded = true
-      @roots.each { |r| add_root(r) }
-      restore_facts
+      progress = start_progress("Indexing workspace", token: token, await_create: false)
+      begin
+        @roots.each { |r| add_root(r, progress) }
+        restore_facts
+      ensure
+        progress.try(&.finish)
+      end
     end
 
     # `workspace/didChangeWorkspaceFolders`: index the roots that appear
@@ -449,10 +463,17 @@ module ClearLS::LSP
       @roots = new_roots
       return unless @loaded # not indexed yet: `initialized` will
       gone.each { |r| remove_root(r) }
-      fresh.each do |r|
-        idx = add_root(r)
-        restore_facts(idx)
-        check_root(idx) if @checker
+      unless fresh.empty?
+        progress = start_progress("Indexing workspace", await_create: false)
+        begin
+          fresh.each do |r|
+            idx = add_root(r, progress)
+            restore_facts(idx)
+            check_root(idx) if @checker
+          end
+        ensure
+          progress.try(&.finish)
+        end
       end
       # Keep the indexes in root order (the primary one first).
       @indexes.sort_by! { |i| @roots.index(i.project.root) || @roots.size }
@@ -481,13 +502,15 @@ module ClearLS::LSP
 
     # Indexes one root. Library files another index has already parsed
     # are reused (`Index#seed`).
-    private def add_root(root : String) : Workspace::Index
+    private def add_root(root : String, progress : ProgressHandle? = nil) : Workspace::Index
       # Clients may name the folder through a symlink and its files by
       # real path (Neovim on macOS: `/var/...` vs `/private/var/...`).
       @vfs.claim(root)
       if (real = (File.realpath(root) rescue nil)) && real != root
         @vfs.alias_dir(real, root)
       end
+      prefix = @roots.size > 1 ? "#{File.basename(root)}: " : ""
+      on_file = progress ? ->(n : Int32) { progress.report("#{prefix}#{n} files") } : nil
       idx = nil.as(Workspace::Index?)
       elapsed = Time.measure do
         project = @project_factory.call(root)
@@ -501,11 +524,12 @@ module ClearLS::LSP
           i.seed = seed
         end
         workers = @index_workers
-        workers ? i.load(workers) : i.load
+        workers ? i.load(workers, on_file) : i.load(on_file: on_file)
         i.seed = nil
         @indexes << i
         # Open buffers may have arrived before indexing; they win.
         @vfs.snapshot.files.each { |f| i.update(f) if f.overlay? && indexes_touching(f.id).includes?(i) }
+        progress.try &.report("#{prefix}Building DefMap", force: true)
         i.def_map # build now rather than on the first request
         i.flush_expansion_cache
         idx = i
@@ -566,7 +590,7 @@ module ClearLS::LSP
 
     # `clearLs/clearCache`: drops every root's local cache and the global
     # packs they use, then re-indexes from source.
-    private def clear_cache
+    private def clear_cache(params : JSON::Any)
       raise ResponseError.new(ErrorCode::ServerNotInitialized, "workspace not indexed") if @indexes.empty?
       @indexes.each do |idx|
         idx.store.try do |st|
@@ -581,7 +605,7 @@ module ClearLS::LSP
       @last_index = nil
       @typings.clear
       @warned_capped_roots.clear
-      load_index
+      load_index(token: progress_token(params.as_h?.try(&.["workDoneToken"]?)))
       warmup_restart
       # This session's facts are current: keep them in the new index.
       unless @entry_facts.empty?
@@ -650,7 +674,7 @@ module ClearLS::LSP
                ""
              end
       msg = "clear-ls: declaration macro expansion hit #{detail} (#{stats}); some macro-generated declarations may be missing.#{hint}"
-      @transport.write(JsonRpc.notification("window/showMessage", {type: 2, message: msg}))
+      @transport.write(JsonRpc.notification("window/showMessage", MessageParams.new(2, msg)))
     end
 
     # -- text sync ----------------------------------------------------------

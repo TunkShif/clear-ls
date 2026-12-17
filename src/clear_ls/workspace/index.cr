@@ -724,14 +724,17 @@ module ClearLS::Workspace
     # require closure, on *workers* threads. A shared work queue: each
     # file's resolved requires are queued as soon as it is done, so workers
     # never wait for a whole round.
-    def load(workers : Int32 = default_workers) : Nil
+    def load(workers : Int32 = default_workers, on_file : (Int32 -> Nil)? = nil) : Nil
       start = Time.instant
       roots = [] of String
       walk = Time.measure { roots = @project.source_files }
       @project.prelude.try { |p| roots.unshift(p) }
       t = Time.instant
       count = 0
-      index_files(roots, workers, keep_open: true) { count += 1 }
+      index_files(roots, workers, keep_open: true) do
+        count += 1
+        on_file.try &.call(count)
+      end
       index = t.elapsed
       invalidate_maps
       trim = Time.measure { ClearLS::Memory.trim } # parse workers' freed trees (see Memory)

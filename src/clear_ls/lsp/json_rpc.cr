@@ -96,6 +96,17 @@ module ClearLS::LSP
       {jsonrpc: "2.0", id: id, method: method}.to_json
     end
 
+    def self.request(id : String, method : String, params) : String
+      JSON.build do |json|
+        json.object do
+          json.field "jsonrpc", "2.0"
+          json.field "id", id
+          json.field "method", method
+          json.field "params" { params.to_json(json) }
+        end
+      end
+    end
+
     def self.notification(method : String, params) : String
       JSON.build do |json|
         json.object do

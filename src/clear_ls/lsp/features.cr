@@ -110,63 +110,61 @@ module ClearLS::LSP
 
     # -- handlers -------------------------------------------------------------
 
-    private def document_symbol(params : JSON::Any)
+    private def document_symbol(params : JSON::Any) : Array(DocumentSymbol)
       state = document(params)
-      symbols = analysis(state).document_symbols
-      JSON.parse(JSON.build { |json| json.array { symbols.each { |s| symbol_json(s, state, json) } } })
+      analysis(state).document_symbols.map { |s| document_symbol_of(s, state) }
     end
 
-    private def symbol_json(s : IDE::SymbolInfo, state : FileState, json : JSON::Builder) : Nil
-      json.object do
-        json.field "name", s.name
-        json.field "detail", s.detail if s.detail
-        json.field "kind", SYMBOL_KINDS[s.kind]
-        json.field "range" { range_json(state, s.range).to_json(json) }
-        json.field "selectionRange" { range_json(state, s.selection_range).to_json(json) }
-        json.field "children" { json.array { s.children.each { |c| symbol_json(c, state, json) } } }
-      end
+    private def document_symbol_of(s : IDE::SymbolInfo, state : FileState) : DocumentSymbol
+      DocumentSymbol.new(
+        name: s.name,
+        kind: SYMBOL_KINDS[s.kind],
+        range: range_json(state, s.range),
+        selection_range: range_json(state, s.selection_range),
+        children: s.children.map { |c| document_symbol_of(c, state) },
+        detail: s.detail,
+      )
     end
 
-    private def workspace_symbol(params : JSON::Any)
+    private def workspace_symbol(params : JSON::Any) : Array(WorkspaceSymbol)
       query = params["query"]?.try(&.as_s) || ""
       IDE::Analysis.workspace_symbols(@indexes, query).compact_map do |s|
         loc = location_json(s.location) || next
-        {name: s.name, kind: SYMBOL_KINDS[s.kind], containerName: s.container, location: loc}
+        WorkspaceSymbol.new(s.name, SYMBOL_KINDS[s.kind], s.container, loc)
       end
     end
 
-    private def folding_range(params : JSON::Any)
+    private def folding_range(params : JSON::Any) : Array(FoldingRange)
       analysis(document(params)).folding_ranges.map do |f|
-        f.comment ? {startLine: f.start_line, endLine: f.end_line, kind: "comment"} : {startLine: f.start_line, endLine: f.end_line, kind: nil}
+        FoldingRange.new(f.start_line, f.end_line, f.comment ? "comment" : nil)
       end
     end
 
-    private def selection_range(params : JSON::Any)
+    private def selection_range(params : JSON::Any) : Array(SelectionRange)
       state = document(params)
       a = analysis(state)
       params["positions"].as_a.map do |pos|
         ranges = a.selection_ranges(offset(state, pos))
         # Build the linked list outermost-first.
-        result = nil.as(JSON::Any?)
+        result = nil.as(SelectionRange?)
         ranges.reverse_each do |r|
-          obj = {"range" => JSON.parse(range_json(state, r).to_json)} of String => JSON::Any
-          obj["parent"] = result if result
-          result = JSON::Any.new(obj)
+          result = SelectionRange.new(range_json(state, r), result)
         end
-        result || JSON.parse({range: range_json(state, TextRange.empty(offset(state, pos)))}.to_json)
+        result || SelectionRange.new(range_json(state, TextRange.empty(offset(state, pos))))
       end
     end
 
-    private def definition(params : JSON::Any)
+    private def definition(params : JSON::Any) : Array(Location)
       state = document(params)
       off = offset(state, params["position"])
       a = analysis(state)
       paths = a.require_definitions(off)
       unless paths.empty?
-        return paths.map { |path| {uri: @vfs.client_uri(VFS.uri_for(path)), range: {start: {line: 0, character: 0}, end: {line: 0, character: 0}}} }
+        zero = Position.new(0_u32, 0_u32)
+        return paths.map { |path| Location.new(@vfs.client_uri(VFS.uri_for(path)), Range.new(zero, zero)) }
       end
       if r = locals(state).definition(off)
-        return [{uri: @vfs.client_uri(state.id), range: range_json(state, r)}]
+        return [Location.new(@vfs.client_uri(state.id), range_json(state, r))]
       end
       ivars = type_info(state).ivar_definitions(off)
       unless ivars.empty?
@@ -179,7 +177,7 @@ module ClearLS::LSP
       a.definition(off).compact_map { |loc| location_json(loc) }
     end
 
-    private def hover(params : JSON::Any)
+    private def hover(params : JSON::Any) : Hover?
       state = document(params)
       off = offset(state, params["position"])
       ti = type_info(state)
@@ -188,30 +186,30 @@ module ClearLS::LSP
       # or accessor name.
       if hit = ti.const_hover(off, analysis(state))
         md, r = hit
-        return {contents: {kind: "markdown", value: md}, range: range_json(state, r)}
+        return Hover.new(MarkupContent.new(md), range_json(state, r))
       end
       # The name in `property name = "x"` lowers to a class-body local:
       # the accessor wins.
       if hit = ti.accessor_macro_hover(off)
         md, r = hit
-        return {contents: {kind: "markdown", value: md}, range: range_json(state, r)}
+        return Hover.new(MarkupContent.new(md), range_json(state, r))
       end
       if hit = ti.local_hover(off)
         md, r = hit
-        return {contents: {kind: "markdown", value: md}, range: range_json(state, r)}
+        return Hover.new(MarkupContent.new(md), range_json(state, r))
       end
       if hit = ti.var_hover(off) || ti.self_hover(off) || ti.def_hover(off) || ti.c_decl_hover(off) || ti.decl_param_hover(off) || ti.literal_hover(off) || ti.key_or_op_hover(off) || ti.method_hover(off)
         md, r = hit
-        return {contents: {kind: "markdown", value: md}, range: range_json(state, r)}
+        return Hover.new(MarkupContent.new(md), range_json(state, r))
       end
       info = analysis(state).hover(off) || return nil
-      {contents: {kind: "markdown", value: info.markdown}, range: range_json(state, info.range)}
+      Hover.new(MarkupContent.new(info.markdown), range_json(state, info.range))
     end
 
-    private def document_link(params : JSON::Any)
+    private def document_link(params : JSON::Any) : Array(DocumentLink)
       state = document(params)
       analysis(state).document_links.map do |l|
-        {range: range_json(state, l.range), target: @vfs.client_uri(VFS.uri_for(l.target))}
+        DocumentLink.new(range_json(state, l.range), @vfs.client_uri(VFS.uri_for(l.target)))
       end
     end
 
@@ -226,14 +224,14 @@ module ClearLS::LSP
     }
 
     # DocumentHighlightKind: 2 read, 3 write.
-    private def document_highlight(params : JSON::Any)
+    private def document_highlight(params : JSON::Any) : Array(DocumentHighlight)
       state = document(params)
       off = offset(state, params["position"])
       if tp = analysis(state).type_param_at(off)
-        return IDE::TypeParams.uses(state, tp, index.def_map_for(state.id)).map { |r| {range: range_json(state, r), kind: 2} }
+        return IDE::TypeParams.uses(state, tp, index.def_map_for(state.id)).map { |r| DocumentHighlight.new(range_json(state, r), 2) }
       end
       locals(state).highlights(off).map do |r|
-        {range: range_json(state, r.range), kind: r.kind.read? ? 2 : 3}
+        DocumentHighlight.new(range_json(state, r.range), r.kind.read? ? 2 : 3)
       end
     end
 
@@ -241,15 +239,15 @@ module ClearLS::LSP
     # workspace by identity (`IDE::References`). Possible references
     # (same name, unknown identity) only with
     # `initializationOptions.references.includePossible`.
-    private def references(params : JSON::Any)
+    private def references(params : JSON::Any) : Array(Location)
       state = document(params)
       off = offset(state, params["position"])
       include_decl = params.dig?("context", "includeDeclaration").try(&.as_bool) != false
       local = def_name_at?(state, off) ? [] of HIR::Reference : locals(state).references(off, include_decl)
       unless local.empty?
-        return local.map { |r| {uri: @vfs.client_uri(state.id), range: range_json(state, r.range)} }
+        return local.map { |r| Location.new(@vfs.client_uri(state.id), range_json(state, r.range)) }
       end
-      refs = workspace_references(state, off) || return [] of Nil
+      refs = workspace_references(state, off) || return [] of Location
       refs.compact_map do |r|
         next if r.declaration && !include_decl
         next unless r.exact || include_possible?
@@ -295,22 +293,22 @@ module ClearLS::LSP
       end
     end
 
-    private def prepare_rename(params : JSON::Any)
+    private def prepare_rename(params : JSON::Any) : PrepareRenameResult
       state = document(params)
       off = offset(state, params["position"])
       if !def_name_at?(state, off) && (hit = locals(state).prepare_rename(off))
         r, name = hit
-        return {range: range_json(state, r), placeholder: name}
+        return PrepareRenameResult.new(range_json(state, r), name)
       end
       plan = rename_plan(state, off, nil, search: false)
       if err = plan.error
         raise ResponseError.new(ErrorCode::InvalidRequest, err)
       end
       r = plan.range || raise ResponseError.new(ErrorCode::InvalidRequest, "nothing to rename here")
-      {range: range_json(state, r), placeholder: state.text.byte_slice(r.start, r.size)}
+      PrepareRenameResult.new(range_json(state, r), state.text.byte_slice(r.start, r.size))
     end
 
-    private def rename(params : JSON::Any)
+    private def rename(params : JSON::Any) : WorkspaceEdit
       state = document(params)
       off = offset(state, params["position"])
       new_name = params["newName"].as_s
@@ -320,18 +318,18 @@ module ClearLS::LSP
         end
         edits = locals(state).rename(off, new_name) ||
                 raise ResponseError.new(ErrorCode::InvalidRequest, "cannot rename this symbol")
-        return {changes: {@vfs.client_uri(state.id) => edits.map { |(r, t)| {range: range_json(state, r), newText: t} }}}
+        return WorkspaceEdit.new({@vfs.client_uri(state.id) => edits.map { |(r, t)| TextEdit.new(range_json(state, r), t) }})
       end
       plan = rename_plan(state, off, new_name)
       if err = plan.error
         raise ResponseError.new(ErrorCode::InvalidRequest, err)
       end
-      changes = {} of String => Array(NamedTuple(range: NamedTuple(start: NamedTuple(line: UInt32, character: UInt32), end: NamedTuple(line: UInt32, character: UInt32)), newText: String))
+      changes = {} of String => Array(TextEdit)
       plan.edits.not_nil!.each do |r|
         loc = location_json(IDE::Location.new(r.file, r.range)) || next
-        (changes[loc[:uri]] ||= [] of NamedTuple(range: NamedTuple(start: NamedTuple(line: UInt32, character: UInt32), end: NamedTuple(line: UInt32, character: UInt32)), newText: String)) << {range: loc[:range], newText: new_name}
+        (changes[loc.uri] ||= [] of TextEdit) << TextEdit.new(loc.range, new_name)
       end
-      {changes: changes}
+      WorkspaceEdit.new(changes)
     end
 
     private def def_name_at?(state : FileState, off : UInt32) : Bool
@@ -346,7 +344,7 @@ module ClearLS::LSP
       raise ResponseError.new(ErrorCode::RequestFailed, ex.message || "too many candidate files")
     end
 
-    private def semantic_tokens(params : JSON::Any, range : JSON::Any?)
+    private def semantic_tokens(params : JSON::Any, range : JSON::Any?) : SemanticTokens
       state = document(params)
       byte_range = range.try do |r|
         TextRange.new(offset(state, r["start"]), offset(state, r["end"]))
@@ -354,7 +352,7 @@ module ClearLS::LSP
       stdlib = index.project.stdlib_dir
       is_std = ->(f : FileId) { !!stdlib && (VFS.path_for(@vfs.uri(f)) || "").starts_with?(stdlib.not_nil!) }
       tokens = IDE::SemanticTokens.new(state, bodies(state), index.def_map_for(state.id), is_std).tokens(byte_range)
-      {data: IDE::SemanticTokens.encode(tokens, state.line_index, @encoding)}
+      SemanticTokens.new(IDE::SemanticTokens.encode(tokens, state.line_index, @encoding))
     end
 
     COMPLETION_KINDS = {
@@ -365,7 +363,7 @@ module ClearLS::LSP
       IDE::CompletionKind::Macro => 3, IDE::CompletionKind::File => 17, IDE::CompletionKind::Annotation => 8,
     }
 
-    private def completion(params : JSON::Any)
+    private def completion(params : JSON::Any) : CompletionList
       state = document(params)
       off = offset(state, params["position"])
       opts = IDE::CompletionOptions.new(snippets: snippet_support?, setter_snippets: @settings.bool("completion.setterSnippets"),
@@ -375,28 +373,28 @@ module ClearLS::LSP
         control_flow_snippets: @settings.bool("completion.controlFlowSnippets"))
       trigger = params.dig?("context", "triggerCharacter").try(&.as_s?)
       items = IDE::Completion.new(state, index, typing(state), opts).complete(off, trigger)
-      {
-        isIncomplete: items.size >= IDE::Completion::MAX_ITEMS,
-        items:        items.map { |i| completion_item_json(state, i) },
-      }
+      CompletionList.new(
+        is_incomplete: items.size >= IDE::Completion::MAX_ITEMS,
+        items: items.map { |i| completion_item_json(state, i) },
+      )
     end
 
     # Optional fields are omitted, not `null`: clients index them
     # (Neovim's `vim.lsp.completion` fails on `"textEdit": null`).
-    private def completion_item_json(state : FileState, i : IDE::CompletionItem) : JSON::Any
-      h = {"label" => JSON::Any.new(i.label), "kind" => JSON::Any.new(COMPLETION_KINDS[i.kind].to_i64)} of String => JSON::Any
-      i.detail.try { |d| h["detail"] = JSON::Any.new(d) }
-      i.documentation.try { |d| h["documentation"] = JSON.parse({kind: "markdown", value: d}.to_json) }
-      i.sort_text.try { |t| h["sortText"] = JSON::Any.new(t) }
-      i.filter_text.try { |t| h["filterText"] = JSON::Any.new(t) }
-      if r = i.edit_range
-        h["textEdit"] = JSON.parse({range: range_json(state, r), newText: i.insert_text || i.label}.to_json)
-      elsif t = i.insert_text
-        h["insertText"] = JSON::Any.new(t)
-      end
-      h["insertTextFormat"] = JSON::Any.new(2_i64) if i.snippet
-      h["insertTextMode"] = JSON::Any.new(2_i64) if i.adjust_indent && adjust_indentation_support?
-      JSON::Any.new(h)
+    private def completion_item_json(state : FileState, i : IDE::CompletionItem) : CompletionItem
+      text_edit = i.edit_range.try { |r| TextEdit.new(range_json(state, r), i.insert_text || i.label) }
+      CompletionItem.new(
+        label: i.label,
+        kind: COMPLETION_KINDS[i.kind],
+        detail: i.detail,
+        documentation: i.documentation.try { |d| MarkupContent.new(d) },
+        sort_text: i.sort_text,
+        filter_text: i.filter_text,
+        text_edit: text_edit,
+        insert_text: text_edit ? nil : i.insert_text,
+        insert_text_format: i.snippet ? 2 : nil,
+        insert_text_mode: (i.adjust_indent && adjust_indentation_support?) ? 2 : nil,
+      )
     end
 
     # `insertTextMode: adjustIndentation` (2) is the LSP default for
@@ -441,27 +439,27 @@ module ClearLS::LSP
       item ? [call_item_json(item, index.def_map_for(state.id))].compact : nil
     end
 
-    private def outgoing_calls(params : JSON::Any)
+    private def outgoing_calls(params : JSON::Any) : Array(CallHierarchyOutgoingCall)
       data = params["item"]["data"]?
       uri = params["item"]["uri"].as_s
-      state = @vfs.file?(uri) || @vfs.load(uri) || return [] of Nil
+      state = @vfs.file?(uri) || @vfs.load(uri) || return [] of CallHierarchyOutgoingCall
       start = data.try(&.["start"]?.try(&.as_i64.to_u32)) || offset(state, params["item"]["selectionRange"]["start"])
       nav = navigation(state)
-      item = nav.call_item_at(start + 1) || return [] of Nil
+      item = nav.call_item_at(start + 1) || return [] of CallHierarchyOutgoingCall
       nav.outgoing_calls(item).compact_map do |c|
         to = call_item_json(c.target, index.def_map_for(state.id)) || next
-        {to: to, fromRanges: c.ranges.map { |r| range_json(state, r) }}
+        CallHierarchyOutgoingCall.new(to, c.ranges.map { |r| range_json(state, r) })
       end
     end
 
     # Callers of the def in *item*: exact references grouped by the def
     # (or file body) that contains them.
-    private def incoming_calls(params : JSON::Any)
+    private def incoming_calls(params : JSON::Any) : Array(CallHierarchyIncomingCall)
       data = params["item"]["data"]?
       uri = params["item"]["uri"].as_s
-      state = @vfs.file?(uri) || @vfs.load(uri) || return [] of Nil
+      state = @vfs.file?(uri) || @vfs.load(uri) || return [] of CallHierarchyIncomingCall
       start = data.try(&.["start"]?.try(&.as_i64.to_u32)) || offset(state, params["item"]["selectionRange"]["start"])
-      item = navigation(state).call_item_at(start + 1) || return [] of Nil
+      item = navigation(state).call_item_at(start + 1) || return [] of CallHierarchyIncomingCall
       finder = references_finder
       target = IDE::MethodTarget.new(item.site.item.name, [item.site], item.owner)
       groups = {} of {FileId, UInt32} => {IDE::CallItem?, FileState, Array(TextRange)}
@@ -486,27 +484,27 @@ module ClearLS::LSP
                  file_item_json(st)
                end
         from || next
-        {from: from, fromRanges: ranges.map { |r| range_json(st, r) }}
+        CallHierarchyIncomingCall.new(from, ranges.map { |r| range_json(st, r) })
       end
     end
 
     # Top-level code of a file as a call hierarchy item.
-    private def file_item_json(state : FileState)
+    private def file_item_json(state : FileState) : CallHierarchyItem
       path = VFS.path_for(state.uri) || state.uri
-      {
-        name:           File.basename(path),
-        kind:           1, # File
-        detail:         "top level",
-        uri:            @vfs.client_uri(state.id),
-        range:          range_json(state, TextRange.new(0_u32, state.text.bytesize.to_u32)),
-        selectionRange: range_json(state, TextRange.new(0_u32, 0_u32)),
-        data:           {start: -1},
-      }
+      CallHierarchyItem.new(
+        name: File.basename(path),
+        kind: 1, # File
+        detail: "top level",
+        uri: @vfs.client_uri(state.id),
+        range: range_json(state, TextRange.new(0_u32, state.text.bytesize.to_u32)),
+        selection_range: range_json(state, TextRange.new(0_u32, 0_u32)),
+        data: CallHierarchyItemData.new(-1_i64),
+      )
     end
 
     # -- type hierarchy -----------------------------------------------------------
 
-    private def prepare_type_hierarchy(params : JSON::Any)
+    private def prepare_type_hierarchy(params : JSON::Any) : Array(TypeHierarchyItem)?
       state = document(params)
       off = offset(state, params["position"])
       target = references_finder.target_at(IDE::References::Context.new(state, bodies(state), typing(state)), off)
@@ -516,11 +514,11 @@ module ClearLS::LSP
       [type_item_json(map, id, state.id)].compact
     end
 
-    private def type_hierarchy(params : JSON::Any, super is_super : Bool)
+    private def type_hierarchy(params : JSON::Any, super is_super : Bool) : Array(TypeHierarchyItem)
       data = params["item"]["data"]
       file = FileId.new(data["file"].as_i.to_u32)
       map = index.def_map_for(file)
-      id = map.lookup_path("::" + data["name"].as_s) || return [] of Nil
+      id = map.lookup_path("::" + data["name"].as_s) || return [] of TypeHierarchyItem
       related = if is_super
                   (map.includes(id) + [map.superclass(id)].compact).uniq
                 else
@@ -537,69 +535,70 @@ module ClearLS::LSP
 
     # *view_file*: a file of the program the type is seen from (items of
     # one hierarchy all come from that view's DefMap).
-    private def type_item_json(map : Semantics::DefMap, id : Semantics::TypeId, view_file : FileId)
+    private def type_item_json(map : Semantics::DefMap, id : Semantics::TypeId, view_file : FileId) : TypeHierarchyItem?
       info = map[id]
       sites = info.declaration_sites
       site = sites.first? || return nil
       loc = location_json(IDE::Location.new(site.file, site.item.name_range)) || return nil
       whole = location_json(IDE::Location.new(site.file, site.item.range)) || return nil
-      {
-        name:           info.full_name,
-        kind:           TYPE_SYMBOL_KINDS[info.kind]? || 5,
-        detail:         sites.size > 1 ? "#{sites.size} declarations" : nil,
-        uri:            loc[:uri],
-        range:          whole[:range],
-        selectionRange: loc[:range],
-        data:           {name: info.full_name, file: view_file.value},
-      }
+      TypeHierarchyItem.new(
+        name: info.full_name,
+        kind: TYPE_SYMBOL_KINDS[info.kind]? || 5,
+        detail: sites.size > 1 ? "#{sites.size} declarations" : nil,
+        uri: loc.uri,
+        range: whole.range,
+        selection_range: loc.range,
+        data: TypeHierarchyItemData.new(info.full_name, view_file.value),
+      )
     end
 
     # *map*: the DefMap the item's owner TypeId comes from.
-    private def call_item_json(item : IDE::CallItem, map : Semantics::DefMap)
+    private def call_item_json(item : IDE::CallItem, map : Semantics::DefMap) : CallHierarchyItem?
       uri = @vfs.client_uri(item.site.file)
       state = @vfs.file?(@vfs.uri(item.site.file)) || @vfs.load(@vfs.uri(item.site.file)) || return nil
       it = item.site.item
       owner = map[item.owner].full_name
-      {
-        name:           it.name,
-        kind:           6, # Method
-        detail:         owner.empty? ? it.signature.to_s : "#{owner}#{it.signature.try(&.receiver) ? "." : "#"}#{it.name}#{it.signature}",
-        uri:            uri,
-        range:          range_json(state, it.range),
-        selectionRange: range_json(state, it.name_range),
-        data:           {start: it.range.start},
-      }
+      CallHierarchyItem.new(
+        name: it.name,
+        kind: 6, # Method
+        detail: owner.empty? ? it.signature.to_s : "#{owner}#{it.signature.try(&.receiver) ? "." : "#"}#{it.name}#{it.signature}",
+        uri: uri,
+        range: range_json(state, it.range),
+        selection_range: range_json(state, it.name_range),
+        data: CallHierarchyItemData.new(it.range.start.to_i64),
+      )
     end
 
-    private def signature_help(params : JSON::Any)
+    private def signature_help(params : JSON::Any) : SignatureHelp?
       state = document(params)
       off = offset(state, params["position"])
       res = IDE::SignatureHelp.new(state, typing(state)).help(off) || return nil
-      {
-        signatures: res.signatures.map do |s|
-          {
-            label:           s.label,
-            documentation:   s.documentation.try { |d| {kind: "markdown", value: d} },
-            parameters:      s.parameters.map { |p| {label: [p.label[0], p.label[1]]} },
-            activeParameter: s.active_parameter,
-          }
-        end,
-        activeSignature: res.active_signature,
-        activeParameter: res.signatures[res.active_signature]?.try(&.active_parameter),
-      }
+      sigs = res.signatures.map do |s|
+        SignatureInformation.new(
+          label: s.label,
+          parameters: s.parameters.map { |p| ParameterInformation.new({p.label[0], p.label[1]}) },
+          documentation: s.documentation.try { |d| MarkupContent.new(d) },
+          active_parameter: s.active_parameter,
+        )
+      end
+      SignatureHelp.new(
+        signatures: sigs,
+        active_signature: res.active_signature,
+        active_parameter: res.signatures[res.active_signature]?.try(&.active_parameter),
+      )
     end
 
-    private def inlay_hint(params : JSON::Any)
+    private def inlay_hint(params : JSON::Any) : Array(InlayHint)
       state = document(params)
       r = params["range"]
       range = TextRange.new(offset(state, r["start"]), offset(state, r["end"]))
-      return [] of Nil unless @settings.bool("inlayHints.enabled")
+      return [] of InlayHint unless @settings.bool("inlayHints.enabled")
       kinds = IDE::InlayHintKinds.new(@settings.bool("inlayHints.locals"), @settings.bool("inlayHints.blockParams"),
         @settings.bool("inlayHints.returnTypes"), @settings.bool("inlayHints.aliases"), @settings.bool("inlayHints.ivars"),
         @settings.int("inlayHints.maxTypeLength").clamp(0_i64, Int32::MAX.to_i64).to_i32)
       type_info(state).inlay_hints(range, kinds).map do |h|
         p = state.line_index.position(h.offset, @encoding)
-        {position: {line: p.line, character: p.column}, label: h.label, kind: 1, paddingLeft: false}
+        InlayHint.new(Position.new(p.line, p.column), h.label)
       end
     end
 
@@ -671,20 +670,20 @@ module ClearLS::LSP
       state.line_index.offset(position(pos), @encoding)
     end
 
-    private def range_json(state : FileState, r : TextRange)
+    private def range_json(state : FileState, r : TextRange) : Range
       range_json(state.line_index, r)
     end
 
-    private def range_json(index : LineIndex, r : TextRange)
+    private def range_json(index : LineIndex, r : TextRange) : Range
       a = index.position(r.start, @encoding)
       b = index.position(r.end, @encoding)
-      {start: {line: a.line, character: a.column}, end: {line: b.line, character: b.column}}
+      Range.new(Position.new(a.line, a.column), Position.new(b.line, b.column))
     end
 
     # Converts using the target file's text: open buffer, else disk.
-    private def location_json(loc : IDE::Location)
+    private def location_json(loc : IDE::Location) : Location?
       index = @vfs.line_index_for(loc.file) || return nil
-      {uri: @vfs.client_uri(loc.file), range: range_json(index, loc.range)}
+      Location.new(@vfs.client_uri(loc.file), range_json(index, loc.range))
     end
   end
 end

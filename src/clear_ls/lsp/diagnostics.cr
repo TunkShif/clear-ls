@@ -78,12 +78,50 @@ module ClearLS::LSP
       checker = Compiler::Checker.new(->(entry : String) { toolchain_in(compile_dir(entry)) },
         ->(file : String, problems : Array(Compiler::Problem)) { publish_problems(file, problems) })
       checker.debounce = @settings.int("compiler.debounceMs").milliseconds
+      checker.on_start = ->(entry : String) { check_progress_start(entry) }
+      checker.on_finish = ->(entry : String) { check_progress_finish(entry) }
       if @settings.bool("compiler.facts")
         checker.extra_sources_for = ->(entry : String) { [exporter_for(compile_dir(entry))] }
         checker.on_result = ->(entry : String, result : Compiler::Job::Result) { import_facts(entry, result) }
       end
       @checker = checker
       @indexes.each { |idx| check_root(idx) }
+    end
+
+    @checking_entries = Set(String).new
+    @check_progress : ProgressHandle? = nil
+
+    private def check_progress_label : String
+      @checking_entries.size == 1 ? File.basename(@checking_entries.first) : "#{@checking_entries.size} targets"
+    end
+
+    private def check_progress_start(entry : String) : Nil
+      @checking_entries << entry
+      label = check_progress_label
+      if handle = @check_progress
+        handle.report(label, force: true)
+        return
+      end
+      handle = start_progress("Checking project", label, await_create: true) || return
+      if @checking_entries.empty?
+        handle.finish
+      elsif existing = @check_progress
+        handle.finish
+        existing.report(check_progress_label, force: true)
+      else
+        @check_progress = handle
+        handle.report(check_progress_label, force: true)
+      end
+    end
+
+    private def check_progress_finish(entry : String) : Nil
+      @checking_entries.delete(entry)
+      if @checking_entries.empty?
+        @check_progress.try(&.finish)
+        @check_progress = nil
+      else
+        @check_progress.try &.report(check_progress_label, force: true)
+      end
     end
 
     # Checks the programs of a newly indexed root.
@@ -108,6 +146,9 @@ module ClearLS::LSP
 
     private def stop_compiler : Nil
       @checker.try(&.stop)
+      @checking_entries.clear
+      @check_progress.try(&.finish)
+      @check_progress = nil
       @stdlib_exports.each_value(&.cancel)
       @exporter_files.each_value { |f| File.delete?(f) }
       @exporter_files.clear
@@ -155,19 +196,24 @@ module ClearLS::LSP
         export = @stdlib_exports[key] = Compiler::StdlibExport.new(toolchain_in(idx.project.root).crystal, idx.project.stdlib_dir.not_nil!)
         target = idx.project.target_triple
         spawn(name: "clear-ls-stdlib-facts") do
-          facts = export.run || next
-          @stdlib_facts[key] = facts
-          written = false
-          @indexes.each do |i|
-            next unless stdlib_facts_key(i) == key
-            if !written && (store = i.store)
-              store.write_stdlib_facts(target, facts)
-              written = true
+          progress = start_progress("Exporting stdlib facts", await_create: true)
+          begin
+            facts = export.run || next
+            @stdlib_facts[key] = facts
+            written = false
+            @indexes.each do |i|
+              next unless stdlib_facts_key(i) == key
+              if !written && (store = i.store)
+                store.write_stdlib_facts(target, facts)
+                written = true
+              end
+              i.stdlib_facts = facts
             end
-            i.stdlib_facts = facts
+          rescue ex
+            Log.error(exception: ex) { "stdlib facts export failed" }
+          ensure
+            progress.try(&.finish)
           end
-        rescue ex
-          Log.error(exception: ex) { "stdlib facts export failed" }
         end
       end
     end
@@ -403,28 +449,27 @@ module ClearLS::LSP
       uri = @vfs.client_uri(VFS.uri_for(file))
       key = File.realpath(file) rescue file
       if (old = @published_uris[key]?) && old != uri
-        @transport.write(JsonRpc.notification("textDocument/publishDiagnostics", {uri: old, diagnostics: [] of String}))
+        @transport.write(JsonRpc.notification("textDocument/publishDiagnostics", PublishDiagnosticsParams.new(old, [] of Diagnostic)))
       end
       @published_uris[key] = uri
-      @transport.write(JsonRpc.notification("textDocument/publishDiagnostics",
-        {uri: uri, diagnostics: diagnostics}))
+      @transport.write(JsonRpc.notification("textDocument/publishDiagnostics", PublishDiagnosticsParams.new(uri, diagnostics)))
     rescue ex
       Log.error(exception: ex) { "publishing diagnostics for #{file} failed" }
     end
 
-    private def diagnostic_json(p : Compiler::Problem, lines : LineIndex)
+    private def diagnostic_json(p : Compiler::Problem, lines : LineIndex) : Diagnostic
       related = p.trace.compact_map do |f|
         next if f.message == Compiler::Output::MACRO_FRAME && f.file == p.file && f.line == p.frame.line
         index = f.file == p.file ? lines : (File.file?(f.file) ? LineIndex.new(File.read(f.file)) : next)
-        {location: {uri: @vfs.client_uri(VFS.uri_for(f.file)), range: frame_range(f, index)}, message: f.message}
+        DiagnosticRelatedInformation.new(Location.new(@vfs.client_uri(VFS.uri_for(f.file)), frame_range(f, index)), f.message)
       end
-      {
-        range:              frame_range(p.frame, lines),
-        severity:           p.severity.error? ? 1 : 2,
-        source:             "crystal",
-        message:            p.message,
-        relatedInformation: related,
-      }
+      Diagnostic.new(
+        range: frame_range(p.frame, lines),
+        severity: p.severity.error? ? 1 : 2,
+        source: "crystal",
+        message: p.message,
+        related_information: related,
+      )
     end
 
     # Compiler columns count codepoints (UTF-32 units). A zero or missing

@@ -4,19 +4,19 @@ module ClearLS::LSP
   # `textDocument/formatting` and `textDocument/rangeFormatting` through
   # `crystal tool format -`.
   class Server
-    private def formatting(params : JSON::Any)
+    private def formatting(params : JSON::Any) : Array(TextEdit)?
       state = document(params)
       text = state.text
       formatted = format_text(state) || return nil
-      edit = minimal_edit(text, formatted) || return [] of Nil
+      edit = minimal_edit(text, formatted) || return [] of TextEdit
       range, new_text = edit
-      [{range: range_json(state, range), newText: new_text}]
+      [TextEdit.new(range_json(state, range), new_text)]
     end
 
     # The formatter has no range option and needs the whole source
     # (indentation, alignment): format the buffer, keep the hunks that
     # touch the requested lines (conform.nvim's approach).
-    private def range_formatting(params : JSON::Any)
+    private def range_formatting(params : JSON::Any) : Array(TextEdit)?
       state = document(params)
       text = state.text
       formatted = format_text(state) || return nil
@@ -30,7 +30,7 @@ module ClearLS::LSP
       a.each { |l| starts << starts.last + l.bytesize }
       Server.hunks_in_range(text, formatted, first, last).map do |h|
         range = TextRange.new(starts[h.old_start], starts[h.old_start + h.old_count])
-        {range: range_json(state, range), newText: h.new_text}
+        TextEdit.new(range_json(state, range), h.new_text)
       end
     end
 
@@ -188,7 +188,7 @@ module ClearLS::LSP
 
     # window/logMessage (type 1 error .. 4 log).
     private def notify_log(type : Int32, message : String) : Nil
-      @transport.write(JsonRpc.notification("window/logMessage", {type: type, message: message}))
+      @transport.write(JsonRpc.notification("window/logMessage", MessageParams.new(type, message)))
     end
   end
 end

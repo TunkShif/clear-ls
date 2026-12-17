@@ -28,6 +28,10 @@ module ClearLS::Compiler
     property flags : Array(String) = [] of String
     # Called with each completed job result (facts exporter output etc.).
     property on_result : Proc(String, Job::Result, Nil)? = nil
+    # Called when an entry's check subprocess actually starts (after debounce)
+    # and when it finishes (completed, cancelled, timed out, or failed).
+    property on_start : Proc(String, Nil)? = nil
+    property on_finish : Proc(String, Nil)? = nil
 
     @generation = Hash(String, Int32).new(0)
     @jobs = {} of String => Job
@@ -87,8 +91,11 @@ module ClearLS::Compiler
     end
 
     private def run(entry : String, gen : Int32) : Nil
+      started = false
       sleep @debounce
       return unless @generation[entry] == gen
+      started = true
+      @on_start.try &.call(entry)
       toolchain = @toolchain_for.call(entry)
       extra = @extra_sources_for.try(&.call(entry)) || @extra_sources
       job = toolchain.check(entry, extra, @flags)
@@ -110,6 +117,7 @@ module ClearLS::Compiler
     rescue ex
       Log.error(exception: ex) { "check #{entry} failed" }
     ensure
+      @on_finish.try &.call(entry) if started
       @running -= 1
     end
 
