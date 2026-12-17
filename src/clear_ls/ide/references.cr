@@ -530,7 +530,7 @@ module ClearLS::IDE
       info = map[owner_id]
       member_files = [] of FileId
       info.each_member_site { |s| member_files << s.file }
-      TypeParamTarget.new(hit.name, hit.role, hit.decl_file, hit.decl, info.full_name, info.sites, member_files.uniq)
+      TypeParamTarget.new(hit.name, hit.role, hit.decl_file, hit.decl, info.full_name, info.declaration_sites, member_files.uniq)
     end
 
     private def type_param_files(target : TypeParamTarget, word : String) : Array(FileId)

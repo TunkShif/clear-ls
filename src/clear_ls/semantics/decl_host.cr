@@ -636,7 +636,7 @@ module ClearLS::Semantics
       ids = if !all
               [id]
             elsif metaclass
-              superclass_chain(def_map, id)
+              def_map.superclass_chain(id)
             else
               def_map.ancestors(id)
             end
@@ -695,27 +695,7 @@ module ClearLS::Semantics
     # `def self.` along the superclass chain, plus instance methods of each
     # `extend` (including methods that module includes). Nearest first.
     private def self.class_method_named(def_map : DefMap, id : TypeId, name : String) : Array(Site)
-      sites = [] of Site
-      superclass_chain(def_map, id).each do |tid|
-        if ss = def_map[tid].members["self.#{name}"]?
-          ss.each { |s| sites << s if s.item.kind.def? }
-        end
-        def_map.extends(tid).reverse_each do |ext|
-          select_defs(def_map.lookup_member(ext, name)).each { |s| sites << s }
-        end
-      end
-      sites
-    end
-
-    private def self.superclass_chain(def_map : DefMap, id : TypeId) : Array(TypeId)
-      ids = [] of TypeId
-      seen = Set(TypeId).new
-      cur = id.as(TypeId?)
-      while cur && seen.add?(cur)
-        ids << cur
-        cur = def_map.superclass(cur)
-      end
-      ids
+      def_map.lookup_class_member(id, name).compact_map { |(s, _)| s if s.item.kind.def? }
     end
 
     private def self.collect_direct_methods(def_map : DefMap, id : TypeId, metaclass : Bool, sites : Array(Site)) : Nil

@@ -351,3 +351,55 @@ describe "accessor references and rename" do
     end
   end
 end
+
+describe "calls in parameter defaults" do
+  files = {
+    "shard.yml"        => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+    "src/app.cr"       => "require \"./dian\"\nrequire \"./bootstrap\"\n",
+    "src/dian.cr"      => <<-CR,
+      class SteamClient
+        def fetch : String
+          "ok"
+        end
+      end
+
+      module Dian
+        def self.steam_client : SteamClient
+          SteamClient.new
+        end
+      end
+      CR
+    "src/bootstrap.cr" => <<-CR,
+      class Bootstrap
+        def self.build(
+          steam_client = Dian.steam_client,
+        )
+          steam_client
+        end
+      end
+      CR
+  }
+
+  it "resolves definition, references, hover, and rename for class methods used in parameter defaults" do
+    with_client(files, PRELUDE_FILES) do |c|
+      # Go to definition on `Dian.steam_client` inside the parameter default.
+      defs = c.locations("textDocument/definition", "src/bootstrap.cr", "Dian.steam_client", 5, open: true)
+      defs.map { |l| "#{File.basename(l.path)}:#{l.line}:#{l.character}" }.should eq ["dian.cr:8:11"]
+
+      # Find references on `def self.steam_client` finds the default-arg call site.
+      refs(c, "src/dian.cr", "def self.steam_client", 9, decl: false).should eq ["bootstrap.cr:3:24"]
+      refs(c, "src/dian.cr", "def self.steam_client", 9, decl: true).should eq ["bootstrap.cr:3:24", "dian.cr:8:11"]
+
+      # Hover on `Dian.steam_client` inside the parameter default shows the method signature.
+      u = c.open("src/bootstrap.cr")
+      h = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/bootstrap.cr", "Dian.steam_client", 5)})
+      h["contents"]["value"].as_s.should contain "def Dian.steam_client() : SteamClient"
+
+      # Rename on `def self.steam_client` succeeds and updates both declaration and default-arg call site.
+      rename_edits(c, "src/dian.cr", "def self.steam_client", 9, "client").should eq [
+        "bootstrap.cr:3:24-36=client",
+        "dian.cr:8:11-23=client",
+      ]
+    end
+  end
+end

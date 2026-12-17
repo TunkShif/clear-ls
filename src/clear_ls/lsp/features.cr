@@ -539,13 +539,14 @@ module ClearLS::LSP
     # one hierarchy all come from that view's DefMap).
     private def type_item_json(map : Semantics::DefMap, id : Semantics::TypeId, view_file : FileId)
       info = map[id]
-      site = info.sites.first? || return nil
+      sites = info.declaration_sites
+      site = sites.first? || return nil
       loc = location_json(IDE::Location.new(site.file, site.item.name_range)) || return nil
       whole = location_json(IDE::Location.new(site.file, site.item.range)) || return nil
       {
         name:           info.full_name,
         kind:           TYPE_SYMBOL_KINDS[info.kind]? || 5,
-        detail:         info.sites.size > 1 ? "#{info.sites.size} declarations" : nil,
+        detail:         sites.size > 1 ? "#{sites.size} declarations" : nil,
         uri:            loc[:uri],
         range:          whole[:range],
         selectionRange: loc[:range],

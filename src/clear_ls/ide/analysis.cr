@@ -471,7 +471,8 @@ module ClearLS::IDE
       # is one more definition away).
       if map.shadowing_constant_owner(prefix, ns).nil? && (id = map.lookup_path_raw(prefix, ns))
         info = map[id]
-        sites = info.sites.empty? ? map[map.resolve_alias(id)].sites : info.sites
+        sites = info.declaration_sites
+        sites = map[map.resolve_alias(id)].declaration_sites if sites.empty?
         return [{full_name: info.full_name, sites: sites, range: range}]
       end
       # Constant member: `Foo::BAR` or plain `BAR` in scope.

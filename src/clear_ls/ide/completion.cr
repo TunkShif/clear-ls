@@ -448,11 +448,17 @@ module ClearLS::IDE
           if "new".starts_with?(prefix) && ctors.nil?
             ctors = Types::Constructors.of(map, owner).reject(&.private?)
           end
-          map.extends(owner).each do |ext|
-            map[ext].members.each do |key, sites|
-              next if key.starts_with?("self.") || !key.starts_with?(prefix)
-              defs = sites.select(&.item.kind.def?)
-              by_name[key] = {defs, 0} unless defs.empty? || by_name.has_key?(key)
+          map.superclass_chain(owner).each do |tid|
+            ext_depth = ancestors.index(tid) || ancestors.size
+            map.extends(tid).reverse_each do |ext|
+              map.ancestors(ext).each do |anc|
+                map[anc].members.each do |key, sites|
+                  next if key.starts_with?("self.") || !key.starts_with?(prefix)
+                  next if key == "initialize" || key == "new"
+                  defs = sites.select { |s| (s.item.kind.def? || (s.item.kind.macro? && !HOOK_MACROS.includes?(key))) && !s.item.visibility.private? }
+                  by_name[key] = {defs, ext_depth} unless defs.empty? || by_name.has_key?(key)
+                end
+              end
             end
           end
         end
@@ -583,9 +589,8 @@ module ClearLS::IDE
       if map[owner].kind.module? && (obj = map.lookup_path("::Object"))
         macro_owners << obj
       end
-      map.lookup_member(owner, "self.#{name}").any?(&.item.kind.def?) ||
+      map.lookup_class_member(owner, name).any? { |(s, _)| s.item.kind.def? || s.item.kind.macro? } ||
         macro_owners.any? { |o| map.lookup_member(o, name).any?(&.item.kind.macro?) } ||
-        map.extends(owner).any? { |e| !map.lookup_member(e, name).empty? } ||
         name == "new"
     end
 

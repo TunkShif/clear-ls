@@ -61,7 +61,7 @@ module ClearLS::Semantics
     # resolved lazily by `DefMap`.
     getter superclass_refs = [] of {String, Site}
     getter include_refs = [] of {String, Site}
-    getter extend_refs = [] of {String, Site}
+    getter extend_refs = [] of {String, Site, TypeId?}
     property? private_type = false
 
     def initialize(@id, @kind, @name, @full_name, @namespace)
@@ -74,6 +74,16 @@ module ClearLS::Semantics
     def doc : String?
       @sites.each { |s| (d = s.item.doc) && return d }
       nil
+    end
+
+    # Sites to show in user-facing navigation, hover, type hierarchy, and rename.
+    # Synthetic macro reopenings (e.g. `class ::{{ @type }}` from `macro finished`)
+    # are filtered out whenever real-source declarations exist; macro-only types
+    # fall back to deduplicated sites.
+    def declaration_sites : Array(Site)
+      real = @sites.select { |s| s.item.origin.source? || s.item.exact_source? }
+      return real unless real.empty?
+      @sites.uniq { |s| {s.file, s.item.name_range} }
     end
   end
 
@@ -206,8 +216,18 @@ module ClearLS::Semantics
     end
 
     # Appends an `extend` reference on *ns* and clears affected caches.
+    # Resolves *path* immediately in program order when possible so an
+    # unqualified `extend ClassMethods` emitted by a `macro included` hook is
+    # not later shadowed by a second included module's `ClassMethods`.
     def add_extend(ns : TypeId, path : String, site : Site) : Nil
-      self[ns].extend_refs << {path, site}
+      resolved = if path == "self"
+                   ns
+                 elsif ns == PROGRAM
+                   program_path(path)
+                 else
+                   lookup_path(path, ns)
+                 end
+      self[ns].extend_refs << {path, site, resolved}
       @ancestors_cache.clear
       @path_cache.clear
       @subtypes_index = nil
@@ -508,10 +528,23 @@ module ClearLS::Semantics
     # Extended modules; `extend self` resolves to the type itself.
     def extends(id : TypeId) : Array(TypeId)
       info = self[id]
-      info.extend_refs.compact_map do |(text, _)|
+      info.extend_refs.compact_map do |(text, _, resolved)|
+        next resolve_alias(resolved) if resolved
         next id if text == "self"
         id == PROGRAM ? program_path(text) : lookup_path(text, id)
       end.uniq
+    end
+
+    # *id* followed by its superclass chain, nearest first (excludes included modules).
+    def superclass_chain(id : TypeId) : Array(TypeId)
+      ids = [] of TypeId
+      seen = Set(TypeId).new
+      cur = id.as(TypeId?)
+      while cur && seen.add?(cur)
+        ids << cur
+        cur = superclass(cur)
+      end
+      ids
     end
 
     # Linearised ancestors, nearest first, starting with *id* itself:
@@ -622,6 +655,28 @@ module ClearLS::Semantics
       ancestors(id).each do |anc|
         if sites = self[anc].members[name]?
           result.concat(sites)
+        end
+      end
+      result
+    end
+
+    # Class-side members named *name* visible on *id*'s metaclass, nearest first,
+    # returning `{site, owner}`: `self.` members on each type in `superclass_chain(id)`,
+    # followed by instance members of each module `extend`ed on that type (last
+    # extended first) and that module's `ancestors`.
+    def lookup_class_member(id : TypeId, name : String) : Array({Site, TypeId})
+      result = [] of {Site, TypeId}
+      self_key = "self.#{name}"
+      superclass_chain(id).each do |tid|
+        if sites = self[tid].members[self_key]?
+          sites.each { |s| result << {s, tid} }
+        end
+        extends(tid).reverse_each do |ext|
+          ancestors(ext).each do |anc|
+            if sites = self[anc].members[name]?
+              sites.each { |s| result << {s, anc} }
+            end
+          end
         end
       end
       result

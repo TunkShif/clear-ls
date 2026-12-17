@@ -1706,3 +1706,54 @@ describe "Types::Infer parameter defaults" do
     type_of_expr(r, "Dian.value").should eq "Int32"
     type_of_local(r, "x").should eq "Int32"
     table.to_s(inf.return_type).should eq "Int32"
+  end
+end
+
+describe "Types::Infer inherited extend modules" do
+  it "resolves extended module methods inherited through superclasses with true owner namespace" do
+    r = infer(<<-CR, line_of_def: -1)
+      module Orm
+        class QuerySet(M)
+        end
+
+        module QueryHelpers
+          def count_rows : Int32
+            0
+          end
+        end
+
+        module Querying
+          module ClassMethods
+            include QueryHelpers
+
+            def all : QuerySet(self)
+              QuerySet(self).new
+            end
+          end
+        end
+
+        class BaseModel
+          extend Querying::ClassMethods
+        end
+      end
+
+      class PlaySession < Orm::BaseModel
+      end
+
+      class Consumer
+        def initialize
+          @sessions = PlaySession.all
+        end
+
+        def run
+          qs = PlaySession.all
+          cnt = PlaySession.count_rows
+          iv = @sessions
+        end
+      end
+      CR
+    type_of_local(r, "qs").should eq "Orm::QuerySet(PlaySession)"
+    type_of_local(r, "cnt").should eq "Int32"
+    type_of_local(r, "iv").should eq "Orm::QuerySet(PlaySession)"
+  end
+end

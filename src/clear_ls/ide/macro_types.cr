@@ -508,22 +508,45 @@ module ClearLS
       end
 
       private def member_sites(name : String, *, method : Bool) : Array(Semantics::Site)
-        id = def_id || return [] of Semantics::Site
-        key = method && @table[@ty].kind.metaclass? ? "self.#{name}" : name
-        @def_map.lookup_member(id, key).select do |s|
+        t = @table[@ty]
+        if method && t.kind.metaclass?
+          id = @table[t.args[0]].def_id || return [] of Semantics::Site
+          return @def_map.lookup_class_member(id, name).compact_map do |(s, _)|
+            s if s.item.kind.def? || s.item.kind.macro?
+          end
+        end
+        id = t.def_id || return [] of Semantics::Site
+        @def_map.lookup_member(id, name).select do |s|
           method ? (s.item.kind.def? || s.item.kind.macro?) : s.item.kind.constant?
         end
       end
 
       private def method_sites(all : Bool) : Array(Semantics::Site)
-        id = def_id || return [] of Semantics::Site
-        class_level = @table[@ty].kind.metaclass?
-        infos = all ? @def_map.ancestors(id).map { |a| @def_map[a] } : [info].compact
+        t = @table[@ty]
+        class_level = t.kind.metaclass?
+        id = (class_level ? @table[t.args[0]].def_id : t.def_id) || return [] of Semantics::Site
         sites = [] of Semantics::Site
-        infos.each do |i|
-          i.members.each do |k, ss|
+        ids = if !all
+                [id]
+              elsif class_level
+                @def_map.superclass_chain(id)
+              else
+                @def_map.ancestors(id)
+              end
+        ids.each do |tid|
+          @def_map[tid].members.each do |k, ss|
             next unless class_level ? k.starts_with?("self.") : !k.starts_with?("self.")
             ss.each { |s| sites << s if s.item.kind.def? || s.item.kind.macro? }
+          end
+          if class_level && all
+            @def_map.extends(tid).reverse_each do |ext|
+              @def_map.ancestors(ext).each do |aid|
+                @def_map[aid].members.each do |k, ss|
+                  next if k.starts_with?("self.")
+                  ss.each { |s| sites << s if s.item.kind.def? || s.item.kind.macro? }
+                end
+              end
+            end
           end
         end
         sites.uniq { |s| {s.file.value, s.item.range.start} }

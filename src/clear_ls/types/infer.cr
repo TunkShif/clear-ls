@@ -1631,14 +1631,16 @@ module ClearLS::Types
           return custom_new?(table, tt, v) ? table.unknown : tt
         end
         summaries.try &.note_call_name(m[2])
-        map.lookup_member(id, "self.#{m[2]}").each do |site|
+        class_sites = map.lookup_class_member(id, m[2])
+        class_sites.each do |(site, site_owner)|
+          next unless site.item.kind.def?
           r = site.item.signature.try(&.return_type) || next
-          return TypeExprParser.parse(r, table, id, map[id].type_params, tt)
+          return TypeExprParser.parse(r, table, site_owner, map[site_owner].type_params, tt)
         end
         # Constructor-like class method without a return type whose body
         # ends in `new(...)` (the book's rule 4 body case).
-        map.lookup_member(id, "self.#{m[2]}").each do |site|
-          return tt if class_method_news?(site)
+        class_sites.each do |(site, _)|
+          return tt if site.item.kind.def? && class_method_news?(site)
         end
       end
       table.unknown
@@ -3052,24 +3054,30 @@ module ClearLS::Types
             Constructors.of(map, def_id).each do |ctor|
               ms << MethodMatch.new(ctor.site || next, ctor.owner, generic_bindings_for(def_id, inst.args, ctor.owner))
             end
+            map.superclass_chain(def_id).each do |tid|
+              map.extends(tid).reverse_each do |ext|
+                map.ancestors(ext).each do |anc|
+                  map[anc].members["new"]?.try &.each do |site|
+                    next unless site.item.kind.def? || site.item.kind.macro?
+                    next unless member_macro_visible?(site, allow_private_macro)
+                    ms << MethodMatch.new(site, anc, generic_bindings_for(def_id, inst.args, anc))
+                  end
+                end
+              end
+            end
           else
-            sites = map.lookup_member(def_id, "self.#{name}")
-            self_sites = sites.dup
-          end
-          map.extends(def_id).each { |ext| (sites ||= [] of Semantics::Site).concat(map.lookup_member(ext, name)) }
-          sites.try &.each do |site|
-            next unless site.item.kind.def? || site.item.kind.macro?
-            next unless member_macro_visible?(site, allow_private_macro)
-            owner = owner_of(def_id, site)
-            ms << MethodMatch.new(site, owner, generic_bindings_for(def_id, inst.args, owner))
-          end
-          # Macros are metaclass members in the compiler (`Type#lookup_macro`
-          # walks the instance parents); here they are instance members, so a
-          # type-body call (`namespace :dian`) only finds them this way. That
-          # walk stops at a type that defines the method: the nearer level
-          # wins and a macro wins at its own level. `self.` defs count;
-          # extended modules are not on that path.
-          if name != "new"
+            class_members = map.lookup_class_member(def_id, name)
+            class_members.each do |(site, owner)|
+              next unless site.item.kind.def? || site.item.kind.macro?
+              next unless member_macro_visible?(site, allow_private_macro)
+              ms << MethodMatch.new(site, owner, generic_bindings_for(def_id, inst.args, owner))
+            end
+            # Macros are metaclass members in the compiler (`Type#lookup_macro`
+            # walks the instance parents); here they are instance members, so a
+            # type-body call (`namespace :dian`) only finds them this way. That
+            # walk stops at a type that defines the method: the nearer level
+            # wins and a macro wins at its own level. `self.` defs count;
+            # extended modules are not on that path.
             macros = macro_sites(def_id, name, allow_private_macro).map do |site, owner|
               MethodMatch.new(site, owner, generic_bindings_for(def_id, inst.args, owner))
             end
@@ -3077,9 +3085,9 @@ module ClearLS::Types
               ancestors = map.ancestors(def_id)
               level = ->(owner : Semantics::TypeId) { ancestors.index(owner) || ancestors.size }
               macro_level = macros.min_of { |m| level.call(m.owner) }
-              def_level = self_sites.try(&.select { |s| s.item.kind.def? }
-                .compact_map { |s| ancestors.index(owner_of(def_id, s)) }
-                .min?)
+              def_level = class_members.select { |(s, _)| s.item.kind.def? }
+                .compact_map { |(_, o)| ancestors.index(o) }
+                .min?
               if def_level.nil? || macro_level <= def_level
                 ms = macros
               end
