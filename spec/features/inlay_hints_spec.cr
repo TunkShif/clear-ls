@@ -70,9 +70,9 @@ describe "inlay type hints" do
       u = c.open("src/app.cr")
       hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 40, character: 0}}})
       got = hints.as_a.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }
-      got.should contain({20, ": App::User"})
+      got.should contain({20, ": User"})
       got.should contain({21, ": Array(String)"})
-      got.should contain({21, ": App::User"}) # block arg `u`
+      got.should contain({21, ": User"}) # block arg `u`
       got.should contain({22, ": Int32"})
     end
   end
@@ -409,6 +409,98 @@ describe "inlay hint body pre-filter" do
       stats_after = c.request("clearLs/memoryStats")
       results_after = stats_after["typings"]["entries"].as_a.sum(&.["results_total"].as_i)
       results_after.should eq 1
+    end
+  end
+end
+
+describe "shortening inlay hint namespaces" do
+  src = <<-CR
+    module Parent
+      struct Node
+        property field = "default"
+      end
+
+      module Other
+        struct Item
+        end
+      end
+
+      module Child
+        def self.node
+          Node.new
+        end
+
+        def self.other_item
+          Other::Item.new
+        end
+
+        def self.nodes
+          [Node.new]
+        end
+
+        def self.consume
+          x = node
+          y = other_item
+          xs = nodes
+          xs.each { |n| n }
+          {x, y, xs}
+          return
+        end
+      end
+
+      module Shadowed
+        struct Node
+        end
+
+        def self.outer : Parent::Node
+          Parent::Node.new
+        end
+
+        def self.use
+          z = outer
+          z
+        end
+      end
+    end
+    CR
+
+  it "strips shared lexical prefixes by default and keeps full qualification when inlayHints.shortenTypes is disabled" do
+    with_client({"src/ns.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/ns.cr")
+      hints = -> {
+        c.request("textDocument/inlayHint", {
+          textDocument: {uri: u},
+          range:        {start: {line: 0, character: 0}, end: {line: 50, character: 0}},
+        }).as_a.map { |h| {h["position"]["line"].as_i + 1, h["label"].as_s} }
+      }
+
+      # Enabled by default: strips shared lexical prefixes.
+      short = hints.call
+      short.should contain({12, " : Node"})
+      short.should contain({16, " : Other::Item"})
+      short.should contain({20, " : Array(Node)"})
+      short.should contain({25, ": Node"})
+      short.should contain({26, ": Other::Item"})
+      short.should contain({27, ": Array(Node)"})
+      short.should contain({28, ": Node"})
+      # Shadowed `Parent::Node` stays qualified inside `Parent::Shadowed`.
+      short.should contain({43, ": Parent::Node"})
+
+      # Hover still shows full qualification.
+      c.hover!("src/ns.cr", "x = node").should contain("x : Parent::Node")
+      c.hover!("src/ns.cr", "self.node", 5).should contain("→ `Parent::Node` (inferred)")
+
+      # Disable inlayHints.shortenTypes dynamically.
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {shortenTypes: false}}}})
+      full = hints.call
+      full.should contain({12, " : Parent::Node"})
+      full.should contain({16, " : Parent::Other::Item"})
+      full.should contain({20, " : Array(Parent::Node)"})
+      full.should contain({25, ": Parent::Node"})
+      full.should contain({26, ": Parent::Other::Item"})
+      full.should contain({27, ": Array(Parent::Node)"})
+      full.should contain({28, ": Parent::Node"})
+      full.should contain({43, ": Parent::Node"})
     end
   end
 end

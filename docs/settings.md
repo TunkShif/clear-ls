@@ -52,6 +52,7 @@ and wrong types are logged and ignored. Settings marked *restart* are read once,
 | `inlayHints.returnTypes` | bool | `true` | Inferred return type after the parameter list of defs written without one. |
 | `inlayHints.ivars` | bool | `true` | Type after an instance or class variable declared without one: accessor macros (`property name = "x"` → `name : String`), `record` fields, `@x = 1` in a type body. |
 | `inlayHints.maxTypeLength` | int | `30` | Maximum length of an inlay hint's type text before truncating with `...` (0: no limit). Hover keeps the full type. |
+| `inlayHints.shortenTypes` | bool | `true` | Strip the shared lexical namespace prefix from inlay hint types when the shortened name still resolves to the same type in scope (e.g. `Parent::Node` → `Node` inside `Parent::Child`). Hover keeps full qualification. |
 
 ## `completion`
 

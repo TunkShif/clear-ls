@@ -199,6 +199,68 @@ module ClearLS::IDE
       end
     end
 
+    # Strips the longest common lexical namespace prefix shared with *scope*
+    # from every type path inside *text* (including inside generics, unions,
+    # nilables, metaclasses, and named tuples), keeping a shortened name only
+    # when `def_map.lookup_path(candidate, scope)` still resolves to the exact
+    # same type. Leaves unparseable text or top-level scopes unchanged.
+    def self.shorten(text : String, def_map : Semantics::DefMap, scope : Semantics::TypeId) : String
+      return text if scope == Semantics::DefMap::PROGRAM || !text.includes?("::")
+      scope_name = def_map[scope].full_name
+      return text if scope_name.empty?
+      node = Parser.new(text).parse || return text
+      scope_parts = scope_name.split("::")
+      render_shortened(node, def_map, scope, scope_parts)
+    end
+
+    private def self.render_shortened(
+      node : Node,
+      def_map : Semantics::DefMap,
+      scope : Semantics::TypeId,
+      scope_parts : Array(String),
+    ) : String
+      case node.kind
+      in .leaf?
+        shorten_name(node.raw, def_map, scope, scope_parts)
+      in .nilable?
+        "#{render_shortened(node.inner, def_map, scope, scope_parts)}?"
+      in .metaclass?
+        "#{render_shortened(node.inner, def_map, scope, scope_parts)}.class"
+      in .paren?
+        "(#{render_shortened(node.inner, def_map, scope, scope_parts)})"
+      in .union?
+        node.children.map { |c| render_shortened(c, def_map, scope, scope_parts) }.join(" | ")
+      in .field?
+        "#{node.name}: #{render_shortened(node.inner, def_map, scope, scope_parts)}"
+      in .call?
+        head = shorten_name(node.name, def_map, scope, scope_parts)
+        args = node.children.map { |c| render_shortened(c, def_map, scope, scope_parts) }.join(", ")
+        "#{head}(#{args})"
+      end
+    end
+
+    private def self.shorten_name(
+      name : String,
+      def_map : Semantics::DefMap,
+      scope : Semantics::TypeId,
+      scope_parts : Array(String),
+    ) : String
+      return name if !name.includes?("::") || name.starts_with?("::")
+      parts = name.split("::")
+      common = 0
+      limit = Math.min(scope_parts.size, parts.size - 1)
+      while common < limit && scope_parts[common] == parts[common]
+        common += 1
+      end
+      return name if common == 0
+      target = def_map.lookup_path("::" + name) || return name
+      common.downto(1) do |k|
+        candidate = parts[k..].join("::")
+        return candidate if def_map.lookup_path(candidate, scope) == target
+      end
+      name
+    end
+
     # Caps *text* (type text only, excluding `: ` prefix and ellipsis) at
     # *max* characters. Values `<= 0` disable capping.
     #

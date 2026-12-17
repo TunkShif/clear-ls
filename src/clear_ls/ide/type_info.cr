@@ -8,7 +8,7 @@ module ClearLS::IDE
 
   # Which inlay hints to compute (settings `inlayHints.*`).
   record InlayHintKinds, locals : Bool = true, block_params : Bool = true, return_types : Bool = true,
-    aliases : Bool = true, ivars : Bool = true, max_type_length : Int32 = 0
+    aliases : Bool = true, ivars : Bool = true, max_type_length : Int32 = 0, shorten_types : Bool = true
 
   # Type-aware hover, method navigation, and inlay hints.
   class TypeInfo
@@ -676,8 +676,8 @@ class method: `self` is `" << owner << ".class`"
     def inlay_hints(range : TextRange, kinds = InlayHintKinds.new) : Array(InlayHint)
       hints = [] of InlayHint
       seen = Set(UInt32).new
-      return_hints(range, hints, kinds.max_type_length) if kinds.return_types
-      ivar_hints(range, hints, kinds.max_type_length) if kinds.ivars
+      return_hints(range, hints, kinds) if kinds.return_types
+      ivar_hints(range, hints, kinds) if kinds.ivars
       return hints unless kinds.locals || kinds.block_params
       each_body_in(range, kinds) do |body, inf|
         ad = kinds.aliases ? alias_display(body, inf) : nil
@@ -699,23 +699,30 @@ class method: `self` is `" << owner << ".class`"
           # Assignments: the assigned value's spelling; block args: what
           # their call's receiver carries.
           raw = (decl_e ? ad.try(&.target(decl_e.id)) : ad.try(&.binding(b.id, t))) || table.to_s(t)
-          label = HintFormat.cap(raw, kinds.max_type_length)
+          label = format_hint_type(raw, inf.ctx.ns, kinds)
           hints << InlayHint.new(decl.end, ": #{label}", :type)
         end
       end
       hints.sort_by!(&.offset)
     end
 
+    private def format_hint_type(raw : String, ns : Semantics::TypeId, kinds : InlayHintKinds) : String
+      shortened = kinds.shorten_types ? HintFormat.shorten(raw, @typing.def_map, ns) : raw
+      HintFormat.cap(shortened, kinds.max_type_length)
+    end
+
     # `def foo(x)` → ` : Int32` after the param list, for defs without a
     # return type whose body's type is known.
-    private def return_hints(range : TextRange, hints : Array(InlayHint), max_len : Int32 = 0) : Nil
+    private def return_hints(range : TextRange, hints : Array(InlayHint), kinds : InlayHintKinds) : Nil
+      map = @typing.def_map
       @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end
         if n.kind.method_def?
           if n.field(Syntax::Field::Type).nil? && (name = n.field(Syntax::Field::Name)) && name.text != "initialize"
             anchor = header_end(n, name)
             if range.touches?(anchor) && (rt = inferred_return(n))
-              hints << InlayHint.new(anchor, " : #{HintFormat.cap(rt, max_len)}", :type)
+              ns = map.namespace_at(@state.id, anchor)
+              hints << InlayHint.new(anchor, " : #{format_hint_type(rt, ns, kinds)}", :type)
             end
           end
           next false
@@ -728,7 +735,7 @@ class method: `self` is `" << owner << ".class`"
     # declared without a type by an accessor macro, a `record` field, or
     # `@x = v` in a type body; their type as the owner declares it
     # (initializer value, `initialize(@x : T)`, compiler facts).
-    private def ivar_hints(range : TextRange, hints : Array(InlayHint), max_len : Int32 = 0) : Nil
+    private def ivar_hints(range : TextRange, hints : Array(InlayHint), kinds : InlayHintKinds) : Nil
       map = @typing.def_map
       map.types_in(@state.id).each do |owner|
         info = map[owner]
@@ -743,7 +750,7 @@ class method: `self` is `" << owner << ".class`"
           ctx = Types::DefContext.new(owner, @typing.self_type(owner), info.type_params)
           t = @typing.ivar_type(owner, item.name, cvar, ctx)
           next if table.unknown?(t)
-          hints << InlayHint.new(anchor, " : #{HintFormat.cap(table.to_s(t), max_len)}", :type)
+          hints << InlayHint.new(anchor, " : #{format_hint_type(table.to_s(t), owner, kinds)}", :type)
         end
       end
     end

@@ -595,7 +595,8 @@ module ClearLS::LSP
       return [] of InlayHint unless @settings.bool("inlayHints.enabled")
       kinds = IDE::InlayHintKinds.new(@settings.bool("inlayHints.locals"), @settings.bool("inlayHints.blockParams"),
         @settings.bool("inlayHints.returnTypes"), @settings.bool("inlayHints.aliases"), @settings.bool("inlayHints.ivars"),
-        @settings.int("inlayHints.maxTypeLength").clamp(0_i64, Int32::MAX.to_i64).to_i32)
+        @settings.int("inlayHints.maxTypeLength").clamp(0_i64, Int32::MAX.to_i64).to_i32,
+        @settings.bool("inlayHints.shortenTypes"))
       type_info(state).inlay_hints(range, kinds).map do |h|
         p = state.line_index.position(h.offset, @encoding)
         InlayHint.new(Position.new(p.line, p.column), h.label)

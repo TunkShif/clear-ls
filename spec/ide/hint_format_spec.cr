@@ -104,4 +104,59 @@ describe IDE::HintFormat do
     IDE::HintFormat.cap("Array[VeryLongTypeNameHere]", 10).should eq "Array[Very...]"
     IDE::HintFormat.cap("Array(VeryLongTypeName", 10).should eq "Array(Very...)"
   end
+
+  it "shortens shared lexical namespace prefixes while respecting shadowing" do
+    src = <<-CR
+      module Parent
+        struct Node
+        end
+
+        module Other
+          struct Item
+          end
+        end
+
+        module Child
+          struct Leaf
+          end
+        end
+
+        module Shadowed
+          struct Node
+          end
+        end
+      end
+
+      module Unrelated
+        struct Thing
+        end
+      end
+      CR
+    tree = Syntax::Parser.new.parse(src)
+    map = Semantics::DefMap.new
+    map.add_file(FileId.new(0_u32), Items::Lower.lower(tree))
+
+    child = map.lookup_path("::Parent::Child").not_nil!
+    shadowed = map.lookup_path("::Parent::Shadowed").not_nil!
+
+    # Same ancestor, same module, and sibling submodule.
+    IDE::HintFormat.shorten("Parent::Node", map, child).should eq "Node"
+    IDE::HintFormat.shorten("Parent::Child::Leaf", map, child).should eq "Leaf"
+    IDE::HintFormat.shorten("Parent::Other::Item", map, child).should eq "Other::Item"
+    IDE::HintFormat.shorten("Unrelated::Thing", map, child).should eq "Unrelated::Thing"
+
+    # Compound types shorten recursively.
+    IDE::HintFormat.shorten("Array(Parent::Node?)", map, child).should eq "Array(Node?)"
+    IDE::HintFormat.shorten("Parent::Node | Parent::Other::Item", map, child).should eq "Node | Other::Item"
+    IDE::HintFormat.shorten("NamedTuple(n: Parent::Node, l: Parent::Child::Leaf)", map, child)
+      .should eq "NamedTuple(n: Node, l: Leaf)"
+    IDE::HintFormat.shorten("Parent::Node.class", map, child).should eq "Node.class"
+
+    # Shadowing preserves full qualification so hints are never ambiguous.
+    IDE::HintFormat.shorten("Parent::Node", map, shadowed).should eq "Parent::Node"
+    IDE::HintFormat.shorten("Parent::Shadowed::Node", map, shadowed).should eq "Node"
+
+    # Top-level scope leaves types untouched.
+    IDE::HintFormat.shorten("Parent::Node", map, Semantics::DefMap::PROGRAM).should eq "Parent::Node"
+  end
 end
