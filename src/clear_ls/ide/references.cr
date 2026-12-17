@@ -429,6 +429,7 @@ module ClearLS::IDE
       ns = map.namespace_at(ctx.state.id, offset)
       map[ns].each_member_site do |site|
         next unless site.file == ctx.state.id && References.callable?(site.item)
+        next unless site.item.origin.source? || site.item.exact_source? || accessor_macro_item?(site.item)
         return true if site.item.name_range.touches?(offset)
       end
       false
@@ -491,6 +492,7 @@ module ClearLS::IDE
       map[ns].each_member_site do |site|
         next unless site.file == ctx.state.id
         next unless References.callable?(site.item)
+        next unless site.item.origin.source? || site.item.exact_source? || accessor_macro_item?(site.item)
         if site.item.name_range.touches?(offset)
           return MethodTarget.new(site.item.name, [site], ns)
         end
