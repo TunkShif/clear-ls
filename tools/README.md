@@ -126,3 +126,11 @@ Results and findings: `docs/dev/macro-diff.md`.
 Order: `macro_survey/fetch.sh`, `macro_survey/run.sh`, `macro_diff/setup.sh`,
 `macro_diff/build.sh`, `make bin/probes/macro_sites`, `macro_diff/run.py`.
 
+
+## Feature showcase (`tools/showcase/`)
+
+Generates the PNG and animated GIF assets embedded in `docs/showcase.md` by
+driving a real `clear-ls lsp` process (via `tools/lsp_client.py`) against
+`tools/showcase/fixtures/` and rendering HTML cards with headless Chrome +
+Pillow. Run `make showcase` (or `make showcase SHOWCASE_ONLY=hover-docs`).
+See `tools/showcase/README.md` for how to add new scenarios.

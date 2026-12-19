@@ -1,0 +1,5 @@
+name: diagnostics_demo
+version: 0.1.0
+targets:
+  diagnostics_demo:
+    main: src/diagnostics_demo.cr

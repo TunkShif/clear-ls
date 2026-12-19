@@ -3,6 +3,7 @@
 User documentation:
 
 - [Features](features.md): everything clear-ls can do in an editor.
+- [Showcase](showcase.md): visual tour of IDE features, type inference, and macro support.
 - [Usage](usage.md): running the server, project setup, cache, configuration.
 - [Editors](editors.md): Neovim setup and the generic client / custom-request
   reference.

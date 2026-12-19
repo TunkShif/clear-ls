@@ -61,7 +61,7 @@ SOURCES := $(shell find src -name '*.cr' 2>/dev/null)
 # (positions and layout matter) and stays as written.
 FORMAT_PATHS := src spec tools/gen_syntax.cr tools/probes
 
-.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check clean distclean
+.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check showcase clean distclean
 
 all: build
 
@@ -185,6 +185,10 @@ NVIM_CHECKS ?= smoke calls chains compiler workspace cache editing snippets mult
 
 nvim-check: release
 	@for c in $(NVIM_CHECKS); do echo "== $$c"; tools/nvim/run.sh $$c || exit 1; done
+
+SHOWCASE_ONLY ?=
+showcase:
+	python3 tools/showcase/generate.py $(if $(SHOWCASE_ONLY),--only $(SHOWCASE_ONLY),)
 
 clean:
 	rm -rf bin $(CRYSTAL_CACHE_DIR)
