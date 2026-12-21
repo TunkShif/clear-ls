@@ -699,6 +699,9 @@ describe "inline macros and hooks" do
         class Session < Store::BaseRecord
         end
 
+        class AdminSession < Session
+        end
+
         macro make_synth_type
           class SynthOnly
           end
@@ -707,6 +710,7 @@ describe "inline macros and hooks" do
         make_synth_type
 
         x = Session._generated_tag
+        s = Session.new
         y = SynthOnly
         CR
       with_feat(app_files(src, "reopen")) do |c|
@@ -716,6 +720,17 @@ describe "inline macros and hooks" do
         defs = c.locations("textDocument/definition", "src/app.cr", "Session._generated_tag", 2)
         defs.size.should eq 1
         defs[0].line.should eq 16
+
+        # Go to Type Definition returns only the real source declaration.
+        tdefs = c.locations("textDocument/typeDefinition", "src/app.cr", "s = Session.new", 0)
+        tdefs.size.should eq 1
+        tdefs[0].line.should eq 16
+
+        # Go to Implementation on Session's class header finds its subclass
+        # (not hijacked by the synthetic macro hook fallback range).
+        impls = c.locations("textDocument/implementation", "src/app.cr", "class Session < Store::BaseRecord", 7)
+        impls.size.should eq 1
+        impls[0].line.should eq 19
 
         # Hover shows the real declaration doc without `_2 declarations_`.
         md = c.hover!("src/app.cr", "Session._generated_tag", 2)
@@ -743,7 +758,7 @@ describe "inline macros and hooks" do
           position:     c.pos("src/app.cr", "Session._generated_tag", 2),
           newName:      "ActiveSession",
         })
-        edit["changes"][u].as_a.size.should eq 2
+        edit["changes"][u].as_a.size.should eq 4
 
         # A purely macro-generated type still resolves to its macro site.
         sdefs = c.locations("textDocument/definition", "src/app.cr", "y = SynthOnly", 6)

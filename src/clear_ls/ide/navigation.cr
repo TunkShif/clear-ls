@@ -36,7 +36,7 @@ module ClearLS::IDE
         return matches.flat_map { |m| [m.site] + method_implementations(m.site.item, m.owner) }.uniq.first(MAX_RESULTS)
       end
       if t = type_at(offset)
-        return map.descendants(t).flat_map { |d| map[d].sites.first(1) }.first(MAX_RESULTS)
+        return map.descendants(t).flat_map { |d| map[d].declaration_sites.first(1) }.first(MAX_RESULTS)
       end
       [] of Semantics::Site
     end
@@ -66,6 +66,7 @@ module ClearLS::IDE
       map[ns].each_member_site do |site|
         next unless site.file == @state.id
         next unless site.item.kind.def? || site.item.kind.macro?
+        next unless site.item.origin.source? || site.item.exact_source? || (site.item.origin.macro? && site.item.expansion.nil?)
         return {site.item, ns} if site.item.name_range.touches?(offset)
       end
       nil
@@ -115,7 +116,7 @@ module ClearLS::IDE
     # it), plus the first reopening in each workspace file. Stdlib/shard
     # reopenings (`String` in a dozen files) are left out.
     private def type_sites(id : Semantics::TypeId, library : FileId -> Bool) : Array(Semantics::Site)
-      sites = map[id].sites
+      sites = map[id].declaration_sites
       first = sites.first? || return [] of Semantics::Site
       seen = Set{first.file}
       [first] + sites.select { |s| !library.call(s.file) && seen.add?(s.file) }
@@ -129,6 +130,7 @@ module ClearLS::IDE
       best = nil.as(Semantics::Site?)
       map[ns].each_member_site do |site|
         next unless site.file == @state.id && site.item.kind.def?
+        next unless site.item.origin.source? || site.item.exact_source? || (site.item.origin.macro? && site.item.expansion.nil?)
         next unless site.item.range.touches?(offset)
         best = site if best.nil? || site.item.range.size < best.item.range.size
       end
