@@ -715,11 +715,28 @@ module ClearLS::Semantics
         "Proc(#{args.join(", ")})"
       elsif t.ends_with?('*')
         "Pointer(#{typedef_target(t[0...-1])})"
-      elsif (m = t.match(/\A(.+)\[([^\[\]]+)\]\z/))
-        "StaticArray(#{typedef_target(m[1])}, #{m[2].strip})"
+      elsif (open = matching_open_bracket(t)) && open > 0 && !(len = t[(open + 1)...-1].strip).empty?
+        "StaticArray(#{typedef_target(t[0...open])}, #{len})"
       else
         t
       end
+    end
+
+    private def self.matching_open_bracket(text : String) : Int32?
+      return nil unless text.ends_with?(']')
+      depth = 0
+      i = text.size - 1
+      while i >= 0
+        c = text[i]
+        if c == ']'
+          depth += 1
+        elsif c == '['
+          depth -= 1
+          return i if depth == 0
+        end
+        i -= 1
+      end
+      nil
     end
 
     private def self.closing_paren(text : String, open : Int32) : Int32?

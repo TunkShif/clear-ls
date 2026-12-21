@@ -54,6 +54,8 @@ describe ClearLS::Semantics::DefMap do
     t.call("Void*").should eq "Pointer(Void)"
     t.call("Void**").should eq "Pointer(Pointer(Void))"
     t.call("UInt64[4]").should eq "StaticArray(UInt64, 4)"
+    t.call("UInt8[4][2]").should eq "StaticArray(StaticArray(UInt8, 4), 2)"
+    t.call("UInt8[4]*").should eq "Pointer(StaticArray(UInt8, 4))"
     t.call("Char*[2]").should eq "StaticArray(Pointer(Char), 2)"
     t.call("Int32, Void* -> Int32*").should eq "Proc(Int32, Pointer(Void), Pointer(Int32))"
     t.call("-> Void").should eq "Proc(Void)"

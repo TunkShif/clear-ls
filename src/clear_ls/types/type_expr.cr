@@ -188,7 +188,7 @@ module ClearLS::Types
         return @table.tuple([] of TyId)
       end
       # Named tuple if the first entry is `name:` (not `::`).
-      named = !!(@text[@pos..] =~ /\A("[^"]*"|[a-z_]\w*)\s*:(?!:)/)
+      named = named_key_ahead?(lowercase_only: true)
       names = [] of String
       elems = [] of TyId
       loop do
@@ -196,10 +196,7 @@ module ClearLS::Types
         if named
           # A later entry without a `name:` (`{a: Int32, String}`) is not
           # a type: unknown, like any other parse error.
-          key = @text[@pos..][/\A("[^"]*"|[a-z_]\w*)/]? || raise IndexError.new
-          @pos += key.size
-          expect(':')
-          names << key.strip('"')
+          names << read_named_key(lowercase_only: true)
         end
         elems << parse_union
         skip_ws
@@ -212,7 +209,46 @@ module ClearLS::Types
     # A `key:` entry ahead in `NamedTuple(...)`'s arg list.
     private def named_entry_ahead? : Bool
       skip_ws
-      !!(@text[@pos..]? =~ /\A("[^"]*"|\w+)\s*:(?!:)/)
+      named_key_ahead?(lowercase_only: false)
+    end
+
+    # Scans a named-tuple key starting at *pos*: `"..."` or an identifier
+    # (lowercase/underscore start when `lowercase_only: true`, any word char
+    # otherwise). Returns the char index immediately after the key, or nil.
+    private def scan_named_key(pos : Int32, *, lowercase_only : Bool) : Int32?
+      c = @text[pos]? || return nil
+      if c == '"'
+        i = pos + 1
+        while (ch = @text[i]?) && ch != '"'
+          i += 1
+        end
+        return ch == '"' ? i + 1 : nil
+      end
+      valid_start = lowercase_only ? (c.ascii_lowercase? || c == '_') : ident_char?(c)
+      return nil unless valid_start
+      i = pos + 1
+      while ident_char?(@text[i]?)
+        i += 1
+      end
+      i
+    end
+
+    # True when a `key:` entry (not `::`) begins at `@pos`.
+    private def named_key_ahead?(*, lowercase_only : Bool) : Bool
+      i = scan_named_key(@pos, lowercase_only: lowercase_only) || return false
+      while (c = @text[i]?) && c.whitespace?
+        i += 1
+      end
+      @text[i]? == ':' && @text[i + 1]? != ':'
+    end
+
+    # Consumes a `key:` entry at `@pos` and returns the unquoted key name.
+    private def read_named_key(*, lowercase_only : Bool) : String
+      start = @pos
+      finish = scan_named_key(start, lowercase_only: lowercase_only) || raise IndexError.new
+      @pos = finish
+      expect(':')
+      @text[start] == '"' ? @text[(start + 1)...(finish - 1)] : @text[start...finish]
     end
 
     # path := '::'? Const ('::' Const)* generic_args?
@@ -241,10 +277,7 @@ module ClearLS::Types
             loop do
               skip_ws
               # `%[k]: T` keys and keyless later entries: unknown.
-              key = @text[@pos..][/\A("[^"]*"|\w+)/]? || raise IndexError.new
-              @pos += key.size
-              expect(':')
-              names << (key.starts_with?('"') ? key[1...-1] : key)
+              names << read_named_key(lowercase_only: false)
               args << parse_union
               skip_ws
               break unless accept(',')
