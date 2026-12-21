@@ -202,8 +202,9 @@ module ClearLS::IDE
     # Strips the longest common lexical namespace prefix shared with *scope*
     # from every type path inside *text* (including inside generics, unions,
     # nilables, metaclasses, and named tuples), keeping a shortened name only
-    # when `def_map.lookup_path(candidate, scope)` still resolves to the exact
-    # same type. Leaves unparseable text or top-level scopes unchanged.
+    # when `def_map.lookup_path_raw(candidate, scope)` still resolves to the
+    # exact same type or alias without being shadowed by a constant or type
+    # parameter in scope. Leaves unparseable text or top-level scopes unchanged.
     def self.shorten(text : String, def_map : Semantics::DefMap, scope : Semantics::TypeId) : String
       return text if scope == Semantics::DefMap::PROGRAM || !text.includes?("::")
       scope_name = def_map[scope].full_name
@@ -253,12 +254,25 @@ module ClearLS::IDE
         common += 1
       end
       return name if common == 0
-      target = def_map.lookup_path("::" + name) || return name
+      target = def_map.lookup_path_raw("::" + name) || return name
       common.downto(1) do |k|
+        head = parts[k]
+        next if shadowed_by_type_param?(head, def_map, scope)
+        next if def_map.shadowing_constant_owner(head, scope)
         candidate = parts[k..].join("::")
-        return candidate if def_map.lookup_path(candidate, scope) == target
+        return candidate if def_map.lookup_path_raw(candidate, scope) == target
       end
       name
+    end
+
+    private def self.shadowed_by_type_param?(name : String, def_map : Semantics::DefMap, scope : Semantics::TypeId) : Bool
+      cur = scope.as(Semantics::TypeId?)
+      while id = cur
+        info = def_map[id]
+        return true if info.type_params.includes?(name)
+        cur = info.namespace
+      end
+      false
     end
 
     # Caps *text* (type text only, excluding `: ` prefix and ellipsis) at

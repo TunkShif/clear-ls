@@ -125,6 +125,19 @@ describe IDE::HintFormat do
           struct Node
           end
         end
+
+        alias MyId = Int32
+
+        module ConstShadowed
+          Node = 1
+        end
+
+        class GenericBox(Node)
+        end
+
+        module AliasShadowed
+          alias MyId = Int32
+        end
       end
 
       module Unrelated
@@ -138,6 +151,9 @@ describe IDE::HintFormat do
 
     child = map.lookup_path("::Parent::Child").not_nil!
     shadowed = map.lookup_path("::Parent::Shadowed").not_nil!
+    const_shadowed = map.lookup_path("::Parent::ConstShadowed").not_nil!
+    generic_box = map.lookup_path("::Parent::GenericBox").not_nil!
+    alias_shadowed = map.lookup_path("::Parent::AliasShadowed").not_nil!
 
     # Same ancestor, same module, and sibling submodule.
     IDE::HintFormat.shorten("Parent::Node", map, child).should eq "Node"
@@ -152,9 +168,13 @@ describe IDE::HintFormat do
       .should eq "NamedTuple(n: Node, l: Leaf)"
     IDE::HintFormat.shorten("Parent::Node.class", map, child).should eq "Node.class"
 
-    # Shadowing preserves full qualification so hints are never ambiguous.
+    # Shadowing by a type, constant, type parameter, or same-target alias preserves full qualification.
     IDE::HintFormat.shorten("Parent::Node", map, shadowed).should eq "Parent::Node"
     IDE::HintFormat.shorten("Parent::Shadowed::Node", map, shadowed).should eq "Node"
+    IDE::HintFormat.shorten("Parent::Node", map, const_shadowed).should eq "Parent::Node"
+    IDE::HintFormat.shorten("Parent::Node", map, generic_box).should eq "Parent::Node"
+    IDE::HintFormat.shorten("Parent::MyId", map, alias_shadowed).should eq "Parent::MyId"
+    IDE::HintFormat.shorten("Parent::AliasShadowed::MyId", map, alias_shadowed).should eq "MyId"
 
     # Top-level scope leaves types untouched.
     IDE::HintFormat.shorten("Parent::Node", map, Semantics::DefMap::PROGRAM).should eq "Parent::Node"
