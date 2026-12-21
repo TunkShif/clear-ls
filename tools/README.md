@@ -16,6 +16,7 @@ usage comment.
 | `summary_blowup ROOT FILE LINE [REPEATS]` | summary computation count, hits, and time for the def at `FILE:LINE` (`REPEATS=2` measures warm cache) |
 | `decl_diff ROOT [--entry FILE] [--flag FLAG]...` | declaration-level `DefMap` dump and rebuild timings for `macro_diff/decl_diff.py` |
 | `macro_failures ROOT [--entry FILE] [--flag FLAG]... [--max-expansions N] [--top N] [--json]` | failed declaration-level macro expansions grouped by phase, normalized reason, and origin (works on uncompilable projects) |
+| `macro_eval_batch FILE.cr` | evaluates top-level inline macros and macro calls in `FILE.cr` with `stdout_io` capture; used by `macro_parity/method_fuzz.py` |
 | `types_dump ROOT PREFIX` | every local's type as `file:line name type`; input for `types_diff.py` |
 | `unknown_reasons ROOT PREFIX` | why locals stay unknown (unknown receiver, def without return type, ...) with samples |
 | `hover_probe ROOT FILE` | hovers every named token of FILE through a real server; misses grouped by CST kind. `ALL=1`, `SHOW=1` |
@@ -136,6 +137,7 @@ against the installed Crystal compiler's macro interpreter
 | Script | Use |
 |---|---|
 | `api_matrix.py [--all] [--class C] [--json OUT] [--check BASELINE]` | static diff of macro AST types, top-level builtins, and `(Class, method)` pairs against `compiler/crystal/macros/{types,methods}.cr`; `--check tools/macro_parity/baseline_1.22.json` exits 1 on regressions or newly added uncategorized Crystal methods |
+| `method_fuzz.py [--only GROUP,...] [--random K] [--seed N]` | batched combinatorial differential fuzzer comparing pure macro methods against `crystal build --no-codegen` via `bin/probes/macro_eval_batch` (~1 s) |
 
 
 ## Feature showcase (`tools/showcase/`)
