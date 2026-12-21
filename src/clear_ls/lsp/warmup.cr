@@ -72,14 +72,16 @@ module ClearLS::LSP
       files = warmup_files
       bodies = 0
       progress : ProgressHandle? = nil
+      progress_started = false
       begin
         files.each_with_index do |path, file_idx|
           return unless warmup_wait(gen)
-          if progress.nil?
+          if !progress_started
+            progress_started = true
             progress = start_progress("Warming up workspace", "0/#{files.size} files", 0, await_create: true)
             return unless gen == @warmup_generation && @state.initialized?
           else
-            progress.report("#{file_idx}/#{files.size} files", (file_idx * 100) // files.size)
+            progress.try &.report("#{file_idx}/#{files.size} files", (file_idx * 100) // files.size)
           end
           uri = VFS.uri_for(path)
           # Parse closed files transiently using VFS's stable disk revision so

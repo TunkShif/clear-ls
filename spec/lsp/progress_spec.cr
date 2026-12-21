@@ -178,6 +178,8 @@ describe "LSP work-done progress" do
     with_temp_project({
       "shard.yml" => "name: app\nversion: 0.1.0\n",
       "src/a.cr"  => "def a\n  1\nend\n",
+      "src/b.cr"  => "def b\n  2\nend\n",
+      "src/c.cr"  => "def c\n  3\nend\n",
     }) do |dir|
       c = ProgressClient.new(dir, warmup: true)
       c.init(work_done_progress: true)
@@ -199,10 +201,79 @@ describe "LSP work-done progress" do
       end
       c.server.warmup_done.should be_true
 
+      # Only indexing + the single rejected warm-up create request; never retried per file.
+      c.create_requests.size.should eq 2
       token = warmup_req.not_nil!["params"]["token"].as_s
       c.progress_messages.select { |m| m["params"]["token"].as_s == token }.should be_empty
 
       c.request("shutdown")
+    end
+  end
+
+  it "emits a single begin and end for concurrent multi-target compiler checks" do
+    with_temp_project({
+      "shard.yml" => "name: app\nversion: 0.1.0\ntargets:\n  a:\n    main: src/a.cr\n  b:\n    main: src/b.cr\n",
+      "src/a.cr"  => "puts 1\n",
+      "src/b.cr"  => "puts 2\n",
+    }) do |dir|
+      c = ProgressClient.new(dir, compiler: true)
+      c.server.settings.apply(JSON.parse(%({"compiler": {"path": "/usr/bin/true", "facts": false}})))
+      c.init(work_done_progress: true)
+
+      deadline = Time.instant + 3.seconds
+      check_req = nil.as(JSON::Any?)
+      while Time.instant < deadline
+        if req = c.create_requests[1]?
+          check_req = req
+          c.respond(req["id"].as_s)
+          break
+        end
+        sleep 10.milliseconds
+      end
+      check_req.should_not be_nil
+
+      token = check_req.not_nil!["params"]["token"].as_s
+      while Time.instant < deadline
+        prog = c.progress_messages.select { |m| m["params"]["token"].as_s == token }
+        break if prog.any? { |m| m["params"]["value"]["kind"].as_s == "end" }
+        sleep 10.milliseconds
+      end
+
+      # Only indexing + one aggregated "Checking project" token (no duplicate token created).
+      c.create_requests.size.should eq 2
+      prog = c.progress_messages.select { |m| m["params"]["token"].as_s == token }
+      prog.first["params"]["value"]["kind"].as_s.should eq "begin"
+      prog.first["params"]["value"]["title"].as_s.should eq "Checking project"
+      prog.last["params"]["value"]["kind"].as_s.should eq "end"
+
+      c.request("shutdown")
+    end
+  end
+
+  it "does not start progress after shutdown while create is pending" do
+    with_temp_project({
+      "shard.yml" => "name: app\nversion: 0.1.0\n",
+      "src/a.cr"  => "def a\n  1\nend\n",
+    }) do |dir|
+      c = ProgressClient.new(dir, warmup: true)
+      c.init(work_done_progress: true)
+
+      deadline = Time.instant + 3.seconds
+      warmup_req = nil.as(JSON::Any?)
+      while Time.instant < deadline
+        if req = c.create_requests[1]?
+          warmup_req = req
+          break
+        end
+        sleep 20.milliseconds
+      end
+      warmup_req.should_not be_nil
+
+      c.request("shutdown")
+      sleep 30.milliseconds
+
+      token = warmup_req.not_nil!["params"]["token"].as_s
+      c.progress_messages.select { |m| m["params"]["token"].as_s == token }.should be_empty
     end
   end
 

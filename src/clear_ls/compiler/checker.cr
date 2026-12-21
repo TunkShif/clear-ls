@@ -96,6 +96,7 @@ module ClearLS::Compiler
       return unless @generation[entry] == gen
       started = true
       @on_start.try &.call(entry)
+      return unless @generation[entry] == gen
       toolchain = @toolchain_for.call(entry)
       extra = @extra_sources_for.try(&.call(entry)) || @extra_sources
       job = toolchain.check(entry, extra, @flags)

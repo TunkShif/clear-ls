@@ -88,21 +88,29 @@ module ClearLS::LSP
       @indexes.each { |idx| check_root(idx) }
     end
 
-    @checking_entries = Set(String).new
+    @checking_entries = Hash(String, Int32).new(0)
     @check_progress : ProgressHandle? = nil
+    @check_progress_starting = false
 
     private def check_progress_label : String
-      @checking_entries.size == 1 ? File.basename(@checking_entries.first) : "#{@checking_entries.size} targets"
+      @checking_entries.size == 1 ? File.basename(@checking_entries.first_key) : "#{@checking_entries.size} targets"
     end
 
     private def check_progress_start(entry : String) : Nil
-      @checking_entries << entry
+      @checking_entries[entry] += 1
       label = check_progress_label
       if handle = @check_progress
         handle.report(label, force: true)
         return
       end
-      handle = start_progress("Checking project", label, await_create: true) || return
+      return if @check_progress_starting
+      @check_progress_starting = true
+      handle = begin
+        start_progress("Checking project", label, await_create: true)
+      ensure
+        @check_progress_starting = false
+      end
+      return unless handle
       if @checking_entries.empty?
         handle.finish
       elsif existing = @check_progress
@@ -115,7 +123,12 @@ module ClearLS::LSP
     end
 
     private def check_progress_finish(entry : String) : Nil
-      @checking_entries.delete(entry)
+      remaining = @checking_entries[entry]? || 0
+      if remaining <= 1
+        @checking_entries.delete(entry)
+      else
+        @checking_entries[entry] = remaining - 1
+      end
       if @checking_entries.empty?
         @check_progress.try(&.finish)
         @check_progress = nil

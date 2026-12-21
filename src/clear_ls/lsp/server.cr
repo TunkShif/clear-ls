@@ -310,7 +310,7 @@ module ClearLS::LSP
 
       case method
       when "initialize"          then initialize_request(params)
-      when "shutdown"            then stop_compiler; @warmup_generation += 1; end_all_progress; @indexes.each(&.flush_cache); @state = State::ShuttingDown; nil
+      when "shutdown"            then @state = State::ShuttingDown; stop_compiler; @warmup_generation += 1; end_all_progress; @indexes.each(&.flush_cache); nil
       when "clearLs/syntaxTree"  then syntax_tree(params)
       when "clearLs/expandMacro" then expand_macro(params)
       when "clearLs/clearCache"  then clear_cache(params)

@@ -110,6 +110,13 @@ module ClearLS::LSP
     end
 
     private def end_all_progress : Nil
+      @pending_requests.each_value do |ch|
+        select
+        when ch.send(false)
+        else
+        end
+      end
+      @pending_requests.clear
       @active_progress.dup.each(&.finish)
       @active_progress.clear
     end
