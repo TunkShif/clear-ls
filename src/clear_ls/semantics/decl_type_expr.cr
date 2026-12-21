@@ -280,8 +280,14 @@ module ClearLS::Semantics
       parse_path_expr
     end
 
-    # path_expr := '::'? Const ('::' Const)* generic_args?
+    # path_expr := 'self' | '::'? Const ('::' Const)* generic_args?
     private def parse_path_expr : ResolvedType?
+      if peek_str("self") && !ident_char?(@text[@pos + 4]?)
+        return nil if @scope == DefMap::PROGRAM
+        @pos += 4
+        return ResolvedNamed.new(@scope, false, nil)
+      end
+
       start = @pos
       @pos += 2 if peek_str("::")
       loop do

@@ -28,11 +28,22 @@ module ClearLS::Macros
         no_args!(name, args, node)
         return MacroIdV.new(recv.class_desc)
       when "==", "!="
-        # `MacroId#==` compares the text of a string or symbol argument
-        # (compiler methods.cr, MacroId); elsewhere equality is structural.
+        # Crystal's `MacroId#==`, `StringLiteral#==`, and `SymbolLiteral#==`
+        # compare MacroId symmetrically against StringLiteral and SymbolLiteral
+        # by text (while structural `ASTNode#==` in `includes?`/`Hash#[]` does not).
         a = args.first?
-        eq = args.size == 1 && a && (recv.is_a?(MacroIdV) && (s = string_arg(a)) && !a.is_a?(MacroIdV) ? recv.text == s : Macros.value_equals?(recv, a))
-        return BoolV.new(name == "==" ? !!eq : !eq)
+        eq = if args.size == 1 && a
+               case {recv, a}
+               when {MacroIdV, StrV} then recv.text == a.value
+               when {StrV, MacroIdV} then recv.value == a.text
+               when {MacroIdV, SymV} then recv.text == a.name
+               when {SymV, MacroIdV} then recv.name == a.text
+               else                       Macros.value_equals?(recv, a)
+               end
+             else
+               false
+             end
+        return BoolV.new(name == "==" ? eq : !eq)
       when "nil?"
         no_args!(name, args, node)
         return BoolV.new(recv.is_a?(NilV) || recv.is_a?(NopV))
@@ -62,7 +73,7 @@ module ClearLS::Macros
       when NumV
         return interpret_number(recv, name, args, node)
       when StrV, SymV, MacroIdV
-        return interpret_string(recv, name, args, named, node)
+        return interpret_string(recv, name, args, named, block, node)
       when CharV
         return interpret_char(recv, name, args, node)
       when ArrV, TupV
@@ -168,8 +179,38 @@ module ClearLS::Macros
       when "abs"
         return NumV.new(recv.num.is_a?(Float64) ? recv.num.as(Float64).abs : recv.num.as(Int64).abs)
       when "zero?"
+        no_args!(name, args, node)
         return BoolV.new(recv.num == 0)
-      when "+", "-", "*", "/", "%", "**", "<=>", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>"
+      when "~"
+        no_args!(name, args, node)
+        fail!("undefined method '~' for float literal: #{recv.text}", node) unless recv.int?
+        return NumV.new(~recv.num.as(Int64))
+      when "chr"
+        no_args!(name, args, node)
+        fail!("undefined method 'chr' for float literal: #{recv.text}", node) unless recv.int?
+        begin
+          return CharV.new(recv.num.as(Int64).chr)
+        rescue ex : ArgumentError
+          fail!(ex.message || "invalid char code", node)
+        end
+      when "kind"
+        no_args!(name, args, node)
+        return SymV.new(number_kind(recv))
+      when "to_number"
+        no_args!(name, args, node)
+        return MacroIdV.new(recv.num.to_s)
+      when "+", "-"
+        if args.empty?
+          if name == "+"
+            return recv
+          else
+            return NumV.new(recv.int? ? -recv.num.as(Int64) : -recv.num.as(Float64))
+          end
+        end
+        other = args.first
+        other_num = other.is_a?(NumV) ? other : fail!("can't apply #{name} to #{other.class_desc}", node)
+        return num_binary(recv, other_num, name, node)
+      when "*", "/", "//", "%", "**", "<=>", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>"
         other = args.first? || fail!("wrong number of arguments for '#{name}'", node)
         other_num = other.is_a?(NumV) ? other : fail!("can't apply #{name} to #{other.class_desc}", node)
         return num_binary(recv, other_num, name, node)
@@ -177,13 +218,24 @@ module ClearLS::Macros
       fail!("unsupported method NumberLiteral##{name}", node)
     end
 
+    private def number_kind(v : NumV) : String
+      if m = v.text.match(/_(i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64)\z/)
+        m[1]
+      else
+        v.int? ? "i32" : "f64"
+      end
+    end
+
     private def num_binary(a : NumV, b : NumV, op : String, node : Syntax::Node?) : Value
       if a.int? && b.int? && op != "/" && op != "**"
         ai, bi = a.num.as(Int64), b.num.as(Int64)
         case op
-        when "+"   then NumV.new(ai &+ bi)
-        when "-"   then NumV.new(ai &- bi)
-        when "*"   then NumV.new(ai &* bi)
+        when "+" then NumV.new(ai &+ bi)
+        when "-" then NumV.new(ai &- bi)
+        when "*" then NumV.new(ai &* bi)
+        when "//"
+          fail!("division by zero", node) if bi == 0
+          NumV.new(ai // bi)
         when "%"   then NumV.new(bi == 0 ? 0_i64 : ai % bi)
         when "<=>" then NumV.new((ai <=> bi).to_i64)
         when "<"   then BoolV.new(ai < bi)
@@ -204,6 +256,7 @@ module ClearLS::Macros
         when "-"   then NumV.new(af - bf)
         when "*"   then NumV.new(af * bf)
         when "/"   then NumV.new(af / bf)
+        when "//"  then NumV.new(af // bf)
         when "%"   then NumV.new(af % bf)
         when "**"  then NumV.new(af ** bf)
         when "<=>" then NumV.new(af < bf ? -1_i64 : (af > bf ? 1_i64 : 0_i64))
@@ -229,8 +282,8 @@ module ClearLS::Macros
       end
     end
 
-    private def interpret_string(recv : Value, name : String, args : Array(Value), named : Array(NamedV), node : Syntax::Node?) : Value
-      res = interpret_string_raw(recv, name, args, named, node)
+    private def interpret_string(recv : Value, name : String, args : Array(Value), named : Array(NamedV), block : CallBlock?, node : Syntax::Node?) : Value
+      res = interpret_string_raw(recv, name, args, named, block, node)
       if res.is_a?(StrV)
         case recv
         when MacroIdV then MacroIdV.new(res.value)
@@ -242,7 +295,7 @@ module ClearLS::Macros
       end
     end
 
-    private def interpret_string_raw(recv : Value, name : String, args : Array(Value), named : Array(NamedV), node : Syntax::Node?) : Value
+    private def interpret_string_raw(recv : Value, name : String, args : Array(Value), named : Array(NamedV), block : CallBlock?, node : Syntax::Node?) : Value
       s = string_text(recv)
       arg0 = -> { args.first? || fail!("wrong number of arguments for '#{name}'", node) }
       str0 = -> { string_text(arg0.call) }
@@ -302,11 +355,24 @@ module ClearLS::Macros
         case (a = arg0.call)
         when RegexV
           re = to_regex(a)
-          rep = args[1]?.try { |v| string_text(v) } || ""
-          StrV.new(s.gsub(re) { rep })
+          if block
+            res = s.gsub(re) do |match_str, md|
+              step!(node)
+              groups = md.to_a.map { |g| g ? StrV.new(g).as(Value) : NilV.new.as(Value) }
+              eval_block(block, [StrV.new(match_str).as(Value), ArrV.new(groups).as(Value)]).to_macro_id
+            end
+            StrV.new(check_string_size(res))
+          else
+            rep = args[1]?.try { |v| string_text(v) } || ""
+            begin
+              StrV.new(check_string_size(s.gsub(re, rep)))
+            rescue ex : IndexError | ArgumentError
+              fail!(ex.message || "invalid gsub replacement", node)
+            end
+          end
         else
           rep = args[1]?.try { |v| string_text(v) } || ""
-          StrV.new(s.gsub(string_text(a), rep))
+          StrV.new(check_string_size(s.gsub(string_text(a), rep)))
         end
       when "tr"
         rep = args[1]?.try { |v| string_text(v) } || ""

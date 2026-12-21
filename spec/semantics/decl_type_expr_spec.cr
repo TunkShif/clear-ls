@@ -169,4 +169,14 @@ describe DeclTypeExpr do
 
     DeclTypeExpr.parse("T.class", map, box_id).should be_nil
   end
+
+  it "resolves self and generic types containing self inside a type scope" do
+    map = build_type_expr_map(sample_src)
+    parent_id = map.lookup_path("Parent").not_nil!
+
+    DeclTypeExpr.parse("self", map, parent_id).not_nil!.to_s(map).should eq "Parent"
+    DeclTypeExpr.parse("Array(self)", map, parent_id).not_nil!.to_s(map).should eq "Array(Parent)"
+    DeclTypeExpr.parse("Hash(String, self)", map, parent_id).not_nil!.to_s(map).should eq "Hash(String, Parent)"
+    DeclTypeExpr.parse("self?", map, parent_id).not_nil!.to_s(map).should eq "(Parent | Nil)"
+  end
 end

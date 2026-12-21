@@ -47,9 +47,9 @@
   },
   "methods": {
     "total": 481,
-    "implemented": 322,
+    "implemented": 327,
     "unsupported": 5,
-    "missing": 154,
+    "missing": 149,
     "by_class": {
       "ASTNode": {
         "implemented": [
@@ -708,6 +708,7 @@
           "+",
           "-",
           "/",
+          "//",
           "<",
           "<<",
           "<=",
@@ -716,17 +717,15 @@
           ">=",
           ">>",
           "^",
-          "zero?",
-          "|"
-        ],
-        "unsupported": [],
-        "missing": [
-          "//",
           "chr",
           "kind",
           "to_number",
+          "zero?",
+          "|",
           "~"
         ],
+        "unsupported": [],
+        "missing": [],
         "extra": [
           "abs",
           "to_f",
@@ -2850,7 +2849,7 @@
       {
         "class": "NumberLiteral",
         "method": "//",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {
@@ -2904,19 +2903,19 @@
       {
         "class": "NumberLiteral",
         "method": "chr",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {
         "class": "NumberLiteral",
         "method": "kind",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {
         "class": "NumberLiteral",
         "method": "to_number",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {
@@ -2934,7 +2933,7 @@
       {
         "class": "NumberLiteral",
         "method": "~",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {

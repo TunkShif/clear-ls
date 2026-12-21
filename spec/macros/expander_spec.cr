@@ -660,8 +660,8 @@ end"
 end
 
 describe "Macros::Expander MacroId equality" do
-  it "compares a MacroId with a string or symbol by text, nothing else" do
-    MacroSpec.expand!("macro m\n{{ \"a\".id == \"a\" }} {{ :a.id == :a }} {{ \"a\" == \"a\".id }} {{ [\"a\"].includes?(\"a\".id) }}\nend", "m").strip.should eq "true true false false"
+  it "compares MacroId symmetrically with StringLiteral/SymbolLiteral in ==, but not in structural includes?" do
+    MacroSpec.expand!("macro m\n{{ \"a\".id == \"a\" }} {{ :a.id == :a }} {{ \"a\" == \"a\".id }} {{ :a == :a.id }} {{ [\"a\"].includes?(\"a\".id) }}\nend", "m").strip.should eq "true true true true false"
   end
 end
 
@@ -1737,5 +1737,36 @@ describe "Macro type hierarchy and AST node dispatch parity" do
     arr = Macros::ArrV.new([Macros::NodeV.new(node, "Call").as(Macros::Value), Macros::NumV.new(2_i64).as(Macros::Value)])
     printed = arr.to_s
     Syntax::Parser.new.parse(printed).has_error?.should be_false
+  end
+
+  it "expands regex backreferences and supports block form in StringLiteral#gsub" do
+    src = <<-'CR'
+      macro m
+        {{ "foo_123_bar".gsub(/([a-z]+)_(\d+)/, "\\2-\\1") }}
+        {{ "a1b2".gsub(/([a-z])(\d)/) { |all, groups| "#{groups[2].id}#{groups[1].upcase.id}" } }}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "m")).should eq %("123-foo_bar" "1A2B")
+  end
+
+  it "supports NumberLiteral#//, unary +/-, ~, chr, kind, and to_number" do
+    src = <<-CR
+      macro m
+        {{ 7 // 2 }},{{ 7.0 // 2.0 }},{{ ~0 }},{{ 65.chr }},{{ 1_u16.kind }},{{ 42_i64.to_number }},{{ 5.- }},{{ 5.+ }}
+      end
+      CR
+    MacroSpec.expand!(src, "m").strip.should eq "3,3.0,-1,'A',:u16,42,-5,5"
+    MacroSpec.expand("macro m\n{{ 7 // 0 }}\nend", "m").ok?.should be_false
+    MacroSpec.expand("macro m\n{{ 1.5.~ }}\nend", "m").ok?.should be_false
+  end
+
+  it "matches MacroId symmetrically against StringLiteral and SymbolLiteral in == while keeping HashLiteral#[] structural" do
+    src = <<-CR
+      macro m(id_arg)
+        {% h = {:en => 1, "fr" => 2} %}
+        {{ "en" == id_arg.id }},{{ :en == id_arg.id }},{{ id_arg.id == :en }},{{ "en" == :en }},{{ h[:en] }},{{ h["fr"] }},{{ h[id_arg.id] }}
+      end
+      CR
+    MacroSpec.expand!(src, "m(en)").strip.should eq "true,true,true,false,1,2,nil"
   end
 end
