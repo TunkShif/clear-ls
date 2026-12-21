@@ -33,7 +33,10 @@ module ClearLS::IDE
       end
       if hit = TypeInfo.new(@state, @bodies, @typing).call_at(offset)
         _, matches, _ = hit
-        return matches.flat_map { |m| [m.site] + method_implementations(m.site.item, m.owner) }.uniq.first(MAX_RESULTS)
+        return matches.flat_map { |m|
+          base = m.site.item.signature.try(&.is_abstract) ? [] of Semantics::Site : [m.site]
+          base + method_implementations(m.site.item, m.owner)
+        }.uniq.first(MAX_RESULTS)
       end
       if t = type_at(offset)
         return map.descendants(t).flat_map { |d| map[d].declaration_sites.first(1) }.first(MAX_RESULTS)

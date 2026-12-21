@@ -152,8 +152,10 @@ describe "implementation" do
   it "finds implementations of abstract defs, calls, and types" do
     with_client(NAV_APP, PRELUDE_FILES) do |c|
       nav_lines(c, "textDocument/implementation", "area : Int32\n\n  def", 0).should eq [9, 15]
-      # On a call: the target plus its overrides.
-      nav_lines(c, "textDocument/implementation", "area\n  s.describe").should eq [1, 9, 15]
+      # On a call to an abstract def: only concrete implementations (not the abstract def itself).
+      nav_lines(c, "textDocument/implementation", "area\n  s.describe").should eq [9, 15]
+      # On a call to a concrete def: the target plus its overrides.
+      nav_lines(c, "textDocument/implementation", "describe\n  io.gets").should eq [3]
       nav_lines(c, "textDocument/implementation", "Shape\n  abstract", 0).should eq [8, 14, 20]
     end
   end
