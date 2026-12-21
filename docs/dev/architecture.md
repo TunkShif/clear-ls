@@ -81,7 +81,8 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
   `Index#try_dangling_member_cutoff` retries with a byte-length-preserving
   sanitized copy so completion keystrokes keep downstream declarations intact.
 - **A file sees what its program sees.** One DefMap per view: the
-  project (prelude + closure of shard targets, else `src/`), each nested
+  project (prelude + closure of resolved entries: `compiler.entries`,
+  `shard.yml` targets, or conventional `src/<name>.cr`; else `src/`), each nested
   project, each spec program, and each other workspace file (scripts,
   loose files: prelude + own closure). `Index#def_map_for(file)`; the
   server keys Typing by map and keeps it while the map is live.
@@ -216,7 +217,8 @@ big tables via `truncated_value`.
 
 ### Workspace identity
 
-- `Index::View`: project (shard targets or `src/`), nested projects,
+- `Index::View`: project (resolved entries from `Project.resolve_entries`,
+  else `src/`), nested projects,
   spec programs (spec files grouped by their top `spec_helper`, like
   `crystal spec`; support files under `spec/` join the program that
   requires them), per-file views for scripts/loose files, a library
@@ -570,8 +572,10 @@ big tables via `truncated_value`.
 - `Compiler::Job`: subprocess with timeout and cancel. `wait` yields, so
   only spawned fibers call it.
 - `Output`: JSON error frames on stderr, text warnings.
-- `Toolchain`: check/expand/format commands; `EntryPoints` from
-  shard targets.
+- `Toolchain`: check/expand/format commands; `EntryPoints` backed by
+  `Workspace::Project.resolve_entries` (`compiler.entries` → `shard.yml`
+  targets → conventional `src/<name>.cr`, with once-per-root warnings when
+  paths are missing or no entry exists in a `shard.yml` project).
 - `Checker`: debounces and supersedes per entry point, merges per file,
   and clears files that became clean.
 - `Exporter`: the `macro finished` source plus `Facts.parse`; each method
