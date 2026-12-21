@@ -59,18 +59,19 @@ module ClearLS::LSP
         @indexes.first?.try(&.project.root) || @roots.first? || Dir.current
     end
 
+    # Explicit `compiler.entries` paths for *dir*, if the setting applies to
+    # it: always on the primary root, and on other workspace roots where at
+    # least one configured file exists.
+    private def configured_entries_for(dir : String) : Array(String)?
+      return nil unless (i = @roots.index(dir)) && (list = @settings.strings?("compiler.entries"))
+      full = list.map { |e| File.expand_path(e, dir) }
+      (i == 0 || full.any? { |e| File.file?(e) }) ? full : nil
+    end
+
     # Entry points of the project in *dir*: `compiler.entries` relative
-    # to it, else its shard targets. The setting applies to the primary
-    # root, and to other workspace roots where one of its files exists.
+    # to it, else its shard targets, else conventional `src/<name>.cr`.
     private def entry_points(dir : String) : Compiler::EntryPoints
-      @entry_points[dir] ||= begin
-        entries = nil.as(Array(String)?)
-        if (i = @roots.index(dir)) && (list = @settings.strings?("compiler.entries"))
-          full = list.map { |e| File.expand_path(e, dir) }
-          entries = full if i == 0 || full.any? { |e| File.file?(e) }
-        end
-        Compiler::EntryPoints.new(dir, entries)
-      end
+      @entry_points[dir] ||= Compiler::EntryPoints.new(dir, configured_entries_for(dir))
     end
 
     private def start_compiler : Nil

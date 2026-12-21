@@ -56,6 +56,7 @@ module ClearLS::LSP
     property cache_allowed = false
     property warmup_allowed = false
     @warned_capped_roots = Set(String).new
+    @warned_entry_roots = Set(String).new
 
     def initialize(@transport : Transport)
     end
@@ -491,6 +492,7 @@ module ClearLS::LSP
       @jobs.each_value { |j| j.cancel(ErrorCode::ContentModified, "workspace folder removed during #{j.method.split('/').last}") }
       forget_root(root)
       @warned_capped_roots.delete(root)
+      @warned_entry_roots.delete(root)
       # Open buffers of the root now belong to the index that answers
       # for them (a view of their own, or another root's).
       @vfs.snapshot.files.each do |f|
@@ -514,6 +516,7 @@ module ClearLS::LSP
       idx = nil.as(Workspace::Index?)
       elapsed = Time.measure do
         project = @project_factory.call(root)
+        project.configured_entries = configured_entries_for(root)
         i = Workspace::Index.new(project, @vfs)
         apply_expansion_budgets(i)
         i.on_def_map_capped = ->(stats : Semantics::BuildStats) { warn_def_map_capped(root, stats) }
@@ -537,6 +540,7 @@ module ClearLS::LSP
       idx = idx.not_nil!
       seeded = idx.seeded > 0 ? ", #{idx.seeded} shared" : ""
       Log.info { "index ready: #{root}: #{idx.size} files in #{elapsed.total_milliseconds.round}ms#{cache_summary(idx)}#{seeded}" }
+      report_entry_status(root, idx.project.resolved_entries)
       idx
     end
 
@@ -605,6 +609,7 @@ module ClearLS::LSP
       @last_index = nil
       @typings.clear
       @warned_capped_roots.clear
+      @warned_entry_roots.clear
       load_index(token: progress_token(params.as_h?.try(&.["workDoneToken"]?)))
       warmup_restart
       # This session's facts are current: keep them in the new index.
@@ -674,6 +679,60 @@ module ClearLS::LSP
                ""
              end
       msg = "clear-ls: declaration macro expansion hit #{detail} (#{stats}); some macro-generated declarations may be missing.#{hint}"
+      @transport.write(JsonRpc.notification("window/showMessage", MessageParams.new(2, msg)))
+    end
+
+    private def relative_entry_paths(root : String, paths : Array(String)) : String
+      paths.map { |p| Path[p].relative_to(root).to_s rescue p }.join(", ")
+    end
+
+    private def report_entry_status(root : String, resolved : Workspace::Project::ResolvedEntries) : Nil
+      prefix = @roots.size > 1 ? "#{File.basename(root)}: " : ""
+      entries_str = relative_entry_paths(root, resolved.entries)
+      missing_str = relative_entry_paths(root, resolved.missing)
+
+      case resolved.source
+      in .none?
+        Log.info { "entries #{root}: none (loose files, single-file mode)" }
+      in .configured?
+        Log.info { "entries #{root}: #{entries_str} (from compiler.entries)" }
+        unless resolved.missing.empty?
+          warn_entry_once(root, "clear-ls: #{prefix}compiler.entries lists missing file(s): #{missing_str} (using #{entries_str}).")
+        end
+      in .shard_targets?
+        Log.info { "entries #{root}: #{entries_str} (from shard.yml targets)" }
+        unless resolved.missing.empty?
+          warn_entry_once(root, "clear-ls: #{prefix}shard.yml targets.*.main points to missing file(s): #{missing_str} (using #{entries_str}).")
+        end
+      in .convention?
+        Log.info { "entries #{root}: #{entries_str} (from shard.yml name)" }
+      in .missing_configured?
+        msg = if resolved.missing.empty?
+                "clear-ls: #{prefix}compiler.entries is empty; compiler checks will run per-file (single-file mode). Set `compiler.entries` or remove it to use shard.yml."
+              else
+                "clear-ls: #{prefix}no files from compiler.entries exist (#{missing_str}); compiler checks will run per-file (single-file mode). Check `compiler.entries` in your settings."
+              end
+        warn_entry_once(root, msg)
+      in .missing_targets?
+        msg = if resolved.missing.empty?
+                "clear-ls: #{prefix}shard.yml targets have no valid `main` file; compiler checks will run per-file (single-file mode). Fix `targets` in shard.yml or set `compiler.entries`."
+              else
+                "clear-ls: #{prefix}shard.yml targets.*.main points to missing file(s): #{missing_str}; compiler checks will run per-file (single-file mode). Fix `targets` in shard.yml or set `compiler.entries`."
+              end
+        warn_entry_once(root, msg)
+      in .missing?
+        detail = if name = resolved.shard_name
+                   "no `targets` in shard.yml and no `src/#{name}.cr`"
+                 else
+                   "no `targets` in shard.yml"
+                 end
+        warn_entry_once(root, "clear-ls: #{prefix}no entry target found (#{detail}); compiler checks will run per-file (single-file mode). Add `targets` to shard.yml (for apps) or set `compiler.entries` (for libraries).")
+      end
+    end
+
+    private def warn_entry_once(root : String, msg : String) : Nil
+      return unless @warned_entry_roots.add?(root)
+      Log.warn { msg }
       @transport.write(JsonRpc.notification("window/showMessage", MessageParams.new(2, msg)))
     end
 

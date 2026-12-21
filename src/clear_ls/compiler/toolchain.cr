@@ -69,14 +69,17 @@ module ClearLS::Compiler
   # Which programs to compile to check a file.
   #
   # Crystal checks whole programs, so a file is checked through every
-  # program that requires it: the `targets` in `shard.yml` whose require
-  # closure contains it. Files outside every target (scripts, specs) are
+  # program that requires it: the configured entries, `targets` in
+  # `shard.yml`, or conventional `src/<name>.cr` whose require closure
+  # contains it. Files outside every target (scripts, specs) are
   # compiled on their own.
   class EntryPoints
     getter targets : Array(String)
+    getter resolved : Workspace::Project::ResolvedEntries
 
     def initialize(@root : String, targets : Array(String)? = nil)
-      @targets = targets || self.class.shard_targets(@root)
+      @resolved = Workspace::Project.resolve_entries(@root, targets)
+      @targets = @resolved.entries
     end
 
     # `targets.*.main` from `shard.yml`, as absolute paths of existing

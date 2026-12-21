@@ -79,6 +79,24 @@ describe EntryPoints do
   ensure
     FileUtils.rm_rf(root) if root
   end
+
+  it "falls back to conventional src/<name>.cr for library shards without targets" do
+    root = File.tempname("clear-ls-lib-entry")
+    Dir.mkdir_p(File.join(root, "src", "foo-bar"))
+    File.write(File.join(root, "shard.yml"), "name: foo-bar\nversion: 0.1.0\n")
+    entry = File.join(root, "src", "foo-bar.cr")
+    child = File.join(root, "src", "foo-bar", "util.cr")
+    File.write(entry, "")
+    File.write(child, "")
+    requires = {entry => [child], child => [] of String}
+
+    ep = EntryPoints.new(root)
+    ep.resolved.source.should eq ClearLS::Workspace::Project::EntrySource::Convention
+    ep.targets.should eq [entry]
+    ep.for(child) { |p| requires[p]? }.should eq [entry]
+  ensure
+    FileUtils.rm_rf(root) if root
+  end
 end
 
 describe ClearLS::Compiler::Job do

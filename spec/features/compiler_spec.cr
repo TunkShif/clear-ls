@@ -89,6 +89,108 @@ describe "compiler diagnostics" do
       c.notifications("textDocument/publishDiagnostics").should be_empty
     end
   end
+
+  it "checks conventional library shard src/<name>.cr at startup without warning", tags: "slow" do
+    with_client({
+      "shard.yml"          => "name: my-lib\nversion: 0.1.0\n",
+      "src/my-lib.cr"      => "require \"./my_lib/util\"\nMyLib.run\n",
+      "src/my_lib/util.cr" => "module MyLib\n  def self.run\n    1.nope\n  end\nend\n",
+    }, compiler: COMPILER_ON) do |c|
+      c.wait_compiler
+      c.notifications("window/showMessage").should be_empty
+      diags = c.diagnostics("src/my_lib/util.cr").not_nil!
+      diags.size.should eq 1
+      diags.first["message"].should eq "undefined method 'nope' for Int32"
+    end
+  end
+end
+
+describe "entry target resolution and warnings" do
+  it "warns once when a shard.yml project has no targets and no conventional src/<name>.cr" do
+    with_client({
+      "shard.yml"  => "name: my_app\nversion: 0.1.0\n",
+      "src/app.cr" => "class App; end\n",
+    }) do |c|
+      msgs = c.notifications("window/showMessage")
+      msgs.size.should eq 1
+      msgs[0]["type"].as_i.should eq 2
+      text = msgs[0]["message"].as_s
+      text.should contain "src/my_app.cr"
+      text.should contain "single-file mode"
+      text.should contain "targets"
+      text.should contain "compiler.entries"
+    end
+  end
+
+  it "warns when shard.yml targets.*.main points to missing files" do
+    with_client({
+      "shard.yml"     => "name: my_app\ntargets:\n  app:\n    main: src/missing.cr\n",
+      "src/my_app.cr" => "class App; end\n",
+    }) do |c|
+      msgs = c.notifications("window/showMessage")
+      msgs.size.should eq 1
+      msgs[0]["type"].as_i.should eq 2
+      text = msgs[0]["message"].as_s
+      text.should contain "targets.*.main"
+      text.should contain "src/missing.cr"
+      text.should contain "single-file mode"
+    end
+  end
+
+  it "warns about missing targets even when another target exists" do
+    with_client({
+      "shard.yml"  => "name: my_app\ntargets:\n  app:\n    main: src/app.cr\n  gone:\n    main: src/gone.cr\n",
+      "src/app.cr" => "class App; end\n",
+    }) do |c|
+      msgs = c.notifications("window/showMessage")
+      msgs.size.should eq 1
+      msgs[0]["type"].as_i.should eq 2
+      text = msgs[0]["message"].as_s
+      text.should contain "src/gone.cr"
+      text.should contain "using src/app.cr"
+    end
+  end
+
+  it "warns when compiler.entries points to missing files" do
+    with_client({
+      "shard.yml"  => "name: my_app\nversion: 0.1.0\n",
+      "src/app.cr" => "class App; end\n",
+    }, compiler: {enabled: false, entries: ["src/missing.cr"]}) do |c|
+      msgs = c.notifications("window/showMessage")
+      msgs.size.should eq 1
+      msgs[0]["type"].as_i.should eq 2
+      text = msgs[0]["message"].as_s
+      text.should contain "compiler.entries"
+      text.should contain "src/missing.cr"
+    end
+  end
+
+  it "stays silent for valid targets, conventional src/<name>.cr, valid compiler.entries, and loose files" do
+    with_client({
+      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr" => "class App; end\n",
+    }) do |c|
+      c.notifications("window/showMessage").should be_empty
+    end
+
+    with_client({
+      "shard.yml"     => "name: my-lib\nversion: 0.1.0\n",
+      "src/my-lib.cr" => "module MyLib; end\n",
+    }) do |c|
+      c.notifications("window/showMessage").should be_empty
+    end
+
+    with_client({
+      "shard.yml" => "name: crystal-pg\nversion: 0.1.0\n",
+      "src/pg.cr" => "module PG; end\n",
+    }, compiler: {enabled: false, entries: ["src/pg.cr"]}) do |c|
+      c.notifications("window/showMessage").should be_empty
+    end
+
+    with_client({"scratch.cr" => "puts 1\n"}) do |c|
+      c.notifications("window/showMessage").should be_empty
+    end
+  end
 end
 
 describe "clearLs/expandMacro" do

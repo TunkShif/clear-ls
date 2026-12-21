@@ -95,7 +95,7 @@ describe "macro expansion budgets" do
       make B
       make C
       CR
-    c = FeatureClient.new({"shard.yml" => "name: app\nversion: 0.1.0\n", "src/a.cr" => src}, budgets: {maxExpansions: 1})
+    c = FeatureClient.new({"shard.yml" => "name: app\nversion: 0.1.0\n", "src/app.cr" => src}, budgets: {maxExpansions: 1})
     begin
       map = c.server.primary_index.def_map
       map.stats.capped?.should be_true
@@ -108,7 +108,7 @@ describe "macro expansion budgets" do
       msgs[0]["type"].as_i.should eq 2
       msgs[0]["message"].as_s.should contain("budgets.maxExpansions")
 
-      u = c.open("src/a.cr")
+      u = c.open("src/app.cr")
       c.notify("textDocument/didChange", {textDocument: {uri: u, version: 2}, contentChanges: [{text: "#{src}\nclass Extra; end\n"}]})
       c.server.primary_index.def_map.stats.capped?.should be_true
       c.notifications("window/showMessage").size.should eq 1

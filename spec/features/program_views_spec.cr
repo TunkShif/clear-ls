@@ -38,6 +38,30 @@ describe "workspace scope" do
     end
   end
 
+  it "uses conventional src/<name>.cr and compiler.entries for the project DefMap" do
+    # Conventional library shard: src/my-lib.cr is the root, so unrequired files in src/ stay out of the project view.
+    with_client({
+      "shard.yml"          => "name: my-lib\nversion: 0.1.0\n",
+      "src/my-lib.cr"      => "require \"./my_lib/item\"\n",
+      "src/my_lib/item.cr" => "class Item; end\n",
+      "src/bind_gen.cr"    => "class GeneratorOnly; end\n",
+    }) do |c|
+      c.server.index.def_map.lookup_path("Item").should_not be_nil
+      c.server.index.def_map.lookup_path("GeneratorOnly").should be_nil
+    end
+
+    # compiler.entries also drives the project DefMap when shard.yml has no targets and no src/<name>.cr.
+    with_client({
+      "shard.yml"      => "name: crystal-pg\nversion: 0.1.0\n",
+      "src/pg.cr"      => "require \"./pg/conn\"\n",
+      "src/pg/conn.cr" => "class Conn; end\n",
+      "src/extra.cr"   => "class ExtraOnly; end\n",
+    }, compiler: {enabled: false, entries: ["src/pg.cr"]}) do |c|
+      c.server.index.def_map.lookup_path("Conn").should_not be_nil
+      c.server.index.def_map.lookup_path("ExtraOnly").should be_nil
+    end
+  end
+
   it "finds the project above a client root inside it" do
     with_project_root = File.tempname("clear-ls-scope")
     Dir.mkdir_p(File.join(with_project_root, "src/sub"))
