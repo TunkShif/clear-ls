@@ -1,5 +1,12 @@
 module ClearLS::Macros
   class Interpreter
+    # Methods intentionally kept fail-closed on AST/value receivers (e.g.,
+    # non-deterministic RNG). Tracked by `tools/macro_parity/api_matrix.py`.
+    UNSUPPORTED_METHODS = {
+      "ArrayLiteral" => Set{"shuffle"},
+      "TupleLiteral" => Set{"shuffle"},
+    }
+
     # Method dispatch on a macro-time value (`recv.name(args)`), ported
     # from crystal/macros/methods.cr. Anything not listed fails closed.
     def interpret(recv : Value, name : String, args : Array(Value), named_args : Array(NamedV)? = nil, block : CallBlock? = nil, node : Syntax::Node? = nil) : Value
@@ -858,6 +865,9 @@ module ClearLS::Macros
         when "name"
           return MacroIdV.new("Nil") if n.kind.nilable_type? || n.kind.nilable_constant?
           return MacroIdV.new(n.text.split("::").reject(&.empty?).last? || n.text)
+        when "types"
+          no_args!(name, args, node)
+          return ArrV.new([recv.as(Value)])
         end
       when "Generic"
         case name
@@ -873,6 +883,9 @@ module ClearLS::Macros
           params = n.field(Syntax::Field::Params)
           children = params ? params.named_children : n.named_children[1..]
           return ArrV.new(children.map { |c| convert(c) })
+        when "types"
+          no_args!(name, args, node)
+          return ArrV.new([recv.as(Value)])
         end
       when "Union"
         if name == "types"
@@ -1014,12 +1027,7 @@ module ClearLS::Macros
         when "name"  then return MacroIdV.new(Converter.named_key(n))
         when "value" then return convert(Converter.named_value(n))
         end
-      when "Splat", "DoubleSplat"
-        if name == "exp"
-          inner = n.named_children.first?
-          return inner ? convert(inner) : NopV.new
-        end
-      when "Def"
+      when "Def", "External"
         case name
         when "name"
           return MacroIdV.new(n.field_text(Syntax::Field::Name) || "")
@@ -1085,16 +1093,6 @@ module ClearLS::Macros
         when "then" then return node_child(recv, Syntax::Field::Then)
         when "else" then return node_child(recv, Syntax::Field::Else)
         end
-      when "And", "Or"
-        case name
-        when "left"  then return node_child(recv, Syntax::Field::Lhs)
-        when "right" then return node_child(recv, Syntax::Field::Rhs)
-        end
-      when "Not"
-        if name == "exp"
-          inner = n.named_children.first?
-          return inner ? convert(inner) : NopV.new
-        end
       when "Expressions"
         if name == "expressions"
           return ArrV.new(n.named_children.map { |c| convert(c) })
@@ -1112,10 +1110,18 @@ module ClearLS::Macros
         end
       when "MacroId"
         # unreachable — MacroId is its own value class
-      when "TypeOf", "SizeOf", "UninitializedVar", "PointerOf"
-        if name == "exp" || name == "type"
-          inner = n.named_children.first?
-          return inner ? convert(inner) : NopV.new
+      when "TypeOf"
+        if name == "args"
+          return ArrV.new(n.named_children.map { |c| convert(c) })
+        end
+      when "UninitializedVar"
+        case name
+        when "var"
+          v = n.field(Syntax::Field::Var) || n.named_child(0)
+          return v ? (v.kind.identifier? ? MacroIdV.new(v.text) : convert(v)) : NopV.new
+        when "type"
+          t = n.field(Syntax::Field::Type) || n.named_child(1)
+          return t ? convert(t) : NopV.new
         end
       when "While"
         case name
@@ -1130,6 +1136,29 @@ module ClearLS::Macros
         case name
         when "body"    then return node_child(recv, Syntax::Field::Body)
         when "rescues" then return ArrV.new(n.named_children.select(&.kind.rescue?).map { |c| convert(c) })
+        end
+      end
+
+      # Inherited abstract parent-class dispatch (mirrors crystal/macros/methods.cr).
+      if recv.is_a_type?("BinaryOp")
+        case name
+        when "left"
+          left = n.field(Syntax::Field::Lhs) || n.named_children.find { |c| !c.kind.operator? }
+          return left ? convert(left) : NopV.new
+        when "right"
+          right = n.field(Syntax::Field::Rhs) || n.named_children.reverse_each.find { |c| !c.kind.operator? }
+          return right ? convert(right) : NopV.new
+        end
+      elsif recv.is_a_type?("UnaryExpression")
+        if name == "exp"
+          inner = n.named_children.find { |c| !c.kind.operator? }
+          return inner ? convert(inner) : NopV.new
+        end
+      elsif recv.is_a_type?("ControlExpression")
+        if name == "exp"
+          inner = n.named_children.first?
+          inner = inner.named_child(0) if inner && inner.kind.argument_list?
+          return inner ? convert(inner) : NopV.new
         end
       end
 

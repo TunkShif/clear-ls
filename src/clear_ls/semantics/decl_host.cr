@@ -257,6 +257,15 @@ module ClearLS::Semantics
   class DeclTypeRef < Macros::TypeRef
     alias V = Macros::Value
 
+    # TypeNode methods intentionally kept fail-closed at declaration time
+    # (they depend on post-semantic instance/class variable inference).
+    # Tracked by `tools/macro_parity/api_matrix.py`.
+    UNSUPPORTED_TYPE_NODE_METHODS = Set{
+      "class_vars",
+      "has_inner_pointers?",
+      "instance_vars",
+    }
+
     getter def_map : DefMap
     getter id : TypeId
     getter? metaclass : Bool
@@ -434,10 +443,8 @@ module ClearLS::Semantics
         nodes = DeclTypeRef.annotation_nodes(@def_map, @id, match_id, parser)
         record(host, "annotations", match_id.try { |id| @def_map[id].full_name }, DeclTypeRef.digest_annotations(@def_map, @id, match_id, nodes))
         Macros::ArrV.new(nodes.map { |a| Macros::NodeV.new(a, "Annotation").as(V) })
-      when "instance_vars", "class_vars"
-        # Unsupported at declaration time: fail closed.
-        nil
       else
+        return nil if UNSUPPORTED_TYPE_NODE_METHODS.includes?(method)
         nil
       end
     end

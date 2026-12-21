@@ -1631,3 +1631,59 @@ describe "Macro AST Generic/Metaclass/Pointer node parity" do
     MacroSpec.expand!(src, "res_decl(x : (Int32 | String).class)", host: host).strip.should eq %("resolved_umeta")
   end
 end
+
+# Macro type hierarchy, inherited parent dispatch, and fail-closed tables (#49, #29).
+describe "Macro type hierarchy and AST node dispatch parity" do
+  it "matches Crystal's macro type parent hierarchy" do
+    # Def < ASTNode, External < Def (not inverted)
+    Macros::TYPE_PARENTS["Def"].should eq "ASTNode"
+    Macros::TYPE_PARENTS["External"].should eq "Def"
+    # UnaryExpression membership matches compiler/crystal/macros/types.cr
+    Macros::TYPE_PARENTS["Out"].should eq "UnaryExpression"
+    Macros::TYPE_PARENTS["MacroVerbatim"].should eq "UnaryExpression"
+    Macros::TYPE_PARENTS["OffsetOf"].should eq "ASTNode"
+    Macros::TYPE_PARENTS["UninitializedVar"].should eq "ASTNode"
+    Macros::TYPE_PARENTS["ReadInstanceVar"].should eq "ASTNode"
+    # NoReturn is a known macro type (bottom type)
+    Macros::KNOWN_TYPES.includes?("NoReturn").should be_true
+
+    src = <<-CR
+      macro check_def(d)
+        {{ d.is_a?(Def) }},{{ d.is_a?(External) }},{{ d.is_a?(ASTNode) }},{{ d.is_a?(NoReturn) }}
+      end
+      CR
+    MacroSpec.expand!(src, "check_def(def foo; 1; end)").strip.should eq "true,false,true,false"
+  end
+
+  it "supports Path#types and Generic#types returning [self] while failing closed on Metaclass/ProcNotation" do
+    src = <<-CR
+      macro show_types(decl)
+        {{ decl.type.types.size }}:{{ decl.type.types.map(&.id).join(",") }}
+      end
+      CR
+    MacroSpec.expand!(src, "show_types(x : String)").strip.should eq %(1:"String")
+    MacroSpec.expand!(src, "show_types(x : Array(Int32))").strip.should eq %(1:"Array(Int32)")
+    MacroSpec.expand!(src, "show_types(x : Int32 | String)").strip.should eq %(2:"Int32,String")
+    MacroSpec.expand(src, "show_types(x : Foo.class)").ok?.should be_false
+    MacroSpec.expand(src, "show_types(x : Int32 -> String)").ok?.should be_false
+  end
+
+  it "dispatches inherited UnaryExpression#exp and BinaryOp#left/#right" do
+    unary = "macro u(x)\n{{ x.exp }}\nend"
+    MacroSpec.expand!(unary, "u(!flag)").strip.should eq "flag"
+    MacroSpec.expand!(unary, "u(sizeof(Int32))").strip.should eq "Int32"
+    MacroSpec.expand!(unary, "u(pointerof(x))").strip.should eq "x"
+
+    binary = "macro b(x)\n{{ x.left }}|{{ x.right }}\nend"
+    MacroSpec.expand!(binary, "b(a && b)").strip.should eq "a|b"
+    MacroSpec.expand!(binary, "b(a || b)").strip.should eq "a|b"
+  end
+
+  it "fails closed on explicitly unsupported top-level macro methods" do
+    {"debug", "read_file?(\"a\")", "host_flag?(:linux)", "env(\"HOME\")", "run(\"./x\")"}.each do |call|
+      res = MacroSpec.expand("macro m\n{% #{call} %}\nend", "m")
+      res.ok?.should be_false
+      res.failure.not_nil!.message.should contain("unsupported top-level macro method")
+    end
+  end
+end

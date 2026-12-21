@@ -1829,6 +1829,25 @@ module ClearLS::Macros
       recv.is_a_type?(name)
     end
 
+    # Top-level macro methods intentionally kept fail-closed (external I/O,
+    # subprocesses, host-target flags, compiler-only type parsing, or debug
+    # inspection). Tracked by `tools/macro_parity/api_matrix.py`.
+    UNSUPPORTED_TOP_LEVEL = Set{
+      "`",
+      "debug",
+      "env",
+      "file_exists?",
+      "host_flag?",
+      "p!",
+      "parse_type",
+      "pp!",
+      "read_dir",
+      "read_file",
+      "read_file?",
+      "run",
+      "system",
+    }
+
     # Methods callable without a receiver inside macro code (compiler's
     # top-level macro methods).
     private def eval_top_level(name : String, args : Array(Value), node : Syntax::Node, named_args = nil, block = nil) : Value
@@ -1854,10 +1873,10 @@ module ClearLS::Macros
         b = args[1]?.try { |v| string_arg(v) }
         fail!("compare_versions expects string literals", node) unless a && b
         NumV.new(compare_versions(a, b, node).to_i64)
-      when "env", "system", "run", "`", "read_file", "file_exists?", "read_dir",
-           "parse_type", "pp!", "p!"
-        fail!("unsupported top-level macro method #{name}", node)
       else
+        if UNSUPPORTED_TOP_LEVEL.includes?(name)
+          fail!("unsupported top-level macro method #{name}", node)
+        end
         fail!("undefined macro variable or method '#{name}'", node)
       end
     end
