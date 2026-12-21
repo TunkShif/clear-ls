@@ -1769,4 +1769,24 @@ describe "Macro type hierarchy and AST node dispatch parity" do
       CR
     MacroSpec.expand!(src, "m(en)").strip.should eq "true,true,true,false,1,2,nil"
   end
+
+  it "captures macro puts/print/p output when stdout_io is provided and stays a no-op otherwise" do
+    src = <<-CR
+      macro m
+        {% puts "hello", :sym, 42 %}
+        {% print "a", "b" %}
+        {% puts "" %}
+        {% p "quoted", [1, 2] %}
+      end
+      CR
+    macro_def = MacroSpec.find_macro_def(src)
+    call = MacroSpec.parse_root("m").named_child(0).not_nil!
+
+    # Default nil stdout_io produces no output and succeeds cleanly.
+    Macros::Expander.new.expand(macro_def, call, "spec.cr").ok?.should be_true
+
+    buf = IO::Memory.new
+    Macros::Expander.new(stdout_io: buf).expand(macro_def, call, "spec.cr").ok?.should be_true
+    buf.to_s.should eq "hello\n:sym\n42\nab\n\"quoted\"\n[1, 2]\n"
+  end
 end

@@ -65,7 +65,7 @@ module ClearLS::Macros
   end
 
   class Expander
-    def initialize(@host : Host = Host.new, *, @step_limit = 100_000, @max_output = 256 * 1024)
+    def initialize(@host : Host = Host.new, *, @step_limit = 100_000, @max_output = 256 * 1024, @stdout_io : IO? = nil)
     end
 
     # *call*: the caller's call CST node (`call`, `index_call` like `Di[X]`
@@ -74,7 +74,7 @@ module ClearLS::Macros
     def expand(macro_def : Syntax::Node, call : Syntax::Node, file : String, *, caller_host : Host? = nil) : Result
       interp : Interpreter? = nil
       begin
-        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, caller_host: caller_host)
+        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, caller_host: caller_host, stdout_io: @stdout_io)
         Result.new(text: interp.run(macro_def), failure: nil)
       rescue SkipFile
         Result.new(text: interp.not_nil!.current_output, failure: nil, skipped_file: true)
@@ -90,7 +90,7 @@ module ClearLS::Macros
       interp : Interpreter? = nil
       begin
         recorder = SpanRecorder.new
-        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file, caller_host: caller_host)
+        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file, caller_host: caller_host, stdout_io: @stdout_io)
         text = interp.run(macro_def)
         SpanResult.new(text: text, span_map: recorder.finish(call_file, call.range), failure: nil)
       rescue SkipFile
@@ -119,7 +119,7 @@ module ClearLS::Macros
       begin
         recorder = SpanRecorder.new
         interp = Interpreter.new(@host, node, file, @step_limit, @max_output,
-          recorder: recorder, call_file: source_file, macro_file: source_file, vars: vars)
+          recorder: recorder, call_file: source_file, macro_file: source_file, vars: vars, stdout_io: @stdout_io)
         text = interp.run_inline(node)
         SpanResult.new(text: text, span_map: recorder.finish(source_file, node.range), failure: nil, skipped_file: false)
       rescue SkipFile
@@ -154,7 +154,7 @@ module ClearLS::Macros
       begin
         recorder = SpanRecorder.new
         interp = Interpreter.new(@host, anchor, file, @step_limit, @max_output,
-          recorder: recorder, call_file: trigger_file, macro_file: macro_file)
+          recorder: recorder, call_file: trigger_file, macro_file: macro_file, stdout_io: @stdout_io)
         text = interp.run_hook(macro_def, args)
         SpanResult.new(text: text, span_map: recorder.finish(trigger_file, trigger_range), failure: nil, skipped_file: false)
       rescue SkipFile
@@ -246,7 +246,7 @@ module ClearLS::Macros
 
     def initialize(@host : Host, @call : Syntax::Node, @file : String, @step_limit : Int32, @max_output : Int32,
                    *, @recorder : SpanRecorder? = nil, call_file : FileId = FileId.new(0_u32), macro_file : FileId = call_file,
-                   vars : Hash(String, Value)? = nil, @caller_host : Host? = nil)
+                   vars : Hash(String, Value)? = nil, @caller_host : Host? = nil, @stdout_io : IO? = nil)
       @call_file = call_file
       @macro_file = macro_file
       @io = IO::Memory.new
@@ -1861,7 +1861,28 @@ module ClearLS::Macros
         else
           BoolV.new(v)
         end
-      when "puts", "print", "p", "pp", "debug!"
+      when "puts"
+        if out_io = @stdout_io
+          args.each do |arg|
+            out_io.puts(arg.is_a?(StrV) ? arg.value : format_value(arg))
+          end
+        end
+        NopV.new
+      when "print"
+        if out_io = @stdout_io
+          args.each do |arg|
+            out_io.print(arg.is_a?(StrV) ? arg.value : format_value(arg))
+          end
+        end
+        NopV.new
+      when "p", "pp"
+        if out_io = @stdout_io
+          args.each do |arg|
+            out_io.puts(format_value(arg))
+          end
+        end
+        NopV.new
+      when "debug!"
         NopV.new
       when "warning"
         # Crystal emits a compiler warning and produces no code.
