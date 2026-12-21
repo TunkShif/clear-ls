@@ -108,8 +108,10 @@ module ClearLS::IDE
             target = p.kind.splat? ? p.named_child(0) : p
             emit.call(target.range, TokenType::TypeParameter, TokenModifier::Declaration) if target
           end
-        when .comment?, .string_node?, .heredoc_body?
-          next node.kind.string_node? # interpolations may contain code
+        when .comment?
+          next false
+        when .string_node?, .heredoc_body?
+          next true # interpolations may contain code
         end
         true
       end

@@ -156,7 +156,7 @@ module ClearLS::HIR
       when .macro_for?, .macro_expression?, .macro_statement?, .macro_verbatim?, .macro_begin?
         # Their output needs macro evaluation.
         add(ExprKind::Missing, node.range, syntax: node.kind)
-      when .comment?, .heredoc_body?
+      when .comment?, .heredoc_body?, .loc_pragma_push?, .loc_pragma_pop?, .loc_pragma_location?
         add(ExprKind::Other, node.range)
       when .method_def?, .abstract_method_def?, .macro_def?, .fun_def?, .lib_def?
         # Separate body / not executable here.
@@ -305,18 +305,31 @@ module ClearLS::HIR
     end
 
     private def lower_literal(node : Syntax::Node) : ExprId
-      # Interpolations contain expressions.
+      # Interpolations contain expressions. For heredocs, `heredoc_body` is a
+      # trivia sibling outside `heredoc_start`, so walk the paired body here
+      # while in `heredoc_start`'s lexical scope.
       kids = [] of ExprId
-      node.walk do |n|
-        next true if n == node
+      if node.kind.heredoc_start?
+        if body = Syntax.heredoc_body_for(node)
+          lower_interpolations(body, kids)
+        end
+      else
+        lower_interpolations(node, kids)
+      end
+      text = node.kind.integer? || node.kind.float_node? || node.kind.pseudo_constant? ? node.text : nil
+      add(ExprKind::Literal, node.range, syntax: node.kind, text: text, children: kids)
+    end
+
+    private def lower_interpolations(root : Syntax::Node, kids : Array(ExprId)) : Nil
+      root.walk do |n|
+        next true if n == root
+        next false if n.kind.heredoc_body?
         if n.kind.interpolation?
           n.named_children.each { |c| kids << lower(c) }
           next false
         end
         true
       end
-      text = node.kind.integer? || node.kind.float_node? || node.kind.pseudo_constant? ? node.text : nil
-      add(ExprKind::Literal, node.range, syntax: node.kind, text: text, children: kids)
     end
 
     # -- assignments ----------------------------------------------------------
