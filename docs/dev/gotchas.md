@@ -31,6 +31,12 @@ changing it. Grammar quirks are in
 
 - Punctuation is tagged with fields: use `Node#field`, which skips
   anonymous nodes.
+- Grammar `extras` (`comment`, `heredoc_body`, `loc_pragma_*`) can appear
+  as named siblings between any two tokens. `Node#named_children`,
+  `#named_child`, and `#named_child_count` skip `#trivia?` by default;
+  use `#raw_named_*` when comments or `heredoc_body` siblings are needed.
+  Don't use bare `#extra?` to detect trivia: Tree-sitter also marks
+  `ERROR` nodes `extra?`.
 - `class_def` degrades to `ERROR (constant) ...` around half-typed `x.` or
   `if x`, while `y = ` and unclosed `def foo(` stay contained (with `def
   bar` surviving as a sibling) because `end`/`else`/`elsif`/`in`/`then`

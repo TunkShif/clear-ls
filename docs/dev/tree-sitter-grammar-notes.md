@@ -114,11 +114,15 @@ grammar". Upstream PRs are not offered for now.
   `index_call` (with the `pos` call as its receiver); body lowering makes
   the `index_call` itself the implicit object call (`[]` / `[]?`).
 
-- `heredoc_body` sits in `extras` after the line containing
-  `heredoc_start`; `Syntax.heredoc_body_for` pairs the `k`-th start on a
-  line with the `k`-th following body in FIFO order, and `Items::Lower`
-  extends `MacroCall#range` / `text_hash` through trailing `heredoc_body`
-  siblings.
+- `heredoc_body` sits in `extras` after the logical line containing
+  `heredoc_start`; `Node#named_children` / `#named_child` skip grammar
+  trivia (`#trivia?`) by default (use `#raw_named_*` for raw CST
+  children), `Syntax.heredoc_body_for` pairs the `k`-th start on a
+  logical line (including `\` continuations) with the `k`-th following
+  body in FIFO order, `HIR::LowerBody#lower_literal` walks the paired
+  body for `interpolation` expressions in `heredoc_start`'s lexical
+  scope, and `Items::Lower` extends `MacroCall#range` / `text_hash`
+  through trailing `heredoc_body` siblings.
 
 - Parameterless `macro_def`s without `;` stay outside macro mode until
   the first body token, so leading `#` lines attach as direct `(comment)`
