@@ -83,4 +83,71 @@ describe Workspace::Project do
   ensure
     FileUtils.rm_rf(dir) if dir
   end
+
+  it "resolves entry points in precedence order (configured, shard targets, conventional src/<name>.cr, missing)" do
+    dir = File.tempname("clear-ls-entries")
+    Dir.mkdir_p(File.join(dir, "src"))
+    File.write(File.join(dir, "src", "my-lib.cr"), "")
+    File.write(File.join(dir, "src", "other.cr"), "")
+    File.write(File.join(dir, "src", "custom.cr"), "")
+
+    # Loose folder (no shard.yml): no entries, no shard.
+    loose = Workspace::Project.resolve_entries(dir)
+    loose.has_shard.should be_false
+    loose.source.should eq Workspace::Project::EntrySource::None
+    loose.entries.should be_empty
+
+    # Conventional library shard: matches src/<name>.cr verbatim (including dashes).
+    File.write(File.join(dir, "shard.yml"), "name: my-lib\nversion: 0.1.0\n")
+    conv = Workspace::Project.resolve_entries(dir)
+    conv.has_shard.should be_true
+    conv.source.should eq Workspace::Project::EntrySource::Convention
+    conv.entries.should eq [File.join(dir, "src", "my-lib.cr")]
+    conv.missing.should be_empty
+    conv.shard_name.should eq "my-lib"
+
+    # Configured entries override shard.yml and report missing paths.
+    conf = Workspace::Project.resolve_entries(dir, ["src/custom.cr", "src/missing.cr"])
+    conf.source.should eq Workspace::Project::EntrySource::Configured
+    conf.entries.should eq [File.join(dir, "src", "custom.cr")]
+    conf.missing.should eq [File.join(dir, "src", "missing.cr")]
+
+    # All configured entries missing: does not fall back to shard.yml.
+    bad_conf = Workspace::Project.resolve_entries(dir, ["src/nope.cr"])
+    bad_conf.source.should eq Workspace::Project::EntrySource::MissingConfigured
+    bad_conf.entries.should be_empty
+    bad_conf.missing.should eq [File.join(dir, "src", "nope.cr")]
+
+    # Explicit targets take precedence over src/<name>.cr and report missing main paths.
+    File.write(File.join(dir, "shard.yml"), "name: my-lib\ntargets:\n  app:\n    main: src/other.cr\n  gone:\n    main: src/gone.cr\n")
+    targ = Workspace::Project.resolve_entries(dir)
+    targ.source.should eq Workspace::Project::EntrySource::ShardTargets
+    targ.entries.should eq [File.join(dir, "src", "other.cr")]
+    targ.missing.should eq [File.join(dir, "src", "gone.cr")]
+
+    # Explicit targets with only missing files: MissingTargets (does not silently fall back to src/<name>.cr).
+    File.write(File.join(dir, "shard.yml"), "name: my-lib\ntargets:\n  gone:\n    main: src/gone.cr\n")
+    bad_targ = Workspace::Project.resolve_entries(dir)
+    bad_targ.source.should eq Workspace::Project::EntrySource::MissingTargets
+    bad_targ.entries.should be_empty
+    bad_targ.missing.should eq [File.join(dir, "src", "gone.cr")]
+
+    # No targets and no src/<name>.cr: Missing (program_roots still falls back to src/ walk).
+    File.write(File.join(dir, "shard.yml"), "name: unmatched\nversion: 0.1.0\n")
+    none = Workspace::Project.resolve_entries(dir)
+    none.source.should eq Workspace::Project::EntrySource::Missing
+    none.entries.should be_empty
+    none.shard_name.should eq "unmatched"
+
+    project = Workspace::Project.new(dir, ["lib"], nil, nil, "x86_64-unknown-linux-gnu")
+    project.program_roots.should eq [
+      File.join(dir, "src", "custom.cr"),
+      File.join(dir, "src", "my-lib.cr"),
+      File.join(dir, "src", "other.cr"),
+    ]
+    project.configured_entries = [File.join(dir, "src", "custom.cr")]
+    project.program_roots.should eq [File.join(dir, "src", "custom.cr")]
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
 end

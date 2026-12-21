@@ -16,9 +16,32 @@ module ClearLS::Workspace
     getter flags : Set(String)
     getter resolver : RequireResolver
 
+    # How a project's entry points were determined.
+    enum EntrySource
+      None              # no shard.yml and no compiler.entries (loose files)
+      Configured        # compiler.entries setting (one or more files exist)
+      ShardTargets      # targets.*.main in shard.yml (one or more files exist)
+      Convention        # src/<name>.cr from shard.yml name
+      MissingConfigured # compiler.entries set, but no files exist
+      MissingTargets    # shard.yml has targets:, but no main files exist
+      Missing           # shard.yml has no targets and no src/<name>.cr
+    end
+
+    # Result of resolving a root's entry points for both the static index
+    # (`DefMap`) and background compiler checks.
+    record ResolvedEntries,
+      has_shard : Bool,
+      source : EntrySource,
+      entries : Array(String),
+      missing : Array(String) = [] of String,
+      shard_name : String? = nil
+
     # Lists a directory for the source walk (`Cache::Local#children`
     # when the cache is on).
     property children : Proc(String, Array(String)) = ->(dir : String) { Dir.children(dir) }
+    # Optional explicit entry paths (from `compiler.entries`), overriding
+    # `shard.yml` targets and conventional `src/<name>.cr` discovery.
+    property configured_entries : Array(String)? = nil
 
     def initialize(@root : String, crystal_path : Array(String), @stdlib_dir, @crystal_version, @target_triple)
       @crystal_path = Project.with_target_path(crystal_path.map { |p| File.expand_path(p, @root) }, @target_triple)
@@ -97,15 +120,22 @@ module ClearLS::Workspace
       files.sort!
     end
 
-    # Files that make up the project's program view: the `shard.yml`
-    # targets (their require closure is followed by the index), else
-    # everything under `src/`, else every source file. Without a
-    # `shard.yml` the root is not a project (a folder of loose files):
-    # no roots, every file gets a view of its own.
+    # Resolved entry points of this project (respecting `#configured_entries`).
+    def resolved_entries : ResolvedEntries
+      Project.resolve_entries(@root, @configured_entries)
+    end
+
+    # Files that make up the project's program view: explicit
+    # `#configured_entries` (`compiler.entries`), else `shard.yml` targets,
+    # else conventional `src/<name>.cr` (their require closure is followed by
+    # the index), else everything under `src/`, else every source file.
+    # Without a `shard.yml` (and without `#configured_entries`), the root is
+    # not a project (a folder of loose files): no roots, every file gets a
+    # view of its own.
     def program_roots : Array(String)
-      return [] of String unless File.file?(File.join(@root, "shard.yml"))
-      targets = Project.shard_targets(@root)
-      return targets unless targets.empty?
+      resolved = resolved_entries
+      return resolved.entries unless resolved.entries.empty?
+      return [] of String unless resolved.has_shard
       src = File.join(@root, "src")
       if Dir.exists?(src)
         files = [] of String
@@ -113,6 +143,72 @@ module ClearLS::Workspace
         return files.sort! unless files.empty?
       end
       source_files
+    end
+
+    # Resolves entry points under *root* in precedence order:
+    # 1. *configured* (`compiler.entries`, when non-nil)
+    # 2. `targets.*.main` in `shard.yml` (when `targets:` is present and non-empty)
+    # 3. Conventional library entry `src/<name>.cr` (matching `crystal init lib`
+    #    and `require "<name>"` verbatim)
+    # 4. Otherwise no entries (`EntrySource::Missing` with `shard.yml`, or
+    #    `EntrySource::None` without `shard.yml`).
+    def self.resolve_entries(root : String, configured : Array(String)? = nil) : ResolvedEntries
+      shard_path = File.join(root, "shard.yml")
+      has_shard = File.file?(shard_path)
+
+      if configured
+        existing = [] of String
+        missing = [] of String
+        configured.each do |entry|
+          full = File.expand_path(entry, root)
+          if File.file?(full)
+            existing << full
+          else
+            missing << full
+          end
+        end
+        existing.uniq!
+        missing.uniq!
+        source = existing.empty? ? EntrySource::MissingConfigured : EntrySource::Configured
+        return ResolvedEntries.new(has_shard: has_shard, source: source, entries: existing, missing: missing)
+      end
+
+      unless has_shard
+        return ResolvedEntries.new(has_shard: false, source: EntrySource::None, entries: [] of String)
+      end
+
+      yaml = YAML.parse(File.read(shard_path))
+      shard_name = yaml["name"]?.try(&.as_s?).try(&.strip)
+      shard_name = nil if shard_name && (shard_name.empty? || shard_name.includes?('/') || shard_name.includes?('\\') || shard_name.in?(".", ".."))
+
+      if (targets = yaml["targets"]?.try(&.as_h?)) && !targets.empty?
+        existing = [] of String
+        missing = [] of String
+        targets.each_value do |t|
+          main = t["main"]?.try(&.as_s?) || next
+          full = File.expand_path(main, root)
+          if File.file?(full)
+            existing << full
+          else
+            missing << full
+          end
+        end
+        existing.uniq!
+        missing.uniq!
+        source = existing.empty? ? EntrySource::MissingTargets : EntrySource::ShardTargets
+        return ResolvedEntries.new(has_shard: true, source: source, entries: existing, missing: missing, shard_name: shard_name)
+      end
+
+      if shard_name
+        candidate = File.expand_path(File.join("src", "#{shard_name}.cr"), root)
+        if File.file?(candidate)
+          return ResolvedEntries.new(has_shard: true, source: EntrySource::Convention, entries: [candidate], shard_name: shard_name)
+        end
+      end
+
+      ResolvedEntries.new(has_shard: true, source: EntrySource::Missing, entries: [] of String, shard_name: shard_name)
+    rescue YAML::ParseException | File::Error
+      ResolvedEntries.new(has_shard: has_shard || false, source: EntrySource::Missing, entries: [] of String)
     end
 
     # `targets.*.main` from `shard.yml` under *root*, as absolute paths of
@@ -127,7 +223,7 @@ module ClearLS::Workspace
         full = File.expand_path(main, root)
         full if File.file?(full)
       end.uniq!
-    rescue YAML::ParseException
+    rescue YAML::ParseException | File::Error
       [] of String
     end
 
