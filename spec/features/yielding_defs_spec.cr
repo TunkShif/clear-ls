@@ -72,4 +72,63 @@ describe "defs that yield without declaring `&block`" do
       got.should contain({x[:line], x[:character], ": MutableImage"}) # block arg `x`
     end
   end
+
+  it "ignores yield in comments/strings and supports multiline with-yield" do
+    # Issue #51: CST-backed `yields?` and `with_yield_def?` checks.
+    app = {
+      "shard.yml"  => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+      "src/app.cr" => <<-CR,
+        class Builder
+          def make_num : Int32
+            42
+          end
+        end
+
+        class Host
+          def pick : Int32
+            # does not yield
+            s = "yield"
+            1
+          end
+
+          def pick(&block) : String
+            yield
+            "ok"
+          end
+
+          def run_with(&)
+            b = Builder.new
+            with b \\
+              yield
+          end
+        end
+
+        def store(&cb : -> Nil)
+          # does not yield; captures cb
+          cb
+        end
+
+        host = Host.new
+        picked = host.pick { }
+
+        v : Int32? = 1
+        store { v = nil }
+        if v
+          inside_if = v
+        end
+
+        host.run_with do
+          built = make_num
+        end
+        CR
+    }
+    with_client(app, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "picked = ").should contain "picked : String\n"
+      # `store` captures its block (does not yield despite its comment), so
+      # captured `v` is not narrowed by `if v`.
+      c.hover!("src/app.cr", "inside_if = ").should contain "inside_if : Int32?\n"
+      c.hover!("src/app.cr", "built = ").should contain "built : Int32\n"
+    end
+  end
 end

@@ -91,6 +91,9 @@ describe "require completion" do
 
   it "skips requires already written and answers nothing outside require strings", tags: "slow" do
     labels.call("require \"./app\"\nrequire \"./‸\n", {} of String => String).should_not contain "app"
+    # Issue #51: `require` text inside comments or heredocs is not a real require.
+    labels.call("# require \"./app\"\nrequire \"./‸\n", {} of String => String).should contain "app"
+    labels.call("doc = <<-TXT\nrequire \"./app\"\nTXT\nrequire \"./‸\n", {} of String => String).should contain "app"
     labels.call("x = \"./‸\n", {} of String => String).should be_empty
     labels.call("# see a/‸\n", {} of String => String).should be_empty
   end

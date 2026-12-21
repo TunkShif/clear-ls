@@ -132,13 +132,52 @@ module ClearLS::IDE
       items
     end
 
+    # Top-level `require "..."` paths in *tree*, skipping method/macro bodies,
+    # comments, and heredocs. When *exclude_offset* is given, omits the
+    # `require` node containing it (e.g. the one currently being completed).
+    def self.top_level_requires(tree : Syntax::Tree, *, exclude_offset : UInt32? = nil) : Array(String)
+      paths = [] of String
+      tree.walk_code do |node|
+        if node.kind.require?
+          unless exclude_offset && exclude_offset >= node.start_byte && exclude_offset <= node.end_byte
+            if str = node.named_child(0)
+              path = str.named_children.select(&.kind.literal_content?).join(&.text)
+              paths << path unless path.empty?
+            end
+          end
+          false
+        else
+          !(node.kind.method_def? || node.kind.macro_def? || node.kind.comment?)
+        end
+      end
+      paths
+    end
+
+    @@prelude_requires_cache = {} of {String, Time} => Array(String)
+
     @prelude_requires : Array(String)? = nil
 
     # Names the prelude requires itself (`require "array"`): always loaded.
     private def prelude_requires(std : String) : Array(String)
       @prelude_requires ||= begin
-        text = File.read(File.join(std, "prelude.cr")) rescue ""
-        text.scan(/^\s*require\s+"([^"\/]+)"/m).map(&.[1])
+        path = File.join(std, "prelude.cr")
+        if info = File.info?(path)
+          key = {path, info.modification_time}
+          @@prelude_requires_cache[key] ||= begin
+            text = File.read(path)
+            parser = Syntax::Parser.new
+            tree = begin
+              parser.parse(text)
+            ensure
+              parser.dispose
+            end
+            RequireCompletion.top_level_requires(tree).reject(&.includes?('/'))
+          end
+        else
+          [] of String
+        end
+      rescue
+        [] of String
       end
     end
 

@@ -232,8 +232,44 @@ module ClearLS::Types
     private def yields?(site : Semantics::Site) : Bool
       @yields_cache[{site.file.value.to_i32, site.item.range, site.item.fact_key}] ||= begin
         node = @source_loader.try(&.call(site))
-        node ? node.tree.text.byte_slice(node.start_byte, node.end_byte - node.start_byte).matches?(/\byield\b/) : true
+        node ? def_has_yield?(node) : true
       end
+    end
+
+    # Walks *node*'s CST for a `yield` expression (or `with x yield` when
+    # `with_recv: true`), skipping nested defs/types, comments, and strings.
+    # Plain `{% if %}` branches are walked through `Tree#macro_branch`;
+    # opaque `macro_content` (e.g. `{% for %}`) falls back to a word check.
+    private def def_has_yield?(node : Syntax::Node, *, with_recv : Bool = false) : Bool
+      found = false
+      node.walk do |n|
+        next false if found
+        if n != node && (n.kind.method_def? || n.kind.macro_def? || n.kind.class_def? || n.kind.struct_def? || n.kind.module_def?)
+          next false
+        end
+        if n.kind.yield?
+          if !with_recv || !n.field(Syntax::Field::With).nil?
+            found = true
+            next false
+          end
+        elsif n.kind.expressions? && (branch = n.tree.macro_branch(n))
+          if def_has_yield?(branch.root, with_recv: with_recv)
+            found = true
+            next false
+          end
+          next false
+        elsif n.kind.macro_content?
+          text = n.text
+          matched = with_recv ? text.matches?(/\bwith\b[\s\S]*\byield\b/) : text.matches?(/\byield\b/)
+          if matched
+            found = true
+            next false
+          end
+          next false
+        end
+        true
+      end
+      found
     end
 
     # Joins of every value assigned to each binding, taken from one final
@@ -984,7 +1020,7 @@ module ClearLS::Types
       r = site.item.range
       @with_yield[{site.file.value.to_i32, r.start, r.end, site.item.fact_key}] ||= begin
         node = @source_loader.try(&.call(site))
-        !!node.try { |n| n.tree.text.byte_slice(n.start_byte, n.end_byte - n.start_byte).matches?(/\bwith\b[^\n]*\byield\b/) }
+        node ? def_has_yield?(node, with_recv: true) : false
       end
     end
 

@@ -126,7 +126,7 @@ module ClearLS::IDE
     private def require_items(ctx : RequireCompletion::Context) : Array(CompletionItem)
       from = VFS.path_for(@state.uri)
       rc = RequireCompletion.new(@index.project, from)
-      already = @state.text.scan(/^\s*require\s+"([^"]+)"/m).map(&.[1]).to_set
+      already = RequireCompletion.top_level_requires(@state.tree, exclude_offset: ctx.segment_start).to_set
       cut = ctx.typed.rindex('/')
       dir_part = cut ? ctx.typed[0..cut] : ""
       range = TextRange.new(ctx.segment_start, ctx.segment_end)
