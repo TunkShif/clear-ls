@@ -336,4 +336,32 @@ describe "HIR::LowerBody heredocs" do
     refs(s, src).should eq ["d13"]
     body.exprs.count { |e| e.kind.call? && e.name == "s" }.should eq 1
   end
+
+  it "pairs chained, multi-argument, nested-text, and block-receiver heredocs in scope" do
+    body, src = body_of(<<-'SRC')
+      def m(n : Int32)
+        nested = <<-OUTER
+          inner = <<-INNER
+            val=#{n}
+            INNER
+          OUTER
+        pair = diff(<<-LEFT.upcase, <<-RIGHT.upcase)
+          a=#{n}
+        LEFT
+          b=#{n.abs}
+        RIGHT
+        xs = <<-TEXT.split("\n").map do |l|
+          row=#{n}
+        TEXT
+          l.size
+        end
+      end
+      SRC
+    # `n` is declared on line 1 and read inside OUTER (4), LEFT (8), RIGHT (10), and TEXT (13).
+    n = body.bindings.find!(&.name.== "n")
+    refs(n, src).should eq ["d1", "r4", "r8", "r10", "r13"]
+    # `l` belongs to the block scope (lines 12 and 15), unaffected by the sibling heredoc_body.
+    l = body.bindings.find!(&.name.== "l")
+    refs(l, src).should eq ["d12", "r15"]
+  end
 end

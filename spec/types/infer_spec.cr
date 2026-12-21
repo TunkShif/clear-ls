@@ -1846,4 +1846,71 @@ describe "Types::Infer heredocs" do
     type_of_local(r, "both").should eq "Int32"
     type_of_local(r, "branch").should eq "String"
   end
+
+  it "infers chained heredocs in call args, multi-heredoc calls, nested heredoc text, and block receivers" do
+    r = infer(<<-'SRC', line_of_def: -1)
+      class String
+        def gsub(pat : Regex, rep : String) : String
+          self
+        end
+
+        def strip : String
+          self
+        end
+      end
+
+      def send_query(sql : String, *, timeout : Int32)
+        {sql, timeout}
+      end
+
+      def diff_texts(a, b)
+        {a, b}
+      end
+
+      def m(user_id : Int32)
+        nested_raw = <<-'OUTER'
+          y = <<-INNER
+            hello
+            INNER
+          OUTER
+        nested_interp = <<-OUTER
+          y = <<-INNER
+            hello #{user_id}
+            INNER
+          OUTER
+        queried = send_query(<<-SQL.gsub(/\s+/, " ").strip, timeout: 30)
+          SELECT id, name
+          FROM users
+          WHERE id = #{user_id}
+        SQL
+        diffed = diff_texts(<<-LEFT, <<-RIGHT)
+          First block
+        LEFT
+          Second block
+        RIGHT
+        chained_diff = diff_texts(<<-LEFT.strip, <<-RIGHT.upcase)
+          first #{user_id}
+        LEFT
+          second #{user_id.abs}
+        RIGHT
+        brace_sizes = <<-TEXT.split("\n").map { |l| l.size }
+          alpha
+          beta
+        TEXT
+        do_sizes = <<-TEXT.split("\n").map do |l|
+          alpha #{user_id}
+          beta
+        TEXT
+          l.size
+        end
+      end
+      SRC
+    type_of_local(r, "nested_raw").should eq "String"
+    type_of_local(r, "nested_interp").should eq "String"
+    type_of_local(r, "queried").should eq "Tuple(String, Int32)"
+    type_of_local(r, "diffed").should eq "Tuple(String, String)"
+    type_of_local(r, "chained_diff").should eq "Tuple(String, String)"
+    type_of_local(r, "brace_sizes").should eq "Array(Int32)"
+    type_of_local(r, "do_sizes").should eq "Array(Int32)"
+  end
 end
