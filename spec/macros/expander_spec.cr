@@ -363,12 +363,12 @@ describe "Macros::Expander methods" do
 
   it "supports string methods" do
     expect_expansion m(%[{{ "ab".size }}|{{ "ab"[0] }}|{{ "a" + "b" }}|{{ "a-b".split("-") }}|{{ "abc".gsub("b", "x") }}|{{ "aB".upcase }}|{{ "AB".downcase }}|{{ "FooBar".underscore }}|{{ "foo_bar".camelcase }}|{{ "abc".starts_with?("a") }}|{{ "abc".ends_with?("c") }}|{{ " x ".strip }}|{{ "a-b-c".tr("-", "+") }}|{{ "12".to_i }}]),
-      "m", %{2|"a"|"ab"|["a", "b"]|"axc"|"AB"|"ab"|"foo_bar"|"FooBar"|true|true|"x"|"a+b+c"|12}
+      "m", %{2|"a"|"ab"|["a", "b"] of ::String|"axc"|"AB"|"ab"|"foo_bar"|"FooBar"|true|true|"x"|"a+b+c"|12}
   end
 
   it "supports number methods" do
     expect_expansion m(%[{{ 3 - 1 }}|{{ 2 * 4 }}|{{ 7 / 2 }}|{{ 7 % 3 }}|{{ 2 ** 3 }}|{{ 1 < 2 }}|{{ 2 <= 2 }}|{{ 3 > 2 }}|{{ 3 >= 4 }}|{{ 1 <=> 2 }}]),
-      "m", "2|8|3.5|1|8.0|true|true|true|false|-1"
+      "m", "2|8|3.5|1|8|true|true|true|false|-1"
   end
 
   it "supports array/tuple methods" do
@@ -425,7 +425,7 @@ describe "Macros::Expander methods" do
   end
 
   it "supports AST node introspection" do
-    expect_expansion "macro m(a)\n{{a.class_name}}|{{a.name.stringify}}\nend", "m(foo(1, x: 2))", %[Call|"foo"]
+    expect_expansion "macro m(a)\n{{a.class_name}}|{{a.name.stringify}}\nend", "m(foo(1, x: 2))", %["Call"|"foo"]
     expect_expansion "macro m(a)\n{{a.receiver.stringify}}|{{a.block_arg.stringify}}\nend", "m(x.y(&.z))", %["x"|"z"]
     expect_expansion "macro m(a)\n{{a.var.id}}|{{a.type}}|{{a.value.stringify}}\nend", "m(x : Int32)", "x|Int32|\"\""
     expect_expansion "macro m(a)\n{{a.target.id}}|{{a.value}}\nend", "m(x = 1)", "x|1"
@@ -1099,22 +1099,22 @@ describe "hook macro expansion" do
     end
 
     norm(run.call("hidden")).should eq(
-      "name=hidden recv=Self vis=:private abs=true n=3 names=\"a,rest,b\" splat=1 ds=false ba=false blk=true fv=\"T,U\" anns=2 foo=1 bar=1 foo_nil=false bar_nil=false"
+      "name=hidden recv=\"Self\" vis=:private abs=true n=3 names=\"a,rest,b\" splat=1 ds=false ba=false blk=true fv=\"T,U\" anns=2 foo=1 bar=1 foo_nil=false bar_nil=false"
     )
     norm(run.call("mid")).should eq(
-      "name=mid recv=Nop vis=:protected abs=false n=0 names=\"\" splat=nil ds=true ba=true blk=true fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
+      "name=mid recv=\"Nop\" vis=:protected abs=false n=0 names=\"\" splat=nil ds=true ba=true blk=true fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
     )
     norm(run.call("plain")).should eq(
-      "name=plain recv=Nop vis=:public abs=false n=1 names=\"x\" splat=nil ds=true ba=true blk=false fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
+      "name=plain recv=\"Nop\" vis=:public abs=false n=1 names=\"x\" splat=nil ds=true ba=true blk=false fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
     )
     norm(run.call("star")).should eq(
-      "name=star recv=Nop vis=:public abs=false n=1 names=\"xs\" splat=0 ds=true ba=true blk=false fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
+      "name=star recv=\"Nop\" vis=:public abs=false n=1 names=\"xs\" splat=0 ds=true ba=true blk=false fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
     )
     norm(run.call("yielder")).should eq(
-      "name=yielder recv=Nop vis=:public abs=false n=0 names=\"\" splat=nil ds=true ba=true blk=true fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
+      "name=yielder recv=\"Nop\" vis=:public abs=false n=0 names=\"\" splat=nil ds=true ba=true blk=true fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
     )
     norm(run.call("ext")).should eq(
-      "name=ext recv=Nop vis=:public abs=false n=1 names=\"external\" splat=nil ds=true ba=false blk=true fv=\"\" anns=1 foo=1 bar=0 foo_nil=false bar_nil=true"
+      "name=ext recv=\"Nop\" vis=:public abs=false n=1 names=\"external\" splat=nil ds=true ba=false blk=true fv=\"\" anns=1 foo=1 bar=0 foo_nil=false bar_nil=true"
     )
 
     detail = <<-CR
@@ -1348,22 +1348,22 @@ describe "Macros::Expander heredoc arguments" do
     macro_src = "macro help(t)\n{{ t.class_name }}|{{ t }}\nend"
 
     call_basic = "help <<-TEXT\n    hello world\n  TEXT\n"
-    MacroSpec.expand!(macro_src, call_basic).strip.should eq %(StringLiteral|"  hello world")
+    MacroSpec.expand!(macro_src, call_basic).strip.should eq %("StringLiteral"|"  hello world")
 
     call_multi = "help <<-TEXT\n\n    line1\n    line2\n  TEXT\n"
-    MacroSpec.expand!(macro_src, call_multi).strip.should eq %(StringLiteral|"\\n  line1\\n  line2")
+    MacroSpec.expand!(macro_src, call_multi).strip.should eq %("StringLiteral"|"\\n  line1\\n  line2")
 
     call_utf8 = "help <<-TEXT\n    日本語\n  TEXT\n"
-    MacroSpec.expand!(macro_src, call_utf8).strip.should eq %(StringLiteral|"  日本語")
+    MacroSpec.expand!(macro_src, call_utf8).strip.should eq %("StringLiteral"|"  日本語")
 
     call_empty = "help <<-A\n  A\n"
-    MacroSpec.expand!(macro_src, call_empty).strip.should eq %(StringLiteral|"")
+    MacroSpec.expand!(macro_src, call_empty).strip.should eq %("StringLiteral"|"")
   end
 
   it "keeps single-quoted heredoc arguments raw without interpolation or unescaping" do
     macro_src = "macro raw(t)\n{{ t.class_name }}|{{ t }}\nend"
     call_src = "raw <<-'TEXT'\n  foo\\nbar \#{x}\n  TEXT\n"
-    MacroSpec.expand!(macro_src, call_src).strip.should eq %q(StringLiteral|"foo\\nbar \#{x}")
+    MacroSpec.expand!(macro_src, call_src).strip.should eq %q("StringLiteral"|"foo\\nbar \#{x}")
   end
 
   it "matches multiple heredoc arguments in FIFO order" do
@@ -1599,19 +1599,19 @@ describe "Macro AST Generic/Metaclass/Pointer node parity" do
       end
       CR
     MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Array(String))")).should eq(
-      "cls=Generic gname=Array tv_count=1 tv0=Path:String"
+      %(cls="Generic" gname=Array tv_count=1 tv0="Path":String)
     )
     MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Hash(String, Int32))")).should eq(
-      "cls=Generic gname=Hash tv_count=2 tv0=Path:String"
+      %(cls="Generic" gname=Hash tv_count=2 tv0="Path":String)
     )
     MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Int32*)")).should eq(
-      "cls=Generic gname=::Pointer tv_count=1 tv0=Path:Int32"
+      %(cls="Generic" gname=::Pointer tv_count=1 tv0="Path":Int32)
     )
     MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : Foo.class)")).should eq(
-      "cls=Metaclass"
+      %(cls="Metaclass")
     )
     MacroSpec.normalize(MacroSpec.expand!(src, "inspect_decl(x : (Int32 | String).class)")).should eq(
-      "cls=Metaclass"
+      %(cls="Metaclass")
     )
   end
 
@@ -1710,7 +1710,7 @@ describe "Macro type hierarchy and AST node dispatch parity" do
       CR
     call = %q(fmt("#{timestamp} - #{message}" \
       "#{data} end"))
-    MacroSpec.expand!(src, call).strip.should eq %(StringInterpolation:5:E(timestamp)S(" - ")E(message)E(data)S(" end"))
+    MacroSpec.expand!(src, call).strip.should eq %("StringInterpolation":5:E(timestamp)S(" - ")E(message)E(data)S(" end"))
   end
 
   it "unquotes string keys in NamedTupleLiteral and re-emits valid named tuple syntax" do
@@ -1788,5 +1788,18 @@ describe "Macro type hierarchy and AST node dispatch parity" do
     buf = IO::Memory.new
     Macros::Expander.new(stdout_io: buf).expand(macro_def, call, "spec.cr").ok?.should be_true
     buf.to_s.should eq "hello\n:sym\n42\nab\n\"quoted\"\n[1, 2]\n"
+  end
+
+  it "matches Crystal method semantics for strings, numbers, symbols, arrays, tuples, and named tuples" do
+    src = <<-CR
+      macro m
+        {{ "café".bytesize }}|{{ "HTTPServer".camelcase }}|{{ "FooBar".camelcase(lower: true) }}|{{ "a::b".titleize }}|{{ "ff".to_i(16) }}|{{ "abcdef"[1...-1] }}
+        {{ (:"foo bar").size }}|{{ (:foo_bar).tr("_", "-") }}|{{ 1 == 1.0 }}|{{ (7 // 2.0) }}|{{ (42_i64).- }}|{{ (0xff).+ }}
+        {{ [3, 1, 2, 1][1..2] }}|{{ [3, 1, 2, 1][1, 2] }}|{{ ["a", "b"].join(", ") }}|{{ ({1} * 0) }}|{{ [1].each { |x| x } }}|{{ {a: 1}.to_a }}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "m")).should eq(
+      %(5|"HTTPServer"|"fooBar"|"A::b"|255|"bcde" 7|:"foo-bar"|false|3|-42_i64|255 [1, 2]|[1, 2]|"a, b"|::Tuple.new|nil|[{a, 1}])
+    )
   end
 end

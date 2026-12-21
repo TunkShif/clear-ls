@@ -26,7 +26,7 @@ module ClearLS::Macros
         return SymV.new(format_value(recv))
       when "class_name"
         no_args!(name, args, node)
-        return MacroIdV.new(recv.class_desc)
+        return StrV.new(recv.class_desc)
       when "==", "!="
         # Crystal's `MacroId#==`, `StringLiteral#==`, and `SymbolLiteral#==`
         # compare MacroId symmetrically against StringLiteral and SymbolLiteral
@@ -184,7 +184,8 @@ module ClearLS::Macros
       when "~"
         no_args!(name, args, node)
         fail!("undefined method '~' for float literal: #{recv.text}", node) unless recv.int?
-        return NumV.new(~recv.num.as(Int64))
+        val = ~recv.num.as(Int64)
+        return NumV.new(val, format_num_with_suffix(val, recv))
       when "chr"
         no_args!(name, args, node)
         fail!("undefined method 'chr' for float literal: #{recv.text}", node) unless recv.int?
@@ -202,9 +203,10 @@ module ClearLS::Macros
       when "+", "-"
         if args.empty?
           if name == "+"
-            return recv
+            return NumV.new(recv.num, format_num_with_suffix(recv.num, recv))
           else
-            return NumV.new(recv.int? ? -recv.num.as(Int64) : -recv.num.as(Float64))
+            val = recv.int? ? -recv.num.as(Int64) : -recv.num.as(Float64)
+            return NumV.new(val, format_num_with_suffix(val, recv))
           end
         end
         other = args.first
@@ -226,13 +228,27 @@ module ClearLS::Macros
       end
     end
 
+    private def format_num_with_suffix(val : Int64 | Float64, orig : NumV) : String
+      if m = orig.text.match(/(_(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64))\z/)
+        "#{val}#{m[1]}"
+      else
+        val.to_s
+      end
+    end
+
     private def num_binary(a : NumV, b : NumV, op : String, node : Syntax::Node?) : Value
-      if a.int? && b.int? && op != "/" && op != "**"
+      if a.int? && b.int? && op != "/"
         ai, bi = a.num.as(Int64), b.num.as(Int64)
         case op
         when "+" then NumV.new(ai &+ bi)
         when "-" then NumV.new(ai &- bi)
         when "*" then NumV.new(ai &* bi)
+        when "**"
+          if bi >= 0
+            NumV.new(ai ** bi)
+          else
+            NumV.new(ai.to_f64 ** bi.to_f64)
+          end
         when "//"
           fail!("division by zero", node) if bi == 0
           NumV.new(ai // bi)
@@ -249,6 +265,10 @@ module ClearLS::Macros
         when ">>"  then NumV.new(ai >> bi)
         else            fail!("unsupported operator #{op}", node)
         end
+      elsif a.int? && !b.int? && op == "//"
+        ai, bf = a.num.as(Int64), b.num.as(Float64)
+        fail!("division by zero", node) if bf == 0.0
+        NumV.new((ai // bf).to_i64)
       else
         af, bf = a.num.to_f64, b.num.to_f64
         case op
@@ -302,8 +322,9 @@ module ClearLS::Macros
       char_or_str = ->(v : Value) { v.is_a?(CharV) ? v.value.to_s : string_text(v) }
       char_or_str0 = -> { char_or_str.call(arg0.call) }
       case name
-      when "size", "bytesize" then NumV.new(s.size.to_i64)
-      when "empty?"           then BoolV.new(s.empty?)
+      when "size"     then NumV.new(s.size.to_i64)
+      when "bytesize" then NumV.new(s.bytesize.to_i64)
+      when "empty?"   then BoolV.new(s.empty?)
       when "+"
         rhs = char_or_str0.call
         fail!("macro expansion exceeded #{@max_output} bytes", node) if s.bytesize.to_i64 + rhs.bytesize.to_i64 > @max_output
@@ -339,12 +360,10 @@ module ClearLS::Macros
       when "upcase"       then StrV.new(s.upcase)
       when "downcase"     then StrV.new(s.downcase)
       when "capitalize"   then StrV.new(s.capitalize)
-      when "titleize"     then StrV.new(s.split(/\b/).map(&.capitalize).join)
+      when "titleize"     then StrV.new(s.titleize)
       when "camelcase"
         lower = named.find { |e| e.name == "lower" }.try(&.value.truthy?) || false
-        parts = s.split('_')
-        t = parts.map_with_index { |p, i| i == 0 && lower ? p : p.capitalize }.join
-        StrV.new(t)
+        StrV.new(s.camelcase(lower: lower))
       when "underscore"
         t = s.gsub(/([A-Z]+)([A-Z][a-z])/) { "#{$1}_#{$2}" }
           .gsub(/([a-z\d])([A-Z])/) { "#{$1}_#{$2}" }
@@ -379,11 +398,11 @@ module ClearLS::Macros
         StrV.new(s.tr(str0.call, rep))
       when "split"
         if args.empty?
-          ArrV.new(s.split.map { |p| StrV.new(p).as(Value) })
+          ArrV.new(s.split.map { |p| StrV.new(p).as(Value) }, MacroIdV.new("::String"))
         else
           a = arg0.call
           parts = a.is_a?(RegexV) ? s.split(to_regex(a)) : s.split(char_or_str.call(a))
-          ArrV.new(parts.map { |p| StrV.new(p).as(Value) })
+          ArrV.new(parts.map { |p| StrV.new(p).as(Value) }, MacroIdV.new("::String"))
         end
       when "strip" then StrV.new(s.strip)
       when "ljust", "rjust"
@@ -392,11 +411,17 @@ module ClearLS::Macros
         n = raw <= 0 ? 0 : raw.to_i
         pad = args[1]?.try { |v| string_text(v).each_char.first? || ' ' } || ' '
         name == "ljust" ? StrV.new(s.ljust(n, pad)) : StrV.new(s.rjust(n, pad))
-      when "lstrip"  then StrV.new(s.lstrip)
-      when "rstrip"  then StrV.new(s.rstrip)
-      when "chars"   then ArrV.new(s.each_char.to_a.map { |c| CharV.new(c).as(Value) })
-      when "lines"   then ArrV.new(s.lines.map { |l| StrV.new(l).as(Value) })
-      when "to_i"    then s.to_i64?.try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Int64", node)
+      when "lstrip" then StrV.new(s.lstrip)
+      when "rstrip" then StrV.new(s.rstrip)
+      when "chars"  then ArrV.new(s.each_char.to_a.map { |c| CharV.new(c).as(Value) }, MacroIdV.new("::Char"))
+      when "lines"  then ArrV.new(s.lines.map { |l| StrV.new(l).as(Value) }, MacroIdV.new("::String"))
+      when "to_i"
+        base = args[0]?.try(&.as?(NumV)).try(&.num.to_i) || 10
+        begin
+          s.to_i64?(base).try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Int64", node)
+        rescue ex : ArgumentError
+          fail!(ex.message || "invalid base for to_i", node)
+        end
       when "to_f"    then s.to_f64?.try { |n| NumV.new(n).as(Value) } || fail!("can't convert #{s.inspect} to Float64", node)
       when "to_sym"  then SymV.new(s)
       when "chomp"   then StrV.new(s.chomp)
@@ -418,11 +443,9 @@ module ClearLS::Macros
           c ? StrV.new(c.to_s) : NilV.new
         when RangeV
           chars = s.each_char.to_a
-          fv, tv = i.from, i.to
-          fi = fv.is_a?(NumV) ? fv.num.to_i : 0
-          ti = tv.is_a?(NumV) ? tv.num.to_i : chars.size - 1
-          ti -= 1 if i.exclusive
-          fi > ti || fi >= chars.size ? StrV.new("") : StrV.new(chars[fi..Math.min(ti, chars.size - 1)].join)
+          range = range_to_index_range(i, node)
+          sliced = chars[range]?
+          sliced ? StrV.new(sliced.join) : NilV.new
         when RegexV
           re = to_regex(i)
           (m = re.match(s)) ? StrV.new(m[0]) : NilV.new
@@ -492,8 +515,24 @@ module ClearLS::Macros
       when "first"  then elems.first? || NilV.new
       when "last"   then elems.last? || NilV.new
       when "[]"
-        i = args.first? || fail!("wrong number of arguments for '[]'", node)
-        i.is_a?(NumV) ? (elems[i.num.to_i]? || NilV.new) : fail!("unsupported index for []", node)
+        if args.size == 2
+          from = args[0].as?(NumV) || fail!("expected first argument to [] to be a number", node)
+          count = args[1].as?(NumV) || fail!("expected second argument to [] to be a number", node)
+          sliced = elems[from.num.to_i, count.num.to_i]?
+          sliced ? wrap.call(sliced) : NilV.new
+        else
+          i = args.first? || fail!("wrong number of arguments for '[]'", node)
+          case i
+          when NumV
+            elems[i.num.to_i]? || NilV.new
+          when RangeV
+            range = range_to_index_range(i, node)
+            sliced = elems[range]?
+            sliced ? wrap.call(sliced) : NilV.new
+          else
+            fail!("unsupported index for []", node)
+          end
+        end
       when "[]="
         fail!("wrong number of arguments for '[]='", node) unless args.size == 2
         i = args[0]
@@ -545,8 +584,8 @@ module ClearLS::Macros
         a = args.first?
         BoolV.new(a ? elems.any? { |e| Macros.value_equals?(e, a) } : false)
       when "join"
-        sep = args.first?.try { |v| string_text(v) } || ", "
-        StrV.new(format_elements(elems, sep, "", node))
+        sep = args.first?.try { |v| v.to_macro_id } || ", "
+        StrV.new(format_join_elements(elems, sep, node))
       when "to_a"
         ArrV.new(elems.dup)
       when "splat"
@@ -571,14 +610,14 @@ module ClearLS::Macros
           step!(node)
           eval_block(block.not_nil!, [e, NumV.new(i.to_i64)]).as(Value)
         end
-        recv
+        NilV.new
       when "each_with_index"
         need_block!(name, block, node)
         elems.each_with_index do |e, i|
           step!(node)
           eval_block(block.not_nil!, [e, NumV.new(i.to_i64)]).as(Value)
         end
-        recv
+        NilV.new
       when "map"
         need_block!(name, block, node)
         wrap.call(elems.map { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value) })
@@ -658,6 +697,30 @@ module ClearLS::Macros
       else
         fail!("unsupported method #{recv.class_desc}##{name}", node)
       end
+    end
+
+    private def range_to_index_range(r : RangeV, node : Syntax::Node?) : Range(Int32?, Int32?)
+      from = case f = r.from
+             when NilV, NopV then nil
+             when NumV       then f.num.to_i
+             else                 fail!("range start must be a number", node)
+             end
+      to = case t = r.to
+           when NilV, NopV then nil
+           when NumV       then t.num.to_i
+           else                 fail!("range end must be a number", node)
+           end
+      Range.new(from, to, r.exclusive)
+    end
+
+    private def format_join_elements(elems : Array(Value), sep : String, node : Syntax::Node?) : String
+      buf = BoundedOutput.new(@max_output.to_i64, @max_output)
+      elems.each_with_index do |e, i|
+        step!(node)
+        buf << sep unless i.zero?
+        buf << e.to_macro_id
+      end
+      buf.to_s
     end
 
     private def format_elements(elems : Array(Value), sep : String, suffix : String, node : Syntax::Node?) : String
@@ -785,7 +848,7 @@ module ClearLS::Macros
           step!(node)
           eval_block(block, [e.key, e.value])
         end
-        recv
+        NilV.new
       when "map"
         need_block!(name, block, node)
         ArrV.new(entries.map { |e| step!(node); eval_block(block, [e.key, e.value]).as(Value) })
@@ -795,7 +858,7 @@ module ClearLS::Macros
           step!(node)
           eval_block(block, [e.key, e.value, NumV.new(i.to_i64)])
         end
-        recv
+        NilV.new
       else
         fail!("unsupported method HashLiteral##{name}", node)
       end
@@ -808,7 +871,7 @@ module ClearLS::Macros
       when "empty?" then BoolV.new(entries.empty?)
       when "keys"   then ArrV.new(entries.map { |e| MacroIdV.new(e.name).as(Value) })
       when "values" then ArrV.new(entries.map(&.value))
-      when "to_a"   then ArrV.new(entries.map { |e| TupV.new([SymV.new(e.name).as(Value), e.value]).as(Value) })
+      when "to_a"   then ArrV.new(entries.map { |e| TupV.new([MacroIdV.new(e.name).as(Value), e.value]).as(Value) })
       when "to_h"   then HashV.new(entries.map { |e| PairV.new(SymV.new(e.name), e.value) })
       when "has_key?"
         a = args.first?
@@ -834,7 +897,7 @@ module ClearLS::Macros
           step!(node)
           eval_block(block, [MacroIdV.new(e.name), e.value])
         end
-        recv
+        NilV.new
       when "map"
         need_block!(name, block, node)
         ArrV.new(entries.map { |e| step!(node); eval_block(block, [MacroIdV.new(e.name), e.value]).as(Value) })
@@ -888,7 +951,7 @@ module ClearLS::Macros
         when "each"
           need_block!(name, block, node)
           elems.each { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value) }
-          recv
+          NilV.new
         when "map"
           need_block!(name, block, node)
           ArrV.new(elems.map { |e| step!(node); eval_block(block.not_nil!, [e]).as(Value) })

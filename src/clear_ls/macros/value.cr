@@ -196,7 +196,12 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
-      io << ':' << @name
+      io << ':'
+      if Symbol.needs_quotes?(@name)
+        @name.inspect(io)
+      else
+        io << @name
+      end
     end
 
     def class_desc : String
@@ -338,12 +343,16 @@ module ClearLS::Macros
 
     def macro_to_s(io : IO) : Nil
       Macros.guard_container(self) do
-        io << '{'
-        @elems.each_with_index do |e, i|
-          io << ", " if i > 0
-          Macros.write_delimited_value(io, e)
+        if @elems.empty?
+          io << "::Tuple.new"
+        else
+          io << '{'
+          @elems.each_with_index do |e, i|
+            io << ", " if i > 0
+            Macros.write_delimited_value(io, e)
+          end
+          io << '}'
         end
-        io << '}'
       end
     end
 
@@ -725,7 +734,7 @@ module ClearLS::Macros
     when {BoolV, BoolV}
       a.value == b.value
     when {NumV, NumV}
-      a.num == b.num
+      a.int? == b.int? && a.num == b.num
     when {CharV, CharV}
       a.value == b.value
     when {StrV, StrV}

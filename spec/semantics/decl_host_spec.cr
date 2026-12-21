@@ -836,9 +836,9 @@ describe "DeclHost @top_level and nested constants" do
       CR
     res.ok?.should be_true, res.failure.try(&.message)
     MacroSpec.normalize(res.text.not_nil!).should eq(
-      "top=main here=M prog=\"TOP,M,Later\" has_m=true has_top=true has_later=true top_v=7 later=TypeNode:Later " \
+      "top=main here=M prog=\"TOP,M,Later\" has_m=true has_top=true has_later=true top_v=7 later=\"TypeNode\":Later " \
       "names=\"VAL,A,C,E,S\" has_a=true has_val=true has_no=false val=5 miss=nil " \
-      "a=TypeNode:M::A c=M::C e=M::E s=M::S red_has=true red=\"Red\" red_v=1"
+      "a=\"TypeNode\":M::A c=M::C e=M::E s=M::S red_has=true red=\"Red\" red_v=1"
     )
   end
 

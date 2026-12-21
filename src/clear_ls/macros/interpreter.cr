@@ -1385,7 +1385,7 @@ module ClearLS::Macros
       when .chained_string?
         StrV.new(node.named_children.map { |c| eval(c).as(StrV).value }.join)
       when .symbol_node?
-        SymV.new(Converter.unescape(node.text[1..]))
+        SymV.new(Converter.symbol_value(node))
       when .char_node?
         CharV.new(Converter.char_value(node.text))
       when .true_node?
