@@ -1342,29 +1342,279 @@ module ClearLS::Types
       end.returns.tap { |t| return @table.unknown if t == @table.pending }
     end
 
-    def self.value_text_type(value : String, table : TypeTable, ns : Semantics::TypeId) : TyId
+    def self.value_text_type(value : String, table : TypeTable, ns : Semantics::TypeId,
+                             type_params : Enumerable(String) = [] of String) : TyId
       v = value.strip
+      return table.unknown if v.empty?
       case v
-      when /\A-?\d[\d_]*(_?[iu]\d+)?\z/       then table.named!(v =~ /([iu]\d+)\z/ ? ($1.starts_with?('i') ? "Int#{$1[1..]}" : "UInt#{$1[1..]}") : unsuffixed_int_type(v))
-      when /\A-?\d[\d_]*\.\d[\d_]*(_?f32)?\z/ then table.named!(v.ends_with?("f32") ? "Float32" : "Float64")
-      when /\A".*"\z/m, /\A%[qQ]?[\(\[\{]/    then table.named!("String")
-      when /\A:[\w?!]+\z/, /\A:"/             then table.named!("Symbol")
-      when /\A'.+'\z/                         then table.named!("Char")
-      when "true", "false"                    then table.named!("Bool")
-      when "nil"                              then table.named!("Nil")
-      when /\A\/.*\/[imx]*\z/                 then table.named!("Regex")
-      when /\A((?:::)?[A-Z][\w:]*(?:\([^)]*\))?)\.new\b/
-        # A bare generic (`Array.new(n) { ... }`) takes its args from the
-        # call, a custom `self.new` may return another type: both are
-        # left to the full inference of the value.
-        t = TypeExprParser.parse($1, table, ns)
-        ty = table[t]
-        bare = ty.kind.named? && ty.args.empty? && !table.def_map[ty.def_id.not_nil!].type_params.empty?
-        bare || custom_new?(table, t, v) ? table.unknown : t
-      when /\A\[\] of (.+)\z/          then table.named!("Array", [TypeExprParser.parse($1, table, ns)])
-      when /\A\{\} of (.+?) => (.+)\z/ then table.named!("Hash", [TypeExprParser.parse($1, table, ns), TypeExprParser.parse($2, table, ns)])
-      else                                  table.unknown
+      when /\A-?\d[\d_]*(_?[iu]\d+)?\z/       then return table.named!(v =~ /([iu]\d+)\z/ ? ($1.starts_with?('i') ? "Int#{$1[1..]}" : "UInt#{$1[1..]}") : unsuffixed_int_type(v))
+      when /\A-?\d[\d_]*\.\d[\d_]*(_?f32)?\z/ then return table.named!(v.ends_with?("f32") ? "Float32" : "Float64")
+      when /\A:[\w?!]+\z/                     then return table.named!("Symbol")
+      when "true", "false"                    then return table.named!("Bool")
+      when "nil"                              then return table.named!("Nil")
       end
+
+      return table.named!("String") if single_double_quoted?(v) || single_percent_string?(v)
+      return table.named!("Symbol") if single_quoted_symbol?(v)
+      return table.named!("Char") if single_char_literal?(v)
+      return table.named!("Regex") if single_regex_literal?(v)
+
+      if v.starts_with?("[] of ")
+        rest = v[6..]
+        elem, pos = TypeExprParser.parse_prefix(rest, table, ns, type_params)
+        return table.named!("Array", [elem]) if pos > 0 && rest[pos..].strip.empty?
+        return table.unknown
+      end
+      if v.starts_with?("{} of ")
+        rest = v[6..]
+        key, pos = TypeExprParser.parse_prefix(rest, table, ns, type_params)
+        return table.unknown if pos == 0
+        after_key = rest[pos..].lstrip
+        return table.unknown unless after_key.starts_with?("=>")
+        val_rest = after_key[2..]
+        val, vpos = TypeExprParser.parse_prefix(val_rest, table, ns, type_params)
+        return table.named!("Hash", [key, val]) if vpos > 0 && val_rest[vpos..].strip.empty?
+        return table.unknown
+      end
+
+      if call = parse_type_call(v, table, ns, type_params)
+        t, method = call
+        if method == "new"
+          # A bare generic (`Array.new(n) { ... }`) takes its args from the
+          # call, a custom `self.new` may return another type: both are
+          # left to the full inference of the value.
+          ty = table[t]
+          bare = ty.kind.named? && ty.args.empty? && !table.def_map[ty.def_id.not_nil!].type_params.empty?
+          return bare || custom_new?(table, t, v) ? table.unknown : t
+        end
+      end
+
+      table.unknown
+    end
+
+    # Parses a standalone `Type.method(...)` call at the start of *v* using
+    # `TypeExprParser.parse_prefix`, handling arbitrary nested generics and
+    # rejecting chained calls or binary expressions after the call.
+    private def self.parse_type_call(v : String, table : TypeTable, ns : Semantics::TypeId,
+                                     type_params : Enumerable(String) = [] of String) : {TyId, String}?
+      return nil unless v.starts_with?("::") || v[0]?.try(&.ascii_uppercase?)
+      ty, pos = TypeExprParser.parse_prefix(v, table, ns, type_params, path_only: true)
+      return nil if pos == 0 || table.unknown?(ty)
+      i = pos
+      while v[i]?.try(&.whitespace?)
+        i += 1
+      end
+      return nil unless v[i]? == '.'
+      name_start = i + 1
+      first = v[name_start]?
+      return nil unless first && (first.ascii_lowercase? || first == '_')
+      j = name_start + 1
+      while (c = v[j]?) && (c.ascii_alphanumeric? || c == '_')
+        j += 1
+      end
+      j += 1 if v[j]?.try { |c| c == '?' || c == '!' }
+      name = v[name_start...j]
+      return nil if name == "class"
+      return nil unless standalone_call_tail?(v[j..])
+      {ty, name}
+    end
+
+    # Checks whether *tail* (immediately after `Type.method`) is the
+    # argument/block tail of a single standalone call, rather than a chained
+    # call (`.foo`, `[0]`) or binary/modifier expression (`== x`, `+ 1`).
+    private def self.standalone_call_tail?(tail : String) : Bool
+      return true if tail.empty?
+      first = tail.byte_at(0)
+      if first == '('.ord
+        close = matching_delimiter(tail, 0, '('.ord, ')'.ord) || return false
+        after = tail.byte_slice(close + 1).lstrip
+        return true if after.empty?
+        return balanced_block_tail?(after)
+      end
+      return false unless first.chr.whitespace?
+      after = tail.lstrip
+      return true if after.empty?
+      return true if balanced_block_tail?(after)
+      b = after.byte_at(0)
+      return false if b.in?('='.ord, '!'.ord, '<'.ord, '>'.ord, '+'.ord, '-'.ord, '*'.ord, '/'.ord,
+                        '%'.ord, '&'.ord, '|'.ord, '^'.ord, '?'.ord, '.'.ord, '['.ord)
+      return false if after.matches?(/\A(?:if|unless|rescue|and|or|as|as\?|is_a\?|responds_to\?)(?![\w?!])/)
+      true
+    end
+
+    private def self.balanced_block_tail?(after : String) : Bool
+      if after.byte_at(0) == '{'.ord
+        close = matching_delimiter(after, 0, '{'.ord, '}'.ord)
+        return !!close && close == after.bytesize - 1
+      end
+      !!(after.matches?(/\Ado(?![\w?!])/) && after.matches?(/(?<![\w?!])end\z/))
+    end
+
+    private def self.matching_delimiter(v : String, open_byte : Int32, open_b : Int32, close_b : Int32) : Int32?
+      i = open_byte + 1
+      n = v.bytesize
+      depth = 1
+      while i < n
+        b = v.byte_at(i)
+        if b == '"'.ord
+          i = skip_double_quoted(v, i) || return nil
+          next
+        elsif b == '\''.ord
+          i = skip_char_literal(v, i) || return nil
+          next
+        elsif b == open_b
+          depth += 1
+        elsif b == close_b
+          depth -= 1
+          return i if depth == 0
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.single_double_quoted?(v : String) : Bool
+      v.bytesize >= 2 && v.byte_at(0) == '"'.ord && skip_double_quoted(v, 0) == v.bytesize
+    end
+
+    private def self.single_quoted_symbol?(v : String) : Bool
+      v.bytesize >= 3 && v.byte_at(0) == ':'.ord && v.byte_at(1) == '"'.ord && skip_double_quoted(v, 1) == v.bytesize
+    end
+
+    private def self.single_char_literal?(v : String) : Bool
+      v.bytesize >= 3 && v.byte_at(0) == '\''.ord && skip_char_literal(v, 0) == v.bytesize
+    end
+
+    private def self.single_percent_string?(v : String) : Bool
+      n = v.bytesize
+      return false unless n >= 3 && v.byte_at(0) == '%'.ord
+      i = 1
+      interpolated = true
+      if v.byte_at(1) == 'q'.ord
+        interpolated = false
+        i = 2
+      elsif v.byte_at(1) == 'Q'.ord
+        i = 2
+      end
+      return false unless i < n - 1
+      open_b = v.byte_at(i)
+      close_b = case open_b
+                when '('.ord then ')'.ord
+                when '['.ord then ']'.ord
+                when '{'.ord then '}'.ord
+                when '<'.ord then '>'.ord
+                else              return false
+                end
+      j = i + 1
+      depth = 1
+      while j < n
+        b = v.byte_at(j)
+        if b == '\\'.ord
+          j += 2
+          next
+        elsif interpolated && b == '#'.ord && j + 1 < n && v.byte_at(j + 1) == '{'.ord
+          j = skip_interpolation(v, j + 1) || return false
+          next
+        elsif b == open_b
+          depth += 1
+        elsif b == close_b
+          depth -= 1
+          return j == n - 1 if depth == 0
+        end
+        j += 1
+      end
+      false
+    end
+
+    private def self.single_regex_literal?(v : String) : Bool
+      n = v.bytesize
+      return false unless n >= 3 && v.byte_at(0) == '/'.ord
+      i = 1
+      in_class = false
+      while i < n
+        b = v.byte_at(i)
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif !in_class && b == '#'.ord && i + 1 < n && v.byte_at(i + 1) == '{'.ord
+          i = skip_interpolation(v, i + 1) || return false
+          next
+        elsif b == '['.ord
+          in_class = true
+        elsif b == ']'.ord && in_class
+          in_class = false
+        elsif b == '/'.ord && !in_class
+          j = i + 1
+          while j < n
+            mb = v.byte_at(j)
+            return false unless mb == 'i'.ord || mb == 'm'.ord || mb == 'x'.ord
+            j += 1
+          end
+          return true
+        end
+        i += 1
+      end
+      false
+    end
+
+    private def self.skip_double_quoted(v : String, quote_byte : Int32) : Int32?
+      i = quote_byte + 1
+      n = v.bytesize
+      while i < n
+        b = v.byte_at(i)
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif b == '#'.ord && i + 1 < n && v.byte_at(i + 1) == '{'.ord
+          i = skip_interpolation(v, i + 1) || return nil
+          next
+        elsif b == '"'.ord
+          return i + 1
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.skip_char_literal(v : String, quote_byte : Int32) : Int32?
+      i = quote_byte + 1
+      n = v.bytesize
+      return nil if i >= n || v.byte_at(i) == '\''.ord
+      while i < n
+        b = v.byte_at(i)
+        if b == '\\'.ord
+          i += 2
+          next
+        elsif b == '\''.ord
+          return i + 1
+        end
+        i += 1
+      end
+      nil
+    end
+
+    private def self.skip_interpolation(v : String, brace_byte : Int32) : Int32?
+      i = brace_byte + 1
+      n = v.bytesize
+      depth = 1
+      while i < n
+        b = v.byte_at(i)
+        case b
+        when '"'.ord
+          i = skip_double_quoted(v, i) || return nil
+          next
+        when '\''.ord
+          i = skip_char_literal(v, i) || return nil
+          next
+        when '{'.ord
+          depth += 1
+        when '}'.ord
+          depth -= 1
+          return i + 1 if depth == 0
+        end
+        i += 1
+      end
+      nil
     end
 
     # A `self.new` of *t* (or a superclass) that *text*'s call definitely
@@ -1489,11 +1739,11 @@ module ClearLS::Types
             end
             if d = site.item.detail
               t = if site.item.initializer?
-                    v = value_text_type(d, table, anc)
+                    v = value_text_type(d, table, anc, info.type_params)
                     table.unknown?(v) ? ivar_init_expr_type(site, d, map, table, anc, class_var, summaries, source_loader, macro_expander) : v
                   else
                     v = TypeExprParser.parse(d, table, anc, info.type_params)
-                    table.unknown?(v) ? value_text_type(d, table, anc) : v
+                    table.unknown?(v) ? value_text_type(d, table, anc, info.type_params) : v
                   end
               types << t unless table.unknown?(t)
             end
@@ -1609,33 +1859,37 @@ module ClearLS::Types
 
     private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId, text : String,
                                          *, summaries : Summaries? = nil) : TyId
-      ns = map[owner].namespace || Semantics::DefMap::PROGRAM
+      tparams = map[owner].type_params
       if text.starts_with?(": ")
-        return TypeExprParser.parse(text[2..], table, owner, map[owner].type_params)
+        return TypeExprParser.parse(text[2..], table, owner, tparams)
       end
-      v = text.starts_with?("= ") ? text[2..] : text
-      t = value_text_type(v, table, owner)
+      v = (text.starts_with?("= ") ? text[2..] : text).strip
+      t = value_text_type(v, table, owner, tparams)
       return t unless table.unknown?(t)
       t = literal_expr_type(v, table, owner)
       return t unless table.unknown?(t)
       # `Type.method(...)` (rule 4): a class method with a declared return,
       # or `new`.
-      if m = v.match(/\A((?:::)?[A-Z][\w:]*(?:\([^)]*\))?)\.(\w+[?!]?)/)
-        tt = TypeExprParser.parse(m[1], table, owner)
+      if call = parse_type_call(v, table, owner, tparams)
+        tt, method = call
         tr = table[tt]
         return table.unknown unless tr.kind.named?
         id = tr.def_id.not_nil!
-        if m[2] == "new"
+        if method == "new"
           summaries.try &.note_call_name("new")
           summaries.try &.note_call_name("initialize")
           return custom_new?(table, tt, v) ? table.unknown : tt
         end
-        summaries.try &.note_call_name(m[2])
-        class_sites = map.lookup_class_member(id, m[2])
+        summaries.try &.note_call_name(method)
+        class_sites = map.lookup_class_member(id, method)
         class_sites.each do |(site, site_owner)|
           next unless site.item.kind.def?
           r = site.item.signature.try(&.return_type) || next
-          return TypeExprParser.parse(r, table, site_owner, map[site_owner].type_params, tt)
+          ret = TypeExprParser.parse(r, table, site_owner, map[site_owner].type_params, tt)
+          if site_owner == id && !tr.args.empty? && tr.args.size == map[id].type_params.size
+            ret = Subst.apply(table, ret, map[id].type_params.zip(tr.args).to_h)
+          end
+          return ret
         end
         # Constructor-like class method without a return type whose body
         # ends in `new(...)` (the book's rule 4 body case).
@@ -1663,16 +1917,24 @@ module ClearLS::Types
       table.unknown?(t) ? table.unknown : t
     end
 
-    # Literal forms: literals and collections of them; for `c ? a : b` and
-    # `if`, the branch values (the condition can be anything).
+    # Literal forms: literals, collections of them, boolean/comparison ops
+    # on them, and `?:`/`if` branch values (the condition can be anything).
     private def self.literal_value?(body : HIR::Body, id : HIR::ExprId) : Bool
       e = body.expr(id)
       case e.kind
-      when .literal?, .nop? then true
-      when .collection?     then e.children.all? { |c| literal_value?(body, c) } && e.named_args.all? { |(_, v)| literal_value?(body, v) }
-      when .if?, .unless?   then e.children.size == 3 && literal_value?(body, e.children[1]) && literal_value?(body, e.children[2])
-      when .seq?            then e.children.last?.try { |c| literal_value?(body, c) } || false
-      else                       false
+      when .literal?, .nop?, .not? then true
+      when .and?, .or?             then e.children.all? { |c| literal_value?(body, c) }
+      when .collection?            then e.children.all? { |c| literal_value?(body, c) } && e.named_args.all? { |(_, v)| literal_value?(body, v) }
+      when .if?, .unless?          then e.children.size == 3 && literal_value?(body, e.children[1]) && literal_value?(body, e.children[2])
+      when .seq?                   then e.children.last?.try { |c| literal_value?(body, c) } || false
+      when .call?
+        name = e.name || return false
+        return true if name.in?("is_a?", "nil?", "responds_to?")
+        return false unless e.block.nil? && e.named_args.empty?
+        COMPARISONS.includes?(name) && e.children.size == 1 &&
+          (e.receiver.try { |r| literal_value?(body, r) } || false) &&
+          literal_value?(body, e.children[0])
+      else false
       end
     end
 

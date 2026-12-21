@@ -97,6 +97,21 @@ describe Types::TypeExprParser do
     # Without a map `typeof` is unknown, but the balanced close is found.
     parse.call("Hash(typeof(a(1)), Int32)", nil).should eq "Hash(?, Int32)"
   end
+
+  it "parses a type prefix and returns the trailing offset" do
+    map = Semantics::DefMap.new
+    map.add_file(FileId.new(0), Items::Lower.lower(Syntax::Parser.new.parse(PRELUDE)))
+    t = Types::TypeTable.new(map)
+    prefix = ->(s : String, path_only : Bool) do
+      ty, pos = Types::TypeExprParser.parse_prefix(s, t, Semantics::DefMap::PROGRAM, ["T"], path_only: path_only)
+      {t.to_s(ty), s[pos..]}
+    end
+    prefix.call("Hash(String, Array(Tuple(Int32, String))).new", true).should eq({"Hash(String, Array(Tuple(Int32, String)))", ".new"})
+    prefix.call("Hash(String, Int32 | Nil).create(1)", true).should eq({"Hash(String, Int32?)", ".create(1)"})
+    prefix.call("String | Int32 => Array(Bool)", false).should eq({"String | Int32", "=> Array(Bool)"})
+    prefix.call("Int32 | String.new", true).should eq({"Int32", " | String.new"})
+    prefix.call("not_a_type.new", true).should eq({"?", "not_a_type.new"})
+  end
 end
 
 describe Types::Infer do
@@ -1912,5 +1927,101 @@ describe "Types::Infer heredocs" do
     type_of_local(r, "chained_diff").should eq "Tuple(String, String)"
     type_of_local(r, "brace_sizes").should eq "Array(Int32)"
     type_of_local(r, "do_sizes").should eq "Array(Int32)"
+  end
+
+  it "types nested generic .new/class-method ivars and compound literal expressions" do
+    # Issue #51: nested generic `.new` / class-method calls and compound
+    # string/char/regex/symbol expressions in constants and ivars.
+    r = infer(<<-'SRC', line_of_def: -1)
+      class Object
+        def ==(other) : Bool
+          true
+        end
+      end
+
+      class Inner(T)
+        def self.create : self
+          new
+        end
+
+        def self.wrap : Inner(T)
+          new
+        end
+
+        def label : String
+          "inner"
+        end
+      end
+
+      EQ_STR = "a" == "b"
+      EQ_CHR = 'a' == 'b'
+      EQ_RE = /a/ == /b/
+      EQ_SYM = :"a" == :"b"
+      EQ_PCT = %q(a) == %q(b)
+      ARR_SIZE = ([] of Int32).size
+      ARR_EQ = [] of Int32 == [] of Int32
+      CHAINED_NEW = Inner(Array(Int32)).new.label
+      NESTED_CONST = Hash(String, Inner(Int32)).new
+      INTERP_STR = "a #{"b"} c"
+      ESC_CHAR = '\''
+      SLASH_RE = /[a/b]/i
+
+      class Holder
+        def initialize
+          @eq_str = "a" == "b"
+          @eq_chr = 'a' == 'b'
+          @nested = Hash(String, Inner(Int32)).new
+          @deep = Hash(String, Array(Tuple(Int32, String))).new
+          @created = Inner(Array(Int32)).create
+          @wrapped = Inner(Array(Int32)).wrap
+          @empty_hash = {} of String => Array(Int32)
+        end
+
+        def check
+          a = @eq_str
+          b = @eq_chr
+          c = @nested
+          d = @deep
+          e = @created
+          f = @wrapped
+          g = @empty_hash
+          h = EQ_STR
+          i = EQ_CHR
+          j = EQ_RE
+          k = EQ_SYM
+          l = EQ_PCT
+          m = ARR_SIZE
+          n = ARR_EQ
+          o = CHAINED_NEW
+          p = NESTED_CONST
+          q = INTERP_STR
+          s = ESC_CHAR
+          u = SLASH_RE
+        end
+      end
+      SRC
+    {
+      "a" => "Bool",
+      "b" => "Bool",
+      "c" => "Hash(String, Inner(Int32))",
+      "d" => "Hash(String, Array(Tuple(Int32, String)))",
+      "e" => "Inner(Array(Int32))",
+      "f" => "Inner(Array(Int32))",
+      "g" => "Hash(String, Array(Int32))",
+      "h" => "Bool",
+      "i" => "Bool",
+      "j" => "Bool",
+      "k" => "Bool",
+      "l" => "Bool",
+      "m" => "Int32",
+      "n" => "Bool",
+      "o" => "String",
+      "p" => "Hash(String, Inner(Int32))",
+      "q" => "String",
+      "s" => "Char",
+      "u" => "Regex",
+    }.each do |name, ty|
+      type_of_local(r, name).should eq(ty), "expected #{name} : #{ty}"
+    end
   end
 end

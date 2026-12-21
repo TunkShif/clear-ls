@@ -17,6 +17,17 @@ module ClearLS::Types
       new(text, table, ns, type_params, self_type, typeofs).run
     end
 
+    # Parses a type expression at the start of *text*, returning the parsed
+    # type and the character index immediately after it (without requiring
+    # *text* to end). With `path_only: true`, parses only a type path with
+    # optional generic arguments (no top-level unions, procs, or postfixes).
+    # Returns `{table.unknown, 0}` if *text* does not begin with a type.
+    def self.parse_prefix(text : String, table : TypeTable, ns : Semantics::TypeId,
+                          type_params : Enumerable(String) = [] of String, self_type : TyId? = nil,
+                          typeofs : Hash(String, TyId)? = nil, *, path_only : Bool = false) : {TyId, Int32}
+      new(text, table, ns, type_params, self_type, typeofs).run_prefix(path_only)
+    end
+
     @pos = 0
 
     def initialize(@text : String, @table : TypeTable, @ns : Semantics::TypeId,
@@ -29,6 +40,14 @@ module ClearLS::Types
       @pos == @text.size ? ty : @table.unknown
     rescue IndexError
       @table.unknown
+    end
+
+    def run_prefix(path_only : Bool = false) : {TyId, Int32}
+      skip_ws
+      ty = path_only ? parse_path : parse_union
+      {ty, @pos}
+    rescue IndexError
+      {@table.unknown, 0}
     end
 
     # union := proc ('|' proc)*
