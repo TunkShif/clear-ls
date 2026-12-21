@@ -5551,3 +5551,57 @@ describe "DefMapBuilder lib-body macro expansions" do
     end
   end
 end
+
+describe "DefMapBuilder failure telemetry callback" do
+  it "reports phase, reason, macro file, and 1-based call line matching BuildStats#failed" do
+    src = <<-CR
+      macro fail_eval
+        {{ env("SECRET") }}
+      end
+
+      macro fail_syntax
+        {{ "def (broken".id }}
+      end
+
+      class Base
+        macro inherited
+          {{ run("./gen") }}
+        end
+      end
+
+      class Sub < Base
+      end
+
+      fail_eval
+      fail_syntax
+      {% puts env("OTHER") %}
+      CR
+    parser = Syntax::Parser.new
+    fid = FileId.new(1_u32)
+    tree = Items::Lower.lower(parser.parse(src))
+    failures = [] of Semantics::ExpansionFailure
+    builder = DefMapBuilder.new(
+      Set(String).new,
+      ->(id : FileId) { id == fid ? tree : nil },
+      ->(id : FileId) { id == fid ? "/proj/main.cr" : nil },
+      ->(id : FileId) { id == fid ? src : nil },
+      ->(_r : String, _f : String) { [] of FileId },
+      on_failure: ->(f : Semantics::ExpansionFailure) { failures << f },
+    )
+    map = builder.build([fid])
+    map.stats.failed.should eq failures.size
+    failures.size.should eq 4
+
+    by_phase = failures.group_by(&.phase)
+    by_phase["hook_eval"].size.should eq 1
+    by_phase["hook_eval"].first.reason.should contain("unsupported top-level macro method run")
+    by_phase["call_eval"].size.should eq 1
+    by_phase["call_eval"].first.macro_name.should eq "fail_eval"
+    by_phase["call_eval"].first.call_file.should eq "/proj/main.cr"
+    by_phase["call_eval"].first.call_line.should eq 18
+    by_phase["call_invalid_syntax"].size.should eq 1
+    by_phase["call_invalid_syntax"].first.snippet.not_nil!.should contain("def (broken")
+    by_phase["inline_eval"].size.should eq 1
+    by_phase["inline_eval"].first.call_line.should eq 20
+  end
+end

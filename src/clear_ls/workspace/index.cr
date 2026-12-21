@@ -83,6 +83,7 @@ module ClearLS::Workspace
     property max_expansions : Int32 = Semantics::DefMapBuilder::MAX_EXPANSIONS
     property max_finished_hooks : Int32 = Semantics::DefMapBuilder::MAX_FINISHED_HOOKS
     property max_expansion_time : Time::Span? = Semantics::DefMapBuilder::MAX_EXPANSION_TIME
+    property on_expansion_failure : Proc(Semantics::ExpansionFailure, Nil)? = nil
     property on_def_map_capped : Proc(Semantics::BuildStats, Nil)? = nil
     @sanitize_parser : Syntax::Parser? = nil
 
@@ -484,6 +485,7 @@ module ClearLS::Workspace
         max_expansions: @max_expansions,
         max_finished_hooks: @max_finished_hooks,
         max_expansion_time: @max_expansion_time,
+        on_failure: @on_expansion_failure,
       )
     end
 

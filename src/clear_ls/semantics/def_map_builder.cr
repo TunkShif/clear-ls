@@ -7,6 +7,18 @@ require "../base/line_index"
 require "../syntax"
 
 module ClearLS::Semantics
+  # Structured telemetry emitted for a failed declaration-level expansion
+  # when `DefMapBuilder#on_failure` is set (zero allocations when nil).
+  record ExpansionFailure,
+    phase : String,
+    reason : String,
+    macro_name : String,
+    macro_file : String?,
+    call_file : String?,
+    call_line : Int32,
+    depth : Int32,
+    snippet : String? = nil
+
   # Session-level bounded LRU cache of declaration-level macro expansions,
   # persisting across `DefMap` rebuilds on `Workspace::Index`.
   #
@@ -276,11 +288,49 @@ module ClearLS::Semantics
       @max_nested_per_root : Int32 = MAX_NESTED_PER_ROOT,
       @max_expansion_bytes : Int64 = MAX_EXPANSION_BYTES,
       @max_expansion_time : Time::Span? = MAX_EXPANSION_TIME,
+      @on_failure : Proc(ExpansionFailure, Nil)? = nil,
     )
       @max_finished_expansions = max_finished_expansions ||
                                  (@max_expansions <= 0 ? 0 : Math.max(MAX_FINISHED_EXPANSIONS, @max_expansions // 5))
       @def_map = DefMap.new(@flags)
       @node_loader = ->(site : Site) { load_site_node(@def_map, site) }
+    end
+
+    private def record_failure(
+      phase : String,
+      reason : String?,
+      macro_name : String,
+      macro_file : FileId?,
+      call_file : FileId,
+      call_range : TextRange,
+      depth : Int32,
+      snippet : String? = nil,
+    ) : Nil
+      @failed_expansions += 1
+      cb = @on_failure || return
+      call_path = @file_path.call(call_file)
+      macro_path = macro_file.try { |f| @file_path.call(f) }
+      line = line_of_offset(call_file, call_range.start)
+      preview = snippet.try { |s|
+        compact = s.strip.gsub(/\s+/, " ")
+        compact.size > 140 ? "#{compact[0, 140]}..." : compact
+      }
+      cb.call(ExpansionFailure.new(
+        phase: phase,
+        reason: reason || phase,
+        macro_name: macro_name,
+        macro_file: macro_path,
+        call_file: call_path,
+        call_line: line,
+        depth: depth,
+        snippet: preview,
+      ))
+    end
+
+    private def line_of_offset(file : FileId, offset : UInt32) : Int32
+      text = read_file_text(file) || return 1
+      li = line_index_for(file, text)
+      (li.point(offset).line + 1).to_i
     end
 
     # Walks *roots* (typically `[prelude] + view_roots`) in program order,
@@ -1711,7 +1761,7 @@ module ClearLS::Semantics
             if hit = lookup_cached_expansion(cache, cache_key, persistable: persistable)
               if hit.failed
                 record_method_reflection_reads(hit.reads)
-                @failed_expansions += 1
+                record_failure("call_cached_failure", "cached failure", call.name, macro_site.file, real_call_file, real_call_range, depth)
                 return false
               end
               text = hit.text
@@ -1760,7 +1810,7 @@ module ClearLS::Semantics
           all_reads = caller_host ? (caller_host.reads + decl_host.reads) : decl_host.reads
           unless res.ok?
             record_method_reflection_reads(all_reads)
-            @failed_expansions += 1
+            record_failure("call_eval", res.failure.try(&.message), call.name, macro_site.file, real_call_file, real_call_range, depth)
             if depth == 0 && cache_key && (cache = @cache)
               cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, all_reads, failed: true))
             end
@@ -1778,7 +1828,7 @@ module ClearLS::Semantics
         record_method_reflection_reads(reads || cached_reads)
         lowered = lowered_expansion(text.not_nil!, ns, cached_tree)
         unless lowered
-          @failed_expansions += 1
+          record_failure("call_invalid_syntax", "invalid expansion syntax", call.name, macro_site.file, real_call_file, real_call_range, depth, text)
           if depth == 0 && cache_key && reads && (cache = @cache)
             cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
           end
@@ -1791,16 +1841,16 @@ module ClearLS::Semantics
         if ch = caller_host
           begin
             mutated_constants = ch.commit_constants
-          rescue Macros::Failed
-            @failed_expansions += 1
+          rescue ex : Macros::Failed
+            record_failure("call_const_commit", ex.message, call.name, macro_site.file, real_call_file, real_call_range, depth)
             return false
           end
         end
         if dh = decl_host
           begin
             mutated_constants = dh.commit_constants || mutated_constants
-          rescue Macros::Failed
-            @failed_expansions += 1
+          rescue ex : Macros::Failed
+            record_failure("call_const_commit", ex.message, call.name, macro_site.file, real_call_file, real_call_range, depth)
             return false
           end
         end
@@ -2229,7 +2279,7 @@ module ClearLS::Semantics
           if hit = lookup_cached_expansion(cache, cache_key, persistable: true)
             if hit.failed
               record_method_reflection_reads(hit.reads)
-              @failed_expansions += 1
+              record_failure("inline_cached_failure", "cached failure", inline_label(im.kind), real_file, real_file, real_range, depth)
               return false
             end
             text = hit.text
@@ -2265,7 +2315,7 @@ module ClearLS::Semantics
           span_map = res.span_map
           unless res.ok? && got && span_map
             record_method_reflection_reads(decl_host.reads)
-            @failed_expansions += 1
+            record_failure("inline_eval", res.failure.try(&.message), inline_label(im.kind), real_file, real_file, real_range, depth)
             if depth == 0 && cache_key && (cache = @cache)
               cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
             end
@@ -2285,8 +2335,8 @@ module ClearLS::Semantics
           if dh = decl_host
             begin
               mutated_constants = dh.commit_constants
-            rescue Macros::Failed
-              @failed_expansions += 1
+            rescue ex : Macros::Failed
+              record_failure("inline_const_commit", ex.message, inline_label(im.kind), real_file, real_file, real_range, depth)
               return false
             end
           end
@@ -2305,7 +2355,7 @@ module ClearLS::Semantics
 
         lowered = lowered_expansion(body, ns, cached_tree)
         unless lowered
-          @failed_expansions += 1
+          record_failure("inline_invalid_syntax", "invalid expansion syntax", inline_label(im.kind), real_file, real_file, real_range, depth, body)
           if depth == 0 && cache_key && reads && (cache = @cache)
             cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
           end
@@ -2316,8 +2366,8 @@ module ClearLS::Semantics
         if dh = decl_host
           begin
             mutated_constants = dh.commit_constants
-          rescue Macros::Failed
-            @failed_expansions += 1
+          rescue ex : Macros::Failed
+            record_failure("inline_const_commit", ex.message, inline_label(im.kind), real_file, real_file, real_range, depth)
             return false
           end
         end
@@ -2409,7 +2459,7 @@ module ClearLS::Semantics
             if hit = lookup_cached_expansion(cache, cache_key, persistable: persistable)
               if hit.failed
                 record_method_reflection_reads(hit.reads)
-                @failed_expansions += 1
+                record_failure("hook_cached_failure", "cached failure", hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
                 return
               end
               text = hit.text
@@ -2441,7 +2491,7 @@ module ClearLS::Semantics
           span_map = res.span_map
           unless res.ok? && got && span_map
             record_method_reflection_reads(decl_host.reads)
-            @failed_expansions += 1
+            record_failure("hook_eval", res.failure.try(&.message), hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
             if depth == 0 && cache_key && (cache = @cache)
               cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
             end
@@ -2462,8 +2512,8 @@ module ClearLS::Semantics
           if dh = decl_host
             begin
               mutated_constants = dh.commit_constants
-            rescue Macros::Failed
-              @failed_expansions += 1
+            rescue ex : Macros::Failed
+              record_failure("hook_const_commit", ex.message, hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
               return
             end
           end
@@ -2481,7 +2531,7 @@ module ClearLS::Semantics
 
         lowered = lowered_expansion(body, ns, cached_tree)
         unless lowered
-          @failed_expansions += 1
+          record_failure("hook_invalid_syntax", "invalid expansion syntax", hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth, body)
           if depth == 0 && cache_key && reads && (cache = @cache)
             cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, reads, failed: true))
           end
@@ -2492,8 +2542,8 @@ module ClearLS::Semantics
         if dh = decl_host
           begin
             mutated_constants = dh.commit_constants
-          rescue Macros::Failed
-            @failed_expansions += 1
+          rescue ex : Macros::Failed
+            record_failure("hook_const_commit", ex.message, hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
             return
           end
         end
