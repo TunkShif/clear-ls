@@ -106,11 +106,13 @@ client's `init_options` (see [Settings](settings.md)):
 ```lua
 init_options = {
   inlayHints = {
-    localTypes = true,
-    blockParamTypes = true,
+    locals = true,
+    blockParams = true,
     returnTypes = true,
-    ivarTypes = true,
-    maxTypeLength = 40,
+    ivars = true,
+    aliases = true,
+    shortenTypes = true,
+    maxTypeLength = 30,
   },
 }
 ```
