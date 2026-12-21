@@ -10,7 +10,9 @@ module ClearLS::Macros
     def convert(node : Syntax::Node) : Value
       case node.kind
       when .integer?
-        NumV.new(self.class.parse_int(node.text), node.text)
+        raw = node.text
+        num = self.class.parse_int(raw)
+        NumV.new(num, self.class.normalize_int_text(raw, num))
       when .float_node?
         NumV.new(self.class.parse_float(node.text), node.text)
       when .string_node?
@@ -30,11 +32,22 @@ module ClearLS::Macros
       when .nil_node?
         NilV.new
       when .regex_node?
-        RegexV.new(node.text)
+        RegexV.new(self.class.normalize_regex_text(node.text))
       when .array_node?
         of_node = node.field(Syntax::Field::Of)
-        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert(c) },
-          of_node.try { |n| convert(n) })
+        of_val : Value? = if of_node
+          convert(of_node)
+        elsif node.text.starts_with?("%i")
+          PathV.new(["Symbol"], global: true)
+        elsif node.text.starts_with?("%w")
+          PathV.new(["String"], global: true)
+        end
+        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert(c) }, of_val)
+      when .array_like?
+        name_node = node.field(Syntax::Field::Name) || node.named_child(0)
+        vals_node = node.named_children.find(&.kind.tuple_node?)
+        elems = vals_node ? vals_node.named_children.map { |c| convert(c) } : [] of Value
+        ArrV.new(elems, nil, name_node.try { |n| convert(n) })
       when .tuple_node?
         TupV.new(node.named_children.map { |c| convert(c) })
       when .hash_node?
@@ -61,15 +74,16 @@ module ClearLS::Macros
       when .range_node?
         from = node.field(Syntax::Field::Begin)
         to = node.field(Syntax::Field::End)
-        f : Value = from ? convert(from) : NilV.new
-        t : Value = to ? convert(to) : NilV.new
+        f : Value = from ? convert(from) : NopV.new
+        t : Value = to ? convert(to) : NopV.new
         RangeV.new(f, t, node.text.includes?("..."))
       when .identifier?
         name = node.text
-        NodeV.new(node, @host.local?(name) ? "Var" : "Call")
+        is_var = @host.local?(name) || self.class.local_in_ancestors?(node, name)
+        NodeV.new(node, is_var ? "Var" : "Call")
       when .constant?
         NodeV.new(node, "Path")
-      when .generic_instance_type?, .generic_type?, .pointer_type?
+      when .generic_instance_type?, .generic_type?, .pointer_type?, .tuple_type?, .static_array_type?
         NodeV.new(node, "Generic")
       when .union_type?, .nilable_type?, .nilable_constant?
         NodeV.new(node, "Union")
@@ -77,22 +91,38 @@ module ClearLS::Macros
         NodeV.new(node, "Metaclass")
       when .proc_type?
         NodeV.new(node, "ProcNotation")
-      when .call?, .index_call?, .implicit_object_call?, .assign_call?
+      when .call?
+        NodeV.new(node, call_ast_class(node))
+      when .index_call?, .implicit_object_call?, .assign_call?
         NodeV.new(node, "Call")
       when .instance_var?
         NodeV.new(node, "InstanceVar")
       when .class_var?
         NodeV.new(node, "ClassVar")
-      when .global_var?
+      when .global_var?, .special_variable?
         NodeV.new(node, "Global")
       when .assign?
-        NodeV.new(node, "Assign")
+        lhs = node.field(Syntax::Field::Lhs)
+        rhs = node.field(Syntax::Field::Rhs)
+        if rhs && rhs.kind.uninitialized_var?
+          NodeV.new(node, "UninitializedVar")
+        elsif lhs && lhs.kind.index_call?
+          NodeV.new(node, "Call")
+        else
+          NodeV.new(node, "Assign")
+        end
       when .op_assign?
         NodeV.new(node, "OpAssign")
       when .type_declaration?
         NodeV.new(node, "TypeDeclaration")
       when .method_def?, .abstract_method_def?
         NodeV.new(node, "Def")
+      when .struct_def?, .class_def?
+        NodeV.new(node, "ClassDef")
+      when .alias_node?
+        NodeV.new(node, "Alias")
+      when .annotation_node?
+        NodeV.new(node, "Annotation")
       when .block?
         NodeV.new(node, "Block")
       when .block_param?, .param?, .fun_param?
@@ -111,9 +141,17 @@ module ClearLS::Macros
         NodeV.new(node, "TypeOf")
       when .sizeof?
         NodeV.new(node, "SizeOf")
+      when .instance_sizeof?
+        NodeV.new(node, "InstanceSizeOf")
+      when .alignof?
+        NodeV.new(node, "AlignOf")
+      when .instance_alignof?
+        NodeV.new(node, "InstanceAlignOf")
+      when .offsetof?
+        NodeV.new(node, "OffsetOf")
       when .uninitialized_var?
         NodeV.new(node, "UninitializedVar")
-      when .if?, .unless?, .conditional?, .modifier_if?, .modifier_unless?
+      when .if?, .unless?, .elsif?, .conditional?, .modifier_if?, .modifier_unless?
         NodeV.new(node, "If")
       when .and?
         NodeV.new(node, "And")
@@ -128,7 +166,7 @@ module ClearLS::Macros
       when .yield?
         NodeV.new(node, "Yield")
       when .self_node?
-        NodeV.new(node, "Self")
+        NodeV.new(node, self.class.type_position?(node) ? "Self" : "Var")
       when .pseudo_constant?
         convert_magic(node)
       when .expressions?
@@ -140,11 +178,77 @@ module ClearLS::Macros
       when .pointerof?
         NodeV.new(node, "PointerOf")
       when .begin?
-        # `begin ... end` wrapping an expression
-        children = node.named_children
-        children.size == 1 ? convert(children[0]) : NodeV.new(node, "ExceptionHandler")
+        has_handler = node.named_children.any? { |c| c.kind.rescue? || c.kind.else? || c.kind.ensure? }
+        NodeV.new(node, has_handler ? "ExceptionHandler" : "Expressions")
       else
         NodeV.new(node, node.kind.to_s.gsub(/(?:^|_)([a-z])/) { $1.upcase })
+      end
+    end
+
+    private def call_ast_class(node : Syntax::Node) : String
+      method = node.field_text(Syntax::Field::Method)
+      recv = node.field(Syntax::Field::Receiver)
+      case method
+      when "as"           then return "Cast"
+      when "as?"          then return "NilableCast"
+      when "is_a?"        then return "IsA"
+      when "nil?"         then return "IsA" if recv && !node.field(Syntax::Field::Arguments)
+      when "responds_to?" then return "RespondsTo"
+      when "include"      then return "Include" unless recv
+      when "extend"       then return "Extend" unless recv
+      end
+      "Call"
+    end
+
+    # True when *name* is bound as a parameter in an enclosing `def`, `block`,
+    # or `proc` within the same CST (mirrors Crystal's parser var_scopes inside
+    # method/block bodies passed as macro arguments).
+    def self.local_in_ancestors?(node : Syntax::Node, name : String) : Bool
+      cur = node.parent
+      while cur
+        case cur.kind
+        when .method_def?, .abstract_method_def?
+          if params = cur.field(Syntax::Field::Params)
+            params.named_children.each do |p|
+              pname = p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text)
+              return true if pname == name
+            end
+          end
+          return false
+        when .block?, .proc_node?
+          cur.named_children.each do |c|
+            if c.kind.param_list?
+              c.named_children.each do |p|
+                pname = p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text)
+                return true if pname == name
+              end
+            elsif c.kind.block_param?
+              pname = c.field_text(Syntax::Field::Name) || c.text
+              return true if pname == name
+            end
+          end
+        end
+        cur = cur.parent
+      end
+      false
+    end
+
+    def self.type_position?(node : Syntax::Node) : Bool
+      parent = node.parent || return false
+      case parent.kind
+      when .type_declaration?, .param?, .block_param?, .fun_param?, .alias_node?, .method_def?, .abstract_method_def?
+        parent.field(Syntax::Field::Type) == node
+      when .union_type?, .nilable_type?, .pointer_type?, .tuple_type?, .proc_type?, .class_type?, .generic_instance_type?, .generic_type?
+        true
+      when .param_list?
+        gp = parent.parent
+        gp ? (gp.kind.generic_instance_type? || gp.kind.generic_type?) : false
+      when .array_node?
+        parent.field(Syntax::Field::Of) == node
+      when .hash_node?
+        parent.field(Syntax::Field::OfKey) == node || parent.field(Syntax::Field::OfValue) == node
+      else
+        false
       end
     end
 
@@ -231,6 +335,51 @@ module ClearLS::Macros
       0_i64
     end
 
+    # Normalizes base prefixes (`0xff`, `0b1010`, `0o755`) and digit
+    # separators (`1_000_i64`) to Crystal's canonical `NumberLiteral#to_s`
+    # while preserving any explicit type suffix.
+    def self.normalize_int_text(raw : String, parsed : Int64) : String
+      suffix = raw.match(/(_(?:i8|i16|i32|i64|i128|u8|u16|u32|u64|u128))\z/i).try(&.[1]) || ""
+      body = suffix.empty? ? raw : raw[0, raw.size - suffix.size]
+      return raw unless body.delete('_').to_i64?(prefix: true) == parsed
+      "#{parsed}#{suffix}"
+    end
+
+    # Normalizes `%r<delim>body<delim><flags>` to Crystal's `/body/flags`
+    # representation (escaping unescaped `/` inside the body).
+    def self.normalize_regex_text(text : String) : String
+      return text unless text.starts_with?("%r") && text.size >= 4
+      open = text[2]
+      close = case open
+              when '(' then ')'
+              when '[' then ']'
+              when '{' then '}'
+              when '<' then '>'
+              else          open
+              end
+      end_idx = text.rindex(close)
+      return text unless end_idx && end_idx > 2
+      body = text[3...end_idx]
+      flags = text[(end_idx + 1)..]
+      escaped = String.build do |io|
+        i = 0
+        while i < body.size
+          c = body[i]
+          if c == '\\' && i + 1 < body.size
+            io << c << body[i + 1]
+            i += 2
+          elsif c == '/'
+            io << "\\/"
+            i += 1
+          else
+            io << c
+            i += 1
+          end
+        end
+      end
+      "/#{escaped}/#{flags}"
+    end
+
     def self.parse_float(text : String) : Float64
       t = text.sub(/_f\d+\z/i, "").delete('_')
       t.to_f64
@@ -238,17 +387,71 @@ module ClearLS::Macros
       0.0_f64
     end
 
-    # Cooked value of a `string` node (no interpolation): strips quotes and
-    # unescapes.
+    # Cooked value of a `string` node (no interpolation): handles `"..."`,
+    # `%q(...)`, `%Q(...)`, `%(...)`, and bare `%w(...)` elements.
     def self.string_value(node : Syntax::Node) : String
       text = node.text
       if text.starts_with?("\"")
         unescape(text[1..-2]? || "")
-      elsif text.starts_with?('%')
-        # %-literals like %w{...}: keep inner text best-effort
+      elsif text.starts_with?("%q") && text.size >= 4
+        unescape_raw_percent(text[3..-2]? || "", text[2])
+      elsif text.starts_with?("%Q") && text.size >= 4
+        unescape(text[3..-2]? || "")
+      elsif text.starts_with?('%') && text.size >= 3
         unescape(text[2..-2]? || "")
       else
-        unescape(text)
+        unescape_word_elem(text)
+      end
+    end
+
+    # Unescapes `%q(...)` content: only `\\` and escaped delimiter are processed.
+    def self.unescape_raw_percent(s : String, open_delim : Char) : String
+      close_delim = case open_delim
+                    when '(' then ')'
+                    when '[' then ']'
+                    when '{' then '}'
+                    when '<' then '>'
+                    else          open_delim
+                    end
+      String.build do |io|
+        i = 0
+        while i < s.size
+          c = s[i]
+          if c == '\\' && i + 1 < s.size
+            n = s[i + 1]
+            if n == '\\' || n == open_delim || n == close_delim
+              io << n
+              i += 2
+              next
+            end
+          end
+          io << c
+          i += 1
+        end
+      end
+    end
+
+    # Unescapes bare `%w(...)` / `%i(...)` element escapes (`\ `, `\t`, `\n`,
+    # `\\`, and escaped delimiters).
+    def self.unescape_word_elem(s : String) : String
+      String.build do |io|
+        i = 0
+        while i < s.size
+          c = s[i]
+          if c == '\\' && i + 1 < s.size
+            n = s[i + 1]
+            case n
+            when ' ', '\t', '\n', '\r', '\\', '(', ')', '[', ']', '{', '}', '<', '>', '|'
+              io << n
+            else
+              io << '\\' << n
+            end
+            i += 2
+          else
+            io << c
+            i += 1
+          end
+        end
       end
     end
 
@@ -403,7 +606,11 @@ module ClearLS::Macros
     # Cooked name of a `symbol` node: handles `:foo`, `:"foo bar"`, and
     # bare `%i(foo bar)` elements (which carry no leading `:`).
     def self.symbol_value(node : Syntax::Node) : String
-      text = node.text.lchop(':')
+      raw = node.text
+      unless raw.starts_with?(':')
+        return unescape_word_elem(raw)
+      end
+      text = raw.lchop(':')
       if text.size >= 2 && text.starts_with?('"') && text.ends_with?('"')
         unescape(text[1..-2])
       else

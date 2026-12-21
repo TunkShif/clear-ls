@@ -300,17 +300,25 @@ module ClearLS::Macros
     # value, never resolved through the host).
     property of : Value?
 
-    def initialize(@elems : Array(Value), @of : Value? = nil)
+    # Optional type prefix for array-like literals such as `Set{1, 2}`.
+    property name : Value?
+
+    def initialize(@elems : Array(Value), @of : Value? = nil, @name : Value? = nil)
     end
 
     def macro_to_s(io : IO) : Nil
       Macros.guard_container(self) do
-        io << '['
+        if name = @name
+          name.macro_to_s(io)
+          io << " {"
+        else
+          io << '['
+        end
         @elems.each_with_index do |e, i|
           io << ", " if i > 0
           Macros.write_delimited_value(io, e)
         end
-        io << ']'
+        io << (@name ? '}' : ']')
         if of = @of
           io << " of "
           of.macro_to_s(io)
@@ -329,7 +337,7 @@ module ClearLS::Macros
     def deep_clone : Value
       copy : ArrV? = nil
       Macros.guard_container(self) do
-        copy = ArrV.new(@elems.map(&.deep_clone), @of.try(&.deep_clone))
+        copy = ArrV.new(@elems.map(&.deep_clone), @of.try(&.deep_clone), @name.try(&.deep_clone))
       end
       copy.not_nil!
     end
@@ -346,11 +354,15 @@ module ClearLS::Macros
         if @elems.empty?
           io << "::Tuple.new"
         else
+          first = @elems.first
+          space = first.is_a?(TupV) || first.is_a?(NTupV) || first.is_a?(HashV)
           io << '{'
+          io << ' ' if space
           @elems.each_with_index do |e, i|
             io << ", " if i > 0
             Macros.write_delimited_value(io, e)
           end
+          io << ' ' if space
           io << '}'
         end
       end
@@ -403,13 +415,17 @@ module ClearLS::Macros
 
     def macro_to_s(io : IO) : Nil
       Macros.guard_container(self) do
+        first = @entries.first?
+        space = !first.nil? && (first.key.is_a?(TupV) || first.key.is_a?(NTupV) || first.key.is_a?(HashV))
         io << '{'
+        io << ' ' if space
         @entries.each_with_index do |e, i|
           io << ", " if i > 0
           Macros.write_delimited_value(io, e.key)
           io << " => "
           Macros.write_delimited_value(io, e.value)
         end
+        io << ' ' if space
         io << '}'
         if of = @of
           io << " of "
@@ -523,6 +539,28 @@ module ClearLS::Macros
     end
   end
 
+  # A synthetic `Path` node (e.g., `::Nil` in `T?`, `::Pointer` in `T*`,
+  # `::Tuple` in `{A, B}`, `::Symbol` in `%i(...)`, `::String` in `%w(...)`).
+  class PathV < Value
+    getter names : Array(String)
+    getter global : Bool
+
+    def initialize(@names : Array(String), @global : Bool = false)
+    end
+
+    def macro_to_s(io : IO) : Nil
+      io << "::" if @global
+      @names.each_with_index do |n, i|
+        io << "::" if i > 0
+        io << n
+      end
+    end
+
+    def class_desc : String
+      "Path"
+    end
+  end
+
   # A wrapper for any other CST node (Call, Var, Path, Def, Assign, ...).
   class NodeV < Value
     getter node : Syntax::Node
@@ -536,6 +574,27 @@ module ClearLS::Macros
     end
 
     def macro_to_s(io : IO) : Nil
+      if @desc == "Arg"
+        case @node.kind
+        when .double_splat_param?
+          io << @node.text.lchop("**")
+          return
+        when .splat_param?
+          io << @node.text.lchop('*')
+          return
+        when .block_param?
+          io << @node.text.lchop('&')
+          return
+        end
+      elsif @desc == "ProcNotation"
+        t = @node.text
+        if t.starts_with?('(') && t.ends_with?(')')
+          io << t
+        else
+          io << '(' << t << ')'
+        end
+        return
+      end
       io << @node.text
     end
 
@@ -747,7 +806,7 @@ module ClearLS::Macros
       a.text == b.text
     when {ArrV, ArrV}
       a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) } &&
-        of_equals?(a.of, b.of, depth)
+        of_equals?(a.of, b.of, depth) && of_equals?(a.name, b.name, depth)
     when {TupV, TupV}
       a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) }
     when {HashV, HashV}
@@ -804,6 +863,9 @@ module ClearLS::Macros
     when NodeV
       text = v.node.text
       io << "node:" << v.desc.bytesize << ':' << v.desc << ':' << text.bytesize << ':' << text
+    when PathV
+      s = v.to_s
+      io << "path:" << s.bytesize << ':' << s
     when TypeNodeV
       s = v.ref.to_s
       io << "type:" << s.bytesize << ':' << s
@@ -820,6 +882,10 @@ module ClearLS::Macros
           write_value_digest(of, io)
         else
           io << ";noof"
+        end
+        if name = v.name
+          io << ";name:"
+          write_value_digest(name, io)
         end
       end
     when TupV

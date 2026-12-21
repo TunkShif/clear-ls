@@ -518,8 +518,14 @@ module ClearLS::Macros
         val
       when .array_node?
         of_node = node.field(Syntax::Field::Of)
-        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert_arg(c) },
-          of_node.try { |n| convert_arg(n) })
+        of_val : Value? = if of_node
+          convert_arg(of_node)
+        elsif node.text.starts_with?("%i")
+          PathV.new(["Symbol"], global: true)
+        elsif node.text.starts_with?("%w")
+          PathV.new(["String"], global: true)
+        end
+        ArrV.new(node.named_children.reject { |c| c == of_node }.map { |c| convert_arg(c) }, of_val)
       when .tuple_node?
         TupV.new(node.named_children.map { |c| convert_arg(c) })
       when .hash_node?
@@ -546,12 +552,9 @@ module ClearLS::Macros
       when .range_node?
         from = node.field(Syntax::Field::Begin)
         to = node.field(Syntax::Field::End)
-        f : Value = from ? convert_arg(from) : NilV.new
-        t : Value = to ? convert_arg(to) : NilV.new
+        f : Value = from ? convert_arg(from) : NopV.new
+        t : Value = to ? convert_arg(to) : NopV.new
         RangeV.new(f, t, node.text.includes?("..."))
-      when .begin?
-        children = node.named_children
-        children.size == 1 ? convert_arg(children[0]) : convert(node)
       else
         convert(node)
       end
@@ -770,31 +773,31 @@ module ClearLS::Macros
           next
         when .macro_expression?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text, c.range)
+            write_escaped_node(c)
           else
             emit_expression(c)
           end
         when .macro_statement?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text, c.range)
+            write_escaped_node(c)
           else
             c.named_children.each { |s| exec_stmt(s) }
           end
         when .macro_if?, .macro_unless?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text, c.range)
+            write_escaped_node(c)
           else
             emit_if(c)
           end
         when .macro_for?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text, c.range)
+            write_escaped_node(c)
           else
             emit_for(c)
           end
         when .macro_begin?
           if escaped.includes?(i)
-            write_verbatim_escaped(c.text, c.range)
+            write_escaped_node(c)
           else
             inner = c.field(Syntax::Field::Body)
             inner.try { |b| write_body(b) }
@@ -815,7 +818,7 @@ module ClearLS::Macros
           end
         else
           if MACRO_NODES.includes?(c.kind)
-            write_verbatim_escaped(c.text, c.range) if escaped.includes?(i)
+            write_escaped_node(c) if escaped.includes?(i)
           else
             fail!("unsupported macro body node #{c.type}", c)
           end
@@ -833,6 +836,53 @@ module ClearLS::Macros
         node.text
       else
         ""
+      end
+    end
+
+    # Emits an escaped macro node (`\{% ... %}` / `\{{ ... }}`): keeps the
+    # outer escaped directive literal (stripping `\` before escaped `{{`/`{%`)
+    # while evaluating any unescaped nested `{{ ... }}` / `%var` inside it.
+    private def write_escaped_node(node : Syntax::Node) : Nil
+      tree_text = node.tree.text
+      splices = [] of Syntax::Node
+      node.walk do |c|
+        next true if c == node
+        if c.kind.macro_expression? || c.kind.macro_var?
+          sb = c.start_byte.to_i
+          preceded_by_bs = sb > 0 && tree_text.byte_at(sb - 1) == '\\'.ord
+          unless preceded_by_bs
+            splices << c
+            next false
+          end
+        end
+        true
+      end
+
+      if splices.empty?
+        write_verbatim_escaped(node.text, node.range)
+        return
+      end
+
+      text = node.text
+      base = node.start_byte.to_i
+      limit = text.bytesize
+      pos = 0
+      splices.each do |s|
+        s_start = clamp_byte(s.start_byte.to_i - base, limit)
+        s_end = clamp_byte(s.end_byte.to_i - base, limit)
+        next if s_start < pos
+        if s_start > pos
+          write_verbatim_escaped(text.byte_slice(pos, s_start - pos), node.range)
+        end
+        if s.kind.macro_expression?
+          emit_expression(s)
+        elsif s.kind.macro_var?
+          write(fresh_name(s), SpanKind::CallSite, @call_file, @call.range)
+        end
+        pos = s_end
+      end
+      if pos < limit
+        write_verbatim_escaped(text.byte_slice(pos, limit - pos), node.range)
       end
     end
 
@@ -1395,7 +1445,7 @@ module ClearLS::Macros
       when .nil_node?
         NilV.new
       when .regex_node?
-        RegexV.new(node.text)
+        RegexV.new(Converter.normalize_regex_text(node.text))
       when .array_node?
         eval_collection(node)
       when .tuple_node?
@@ -1424,8 +1474,8 @@ module ClearLS::Macros
       when .range_node?
         from = node.field(Syntax::Field::Begin)
         to = node.field(Syntax::Field::End)
-        f : Value = from ? eval(from) : NilV.new
-        t : Value = to ? eval(to) : NilV.new
+        f : Value = from ? eval(from) : NopV.new
+        t : Value = to ? eval(to) : NopV.new
         RangeV.new(f, t, node.text.includes?("..."))
       when .identifier?
         name = node.text
@@ -1503,7 +1553,7 @@ module ClearLS::Macros
 
     private def eval_string(node : Syntax::Node) : Value
       children = node.named_children
-      if children.empty?
+      if children.empty? || !children.any?(&.kind.interpolation?)
         return StrV.new(Converter.string_value(node))
       end
       # StringInterpolation: concatenate literal_content (cooked) and
@@ -1520,7 +1570,14 @@ module ClearLS::Macros
           buf << Converter.unescape(c.text)
         when .interpolation?
           inner = c.named_children.first?
-          (inner ? eval(inner) : NilV.new).macro_to_s(buf)
+          if inner && inner.kind.string_node? && !inner.named_children.any?(&.kind.interpolation?)
+            # Crystal's `MacroInterpreter#visit(StringInterpolation)` emits direct
+            # StringLiteral interpolation entries unquoted (`exp.value`), while
+            # evaluated expressions returning a StringLiteral use `to_s`.
+            buf << Converter.string_value(inner)
+          else
+            (inner ? eval(inner) : NilV.new).macro_to_s(buf)
+          end
         when .heredoc_end?
           # skip delimiter
         else
@@ -1567,7 +1624,14 @@ module ClearLS::Macros
         end
       end
       # The `of` type is syntax: convert it, don't eval or resolve it.
-      ArrV.new(elems, of_node.try { |n| convert(n) })
+      of_val : Value? = if of_node
+        convert(of_node)
+      elsif node.text.starts_with?("%i")
+        PathV.new(["Symbol"], global: true)
+      elsif node.text.starts_with?("%w")
+        PathV.new(["String"], global: true)
+      end
+      ArrV.new(elems, of_val)
     end
 
     private def eval_instance_var(node : Syntax::Node) : Value
@@ -1593,6 +1657,10 @@ module ClearLS::Macros
     # nil-able variant for `resolve?`.
     def resolve_path?(node : Syntax::Node) : Value?
       resolve_host(@host.resolve_path(node.text))
+    end
+
+    def resolve_path_text?(text : String) : Value?
+      resolve_host(@host.resolve_path(text))
     end
 
     private def resolve_host(result : TypeRef | Value | Syntax::Node | Nil) : Value?

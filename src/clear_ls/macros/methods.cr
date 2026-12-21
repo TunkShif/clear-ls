@@ -97,6 +97,8 @@ module ClearLS::Macros
         end
       when NodeV
         return interpret_node(recv, name, args, block, node)
+      when PathV
+        return interpret_path(recv, name, args, node)
       when StringInterpV
         if name == "pieces" || name == "expressions"
           no_args!(name, args, node)
@@ -135,6 +137,8 @@ module ClearLS::Macros
       case recv
       when TypeNodeV
         recv
+      when PathV
+        resolve_path_text?(recv.to_s) || (optional ? NilV.new : fail!("can't resolve #{recv}", node))
       when NodeV
         case recv.desc
         when "Path", "Generic", "Union", "Metaclass", "ProcNotation", "Self", "NilableCast"
@@ -976,12 +980,66 @@ module ClearLS::Macros
       n ? convert(n) : NopV.new.as(Value)
     end
 
+    private def interpret_path(recv : PathV, name : String, args : Array(Value), node : Syntax::Node?) : Value
+      case name
+      when "names"
+        return ArrV.new(recv.names.map { |s| MacroIdV.new(s).as(Value) })
+      when "global?"
+        return BoolV.new(recv.global)
+      when "name"
+        return MacroIdV.new(recv.names.last? || "")
+      when "types"
+        no_args!(name, args, node)
+        return ArrV.new([recv.as(Value)])
+      end
+      fail!("unsupported method Path##{name}", node)
+    end
+
+    private def convert_body(n : Syntax::Node?) : Value
+      return NopV.new unless n
+      case n.kind
+      when .then?
+        kids = n.named_children
+        return NopV.new if kids.empty?
+        return kids.size == 1 ? convert(kids[0]) : NodeV.new(n, "Expressions")
+      when .else?
+        if body = n.field(Syntax::Field::Body)
+          return convert_body(body)
+        end
+        kids = n.named_children
+        return NopV.new if kids.empty?
+        return kids.size == 1 ? convert(kids[0]) : NodeV.new(n, "Expressions")
+      when .expressions?
+        kids = n.named_children
+        return NopV.new if kids.empty?
+        return kids.size == 1 ? convert(kids[0]) : NodeV.new(n, "Expressions")
+      else
+        convert(n)
+      end
+    end
+
+    private def convert_var_or_expr(n : Syntax::Node?) : Value
+      return NopV.new unless n
+      n.kind.identifier? ? NodeV.new(n, "Var").as(Value) : convert(n)
+    end
+
+    private def index_call_parts(n : Syntax::Node) : {Array(Syntax::Node), Array(Syntax::Node)}
+      list = n.field(Syntax::Field::Arguments)
+      raw = list ? list.named_children : n.named_children[1..].reject(&.kind.operator?)
+      pos = [] of Syntax::Node
+      named = [] of Syntax::Node
+      raw.each do |c|
+        c.kind.named_expr? ? (named << c) : (pos << c)
+      end
+      {pos, named}
+    end
+
     private def interpret_node(recv : NodeV, name : String, args : Array(Value), block : CallBlock?, node : Syntax::Node?) : Value
       n = recv.node
       case recv.desc
       when "Var", "InstanceVar", "ClassVar", "Global", "Underscore"
         case name
-        when "name" then MacroIdV.new(n.text)
+        when "name" then return MacroIdV.new(n.text)
         end
       when "Path"
         case name
@@ -1001,13 +1059,17 @@ module ClearLS::Macros
       when "Generic"
         case name
         when "name"
-          return MacroIdV.new("::Pointer") if n.kind.pointer_type?
+          return PathV.new(["Pointer"], global: true) if n.kind.pointer_type?
+          return PathV.new(["Tuple"], global: true) if n.kind.tuple_type?
+          return PathV.new(["StaticArray"], global: true) if n.kind.static_array_type?
           base = n.named_child(0)
           return base ? convert(base) : NopV.new
         when "type_vars"
           if n.kind.pointer_type?
             inner = n.named_child(0)
             return ArrV.new(inner ? [convert(inner).as(Value)] : [] of Value)
+          elsif n.kind.tuple_type? || n.kind.static_array_type?
+            return ArrV.new(n.named_children.map { |c| convert(c) })
           end
           params = n.field(Syntax::Field::Params)
           children = params ? params.named_children : n.named_children[1..]
@@ -1022,18 +1084,43 @@ module ClearLS::Macros
             inner = n.named_child(0)
             types = [] of Value
             types << convert(inner) if inner
-            types << NodeV.new(n, "Path") # Nil — approximated by source
+            types << PathV.new(["Nil"], global: true)
             return ArrV.new(types)
           end
           return ArrV.new(n.named_children.map { |c| convert(c) })
         end
       when "Call"
+        if n.kind.assign?
+          lhs = n.field(Syntax::Field::Lhs)
+          rhs = n.field(Syntax::Field::Rhs)
+          if lhs && lhs.kind.index_call?
+            pos, named_nodes = index_call_parts(lhs)
+            case name
+            when "name"
+              return MacroIdV.new("[]=")
+            when "receiver"
+              r = lhs.field(Syntax::Field::Receiver)
+              return r ? convert(r) : NopV.new
+            when "args"
+              vals = pos.map { |c| convert(c).as(Value) }
+              vals << convert(rhs) if rhs
+              return ArrV.new(vals)
+            when "named_args"
+              return NopV.new if named_nodes.empty?
+              return ArrV.new(named_nodes.map { |c| NodeV.new(c, "NamedArgument").as(Value) })
+            when "block", "block_arg"
+              return NopV.new
+            end
+          end
+        end
         case name
         when "name"
-          m = n.field(Syntax::Field::Method)
           if n.kind.index_call?
-            return MacroIdV.new("[]")
-          elsif m
+            nilable = n.children.any? { |c| !c.named? && c.type == "]?" }
+            return MacroIdV.new(nilable ? "[]?" : "[]")
+          end
+          m = n.field(Syntax::Field::Method)
+          if m
             return MacroIdV.new(m.text)
           elsif n.kind.implicit_object_call?
             return MacroIdV.new(n.text.lchop('.'))
@@ -1042,13 +1129,21 @@ module ClearLS::Macros
           end
         when "args"
           if n.kind.index_call?
-            return ArrV.new(n.named_children[1..].reject(&.kind.named_expr?).map { |c| convert(c) })
+            pos, _ = index_call_parts(n)
+            return ArrV.new(pos.map { |c| convert(c) })
           end
           a = n.field(Syntax::Field::Arguments)
           return ArrV.new((a.try(&.named_children) || [] of Syntax::Node).reject(&.kind.named_expr?).map { |c| convert(c) })
         when "named_args"
-          a = n.field(Syntax::Field::Arguments)
-          return ArrV.new((a.try(&.named_children) || [] of Syntax::Node).select(&.kind.named_expr?).map { |c| NodeV.new(c, "NamedArgument").as(Value) })
+          named_nodes = if n.kind.index_call?
+                          _, nn = index_call_parts(n)
+                          nn
+                        else
+                          a = n.field(Syntax::Field::Arguments)
+                          (a.try(&.named_children) || [] of Syntax::Node).select(&.kind.named_expr?)
+                        end
+          return NopV.new if named_nodes.empty?
+          return ArrV.new(named_nodes.map { |c| NodeV.new(c, "NamedArgument").as(Value) })
         when "receiver"
           r = n.field(Syntax::Field::Receiver)
           return r ? convert(r) : NopV.new
@@ -1078,7 +1173,7 @@ module ClearLS::Macros
           c = n.named_children.find(&.kind.constant?) || n.named_child(0)
           return c ? convert(c) : NopV.new
         when "args"
-          return ArrV.new(pos.map { |c| convert(c).as(Value) })
+          return TupV.new(pos.map { |c| convert(c).as(Value) })
         when "named_args"
           return NTupV.new(named_ann.map { |(k, v)| NamedV.new(k, convert(v)) })
         when "[]"
@@ -1093,11 +1188,24 @@ module ClearLS::Macros
             return e ? convert(e[1]) : NilV.new
           end
         end
+      when "VisibilityModifier"
+        case name
+        when "visibility"
+          return SymV.new(n.field_text(Syntax::Field::Visibility) || "public")
+        when "exp"
+          vis_node = n.field(Syntax::Field::Visibility)
+          inner = n.named_children.find { |c| c != vis_node }
+          return inner ? convert(inner) : NopV.new
+        end
       when "TypeDeclaration"
         case name
         when "var"
           v = n.field(Syntax::Field::Var) || n.named_child(0)
-          return v ? MacroIdV.new(v.text, from_caller?(v) ? v.range : nil) : NopV.new
+          return NopV.new unless v
+          if v.kind.instance_var? || v.kind.class_var?
+            return convert(v)
+          end
+          return MacroIdV.new(v.text, from_caller?(v) ? v.range : nil)
         when "type"
           t = n.field(Syntax::Field::Type)
           return t ? convert(t) : NopV.new
@@ -1107,12 +1215,12 @@ module ClearLS::Macros
         end
       when "Assign"
         case name
-        when "target" then return node_child(recv, Syntax::Field::Lhs)
+        when "target" then return convert_var_or_expr(n.field(Syntax::Field::Lhs))
         when "value"  then return node_child(recv, Syntax::Field::Rhs)
         end
       when "OpAssign"
         case name
-        when "target" then return node_child(recv, Syntax::Field::Lhs)
+        when "target" then return convert_var_or_expr(n.field(Syntax::Field::Lhs))
         when "value"  then return node_child(recv, Syntax::Field::Rhs)
         when "op"
           return MacroIdV.new(n.text[/[+\-*\/%|&^]+(?==)/]? || "")
@@ -1121,7 +1229,7 @@ module ClearLS::Macros
         case name
         when "body"
           b = n.field(Syntax::Field::Body) || n.named_children.find(&.kind.expressions?)
-          return b ? convert(b) : NopV.new
+          return convert_body(b)
         when "args"
           params = [] of Value
           n.named_children.each do |c|
@@ -1165,8 +1273,9 @@ module ClearLS::Macros
           # `**double_splat` and `&block` are separate.
           return ArrV.new(def_arg_nodes(n).map { |p| NodeV.new(p, "Arg").as(Value) })
         when "body"
-          b = n.field(Syntax::Field::Body)
-          return b ? convert(b) : NopV.new
+          has_handler = n.named_children.any? { |c| c.kind.rescue? || c.kind.else? || c.kind.ensure? }
+          return NodeV.new(n, "ExceptionHandler") if has_handler
+          return convert_body(n.field(Syntax::Field::Body))
         when "return_type"
           t = n.field(Syntax::Field::Type)
           return t ? convert(t) : NopV.new
@@ -1183,10 +1292,10 @@ module ClearLS::Macros
           return idx ? NumV.new(idx.to_i64) : NilV.new
         when "double_splat"
           ds = def_param_nodes(n).find(&.kind.double_splat_param?)
-          return ds ? convert(ds) : NopV.new
+          return ds ? NodeV.new(ds, "Arg") : NopV.new
         when "block_arg"
           b = def_param_nodes(n).find(&.kind.block_param?)
-          return b ? convert(b) : NopV.new
+          return b ? NodeV.new(b, "Arg") : NopV.new
         when "accepts_block?"
           has_block = def_param_nodes(n).any?(&.kind.block_param?)
           body = n.field(Syntax::Field::Body)
@@ -1219,11 +1328,23 @@ module ClearLS::Macros
       when "If"
         case name
         when "cond" then return node_child(recv, Syntax::Field::Cond)
-        when "then" then return node_child(recv, Syntax::Field::Then)
-        when "else" then return node_child(recv, Syntax::Field::Else)
+        when "then"
+          if n.kind.unless? || n.kind.modifier_unless?
+            return convert_body(n.field(Syntax::Field::Else))
+          end
+          return convert_body(n.field(Syntax::Field::Then))
+        when "else"
+          if n.kind.unless? || n.kind.modifier_unless?
+            return convert_body(n.field(Syntax::Field::Then))
+          end
+          return convert_body(n.field(Syntax::Field::Else))
         end
       when "Expressions"
         if name == "expressions"
+          if n.kind.begin?
+            b = n.field(Syntax::Field::Body)
+            return ArrV.new((b ? b.named_children : [] of Syntax::Node).map { |c| convert(c) })
+          end
           return ArrV.new(n.named_children.map { |c| convert(c) })
         end
       when "StringInterpolation"
@@ -1235,7 +1356,9 @@ module ClearLS::Macros
         end
       when "Yield"
         if name == "expressions" || name == "exps"
-          return ArrV.new(n.named_children.map { |c| convert(c) })
+          arg_list = n.named_children.find(&.kind.argument_list?)
+          kids = arg_list ? arg_list.named_children : n.named_children
+          return ArrV.new(kids.map { |c| convert(c) })
         end
       when "MacroId"
         # unreachable — MacroId is its own value class
@@ -1244,6 +1367,17 @@ module ClearLS::Macros
           return ArrV.new(n.named_children.map { |c| convert(c) })
         end
       when "UninitializedVar"
+        if n.kind.assign?
+          lhs = n.field(Syntax::Field::Lhs)
+          rhs = n.field(Syntax::Field::Rhs)
+          case name
+          when "var"
+            return lhs ? (lhs.kind.identifier? ? MacroIdV.new(lhs.text) : convert(lhs)) : NopV.new
+          when "type"
+            t = rhs.try { |r| r.field(Syntax::Field::Type) || r.named_child(0) }
+            return t ? convert(t) : NopV.new
+          end
+        end
         case name
         when "var"
           v = n.field(Syntax::Field::Var) || n.named_child(0)
@@ -1255,15 +1389,15 @@ module ClearLS::Macros
       when "While"
         case name
         when "cond" then return node_child(recv, Syntax::Field::Cond)
-        when "body" then return node_child(recv, Syntax::Field::Body)
+        when "body" then return convert_body(n.field(Syntax::Field::Body))
         end
       when "Rescue"
         if name == "body"
-          return node_child(recv, Syntax::Field::Body)
+          return convert_body(n.field(Syntax::Field::Body))
         end
       when "ExceptionHandler"
         case name
-        when "body"    then return node_child(recv, Syntax::Field::Body)
+        when "body"    then return convert_body(n.field(Syntax::Field::Body))
         when "rescues" then return ArrV.new(n.named_children.select(&.kind.rescue?).map { |c| convert(c) })
         end
       end
@@ -1281,6 +1415,9 @@ module ClearLS::Macros
       elsif recv.is_a_type?("UnaryExpression")
         if name == "exp"
           inner = n.named_children.find { |c| !c.kind.operator? }
+          if recv.desc == "PointerOf" || recv.desc == "Out"
+            return convert_var_or_expr(inner)
+          end
           return inner ? convert(inner) : NopV.new
         end
       elsif recv.is_a_type?("ControlExpression")

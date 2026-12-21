@@ -142,7 +142,7 @@ describe "Macros::SpanMap" do
     yield_segs = span_map.yield_exact_segments
     yield_segs.size.should eq 1
     yield_segs.first.from_yield.should be_true
-    slice_range(call_src, TextRange.new(yield_segs.first.src_start, yield_segs.first.src_end)).should eq "#{def_src}\n"
+    slice_range(call_src, TextRange.new(yield_segs.first.src_start, yield_segs.first.src_end)).should eq def_src
   end
 
   it "maps computed values and non-caller nodes to CallSite" do

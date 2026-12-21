@@ -1099,7 +1099,7 @@ describe "hook macro expansion" do
     end
 
     norm(run.call("hidden")).should eq(
-      "name=hidden recv=\"Self\" vis=:private abs=true n=3 names=\"a,rest,b\" splat=1 ds=false ba=false blk=true fv=\"T,U\" anns=2 foo=1 bar=1 foo_nil=false bar_nil=false"
+      "name=hidden recv=\"Var\" vis=:private abs=true n=3 names=\"a,rest,b\" splat=1 ds=false ba=false blk=true fv=\"T,U\" anns=2 foo=1 bar=1 foo_nil=false bar_nil=false"
     )
     norm(run.call("mid")).should eq(
       "name=mid recv=\"Nop\" vis=:protected abs=false n=0 names=\"\" splat=nil ds=true ba=true blk=true fv=\"\" anns=0 foo=0 bar=0 foo_nil=true bar_nil=true"
@@ -1130,7 +1130,7 @@ describe "hook macro expansion" do
       CR
     hidden = find_def(defs, "hidden")
     hidden_res = expand_hook(detail, hidden, hidden.range, args: [Macros::NodeV.new(hidden, "Def").as(Macros::Value)], host: host)
-    norm(hidden_res).should eq("a/a/Int32/1 b/String/true **opts blk 1 0 #{hidden.lines[0] + 1}")
+    norm(hidden_res).should eq("a/a/Int32/1 b/String/true opts blk 1 0 #{hidden.lines[0] + 1}")
 
     ext_detail = <<-CR
       macro method_added(method)
@@ -1800,6 +1800,76 @@ describe "Macro type hierarchy and AST node dispatch parity" do
       CR
     MacroSpec.normalize(MacroSpec.expand!(src, "m")).should eq(
       %(5|"HTTPServer"|"fooBar"|"A::b"|255|"bcde" 7|:"foo-bar"|false|3|-42_i64|255 [1, 2]|[1, 2]|"a, b"|::Tuple.new|nil|[{a, 1}])
+    )
+  end
+
+  it "converts percent literals (%q, %Q, %i, %w, %r) and array-like literals to match Crystal AST" do
+    src = <<-CR
+      macro m(q, qq, si, sw, rx, st)
+        {{ q }}|{{ qq }}|{{ si.of.class_name.id }}:{{ si.of }}:{{ si[0] }}|{{ sw.of.class_name.id }}:{{ sw.of }}:{{ sw[0] }}|{{ rx }}|{{ st.class_name.id }}:{{ st.size }}:{{ st }}
+      end
+      CR
+    call = %q[m(%q(a\nb), %Q(a\nb), %i(foo\ bar baz), %w(hi\ there ok), %r(a/b)im, Set{1, 2})]
+    MacroSpec.expand!(src, call).strip.should eq(
+      %("a\\\\nb"|"a\\nb"|Path:::Symbol::"foo bar"|Path:::String:"hi there"|/a\\/b/im|ArrayLiteral:2:Set {1, 2})
+    )
+  end
+
+  it "matches Crystal AST shape and accessors for index calls, named_args, bodies, visibility, and special forms" do
+    # Index calls and Call#named_args -> Nop when absent
+    idx_macro = <<-CR
+      macro inspect_call(c)
+        {{ c.class_name.id }}|{{ c.receiver }}|{{ c.name }}|{{ c.args.size }}:{{ c.args.join(",").id }}|{{ c.named_args.class_name.id }}
+      end
+      CR
+    MacroSpec.expand!(idx_macro, "inspect_call(a[0, 1])").strip.should eq "Call|a|[]|2:0,1|Nop"
+    MacroSpec.expand!(idx_macro, "inspect_call(a[0]?)").strip.should eq "Call|a|[]?|1:0|Nop"
+    MacroSpec.expand!(idx_macro, "inspect_call(a[0] = 9)").strip.should eq "Call|a|[]=|2:0,9|Nop"
+    MacroSpec.expand!(idx_macro, "inspect_call(a[0, k: 1])").strip.should eq "Call|a|[]|1:0|ArrayLiteral"
+    MacroSpec.expand!(idx_macro, "inspect_call(foo(1))").strip.should eq "Call||foo|1:1|Nop"
+
+    # InstanceVar/ClassVar/Global#name, VisibilityModifier, Def#body unwrapping, If/unless, UninitializedVar, begin
+    shape_macro = <<-CR
+      macro s(iv, cv, gv, vis, d_one, d_ens, u_if, uninit, td_iv, beg)
+        {{ iv.name }}|{{ cv.name }}|{{ gv.class_name.id }}:{{ gv.name }}|{{ vis.class_name.id }}:{{ vis.visibility }}:{{ vis.exp.name }}
+        {{ d_one.body.class_name.id }}|{{ d_ens.body.class_name.id }}|{{ u_if.then.class_name.id }}:{{ u_if.else.class_name.id }}
+        {{ uninit.class_name.id }}:{{ uninit.var }}:{{ uninit.type }}|{{ td_iv.var.class_name.id }}:{{ td_iv.var }}|{{ beg.class_name.id }}:{{ beg.expressions.size }}
+      end
+      CR
+    shape_call = <<-CR
+      s(@a, @@b, $~, private def f; 1; end, def id(x); x; end, def c; 1; ensure; 2; end, unless flag; act; end, x = uninitialized Int32, @k : String, begin; 1; end)
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(shape_macro, shape_call)).should eq(
+      "@a|@@b|Global:$~|VisibilityModifier::private:f Var|ExceptionHandler|Nop:Call UninitializedVar:x:Int32|InstanceVar:@k|Expressions:1"
+    )
+
+    MacroSpec.expand!("macro y(n)\n{{ n.expressions.size }}:{{ n.expressions.join(\",\").id }}\nend", "y yield 1, 2").strip.should eq "2:1,2"
+  end
+
+  it "exposes synthetic Path nodes for nilable, pointer, and tuple types and expands unescaped {{ }} inside escaped \\{% %}" do
+    type_macro = <<-'CR'
+      macro t(a, b, c)
+        {{ a.type.types.map { |x| "#{x.class_name.id}:#{x}" }.join(",").id }}|{{ b.type.name.class_name.id }}:{{ b.type.name }}|{{ c.type.name.class_name.id }}:{{ c.type.name }}:{{ c.type.type_vars.size }}
+      end
+      CR
+    MacroSpec.expand!(type_macro, "t(x : String?, y : UInt8*, z : {Int32, Bool})").strip.should eq(
+      "Path:String,Path:::Nil|Path:::Pointer|Path:::Tuple:2"
+    )
+
+    esc_macro = <<-'CR'
+      macro gen(id, val)
+        \{% if {{ val }} > 0 %}
+          \{% puts "#{ {{ id.stringify }} }=#{ {{ val }} }:\{{ keep }}" %}
+        \{% end %}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(esc_macro, "gen(ok, 42)")).should eq(
+      %({% if 42 > 0 %} {% puts "\#{ "ok" }=\#{ 42 }:{{ keep }}" %} {% end %})
+    )
+
+    # Nested brace collections emit `{ ... }` spaces so `{{` is not re-parsed as a macro tag.
+    MacroSpec.expand!("macro m(t, h)\n{{ t }}|{{ h }}\nend", %(m({ {1, 2}, 3 }, { {1, 2} => "ok" }))).strip.should eq(
+      %({ {1, 2}, 3 }|{ {1, 2} => "ok" })
     )
   end
 end
