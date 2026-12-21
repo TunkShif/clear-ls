@@ -65,5 +65,10 @@ fetch kemalcr/kemal 6ee3783c3bb3e2b08435615d34a916e90ea1d88c
 fetch luislavena/radix e2e402fcaf2d06f124c9bd2801dfb169293ecb71
 fetch crystal-loot/exception_page c8c83bc2d3a39709f58e51919d882e718a8ce8b6
 fetch sija/backtracer.cr 98ca3ff7c5431bdd067cbbfcbd287462788fda98
+# Web/ORM/i18n shards added for declaration-macro parity (#29, #49).
+fetch luckyframework/habitat e3ace710b8ba8f1bc416ac8a593faff527807d2e
+fetch wout/rosetta 20838fe9a2f87e1f9cb786e11982f798d3262e1b
+fetch luckyframework/lucky 039d5e084a62613e74501a8e380932a3bb385850
+fetch luckyframework/avram c58577941a68b4ebe510dbd801c6bcee92870ceb
 
 echo "$dest"

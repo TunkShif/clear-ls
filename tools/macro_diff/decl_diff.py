@@ -46,6 +46,10 @@ DEFAULT_PROGRAMS = [
     "crystal-ameba--ameba",
     "athena-framework--serializer",
     "martenframework--marten",
+    "luckyframework--habitat",
+    "wout--rosetta",
+    "luckyframework--lucky",
+    "luckyframework--avram",
 ]
 IMPLICIT_SUPER = {"", "Object", "Reference", "Value", "Struct", "Enum"}
 BUCKETS = [
@@ -358,14 +362,15 @@ def make_stdlib(work):
     }
 
 
-def make_shard(name, work):
+def make_shard(name, work, *, src_only=False):
     root = os.path.join(CORPUS, name)
-    specs = spec_files(root, name)
+    specs = [] if src_only else spec_files(root, name)
     sources = src_files(root)
     files = specs or sources
     if not files:
         return None
-    folder = os.path.join(work, name)
+    suffix = "-src" if (src_only or not specs) else ""
+    folder = os.path.join(work, name + suffix)
     os.makedirs(folder, exist_ok=True)
     entry = os.path.join(folder, "entry.cr")
     write_requires(entry, files)
@@ -375,6 +380,7 @@ def make_shard(name, work):
         "entry": entry,
         "filter_roots": prefixes(root),
         "crystal_cwd": root,
+        "used_specs": bool(specs),
     }
 
 
@@ -1135,6 +1141,18 @@ def main():
             started = time.time()
             stdout, err = run_compiler(prog, os.path.join(work_root, name + "-export"))
             print("   compiler %.1fs" % (time.time() - started), file=sys.stderr, flush=True)
+            if err and prog.get("used_specs"):
+                fallback = make_shard(name, work_root, src_only=True)
+                if fallback is not None:
+                    print("   spec compile failed, retrying with src/ entry", file=sys.stderr, flush=True)
+                    started = time.time()
+                    stdout, fb_err = run_compiler(fallback, os.path.join(work_root, name + "-src-export"))
+                    print("   compiler (src) %.1fs" % (time.time() - started), file=sys.stderr, flush=True)
+                    if not fb_err:
+                        prog = fallback
+                        err = None
+                    else:
+                        err = err + " | src fallback: " + fb_err
             if err:
                 print("   " + err, file=sys.stderr)
                 programs.append({"name": name, "error": err, "timing": {}})
