@@ -147,14 +147,22 @@ def run_signature_overloads(sess: ShowcaseSession, out_dir: Path) -> str:
     sig = sess.signature_help(rel, line, col)
     sigs = (sig or {}).get("signatures", [])
     act_sig = (sig or {}).get("activeSignature", 0)
-    act_param = (sig or {}).get("activeParameter", 0)
+    act_param = (sig or {}).get("activeParameter")
     chosen = sigs[act_sig] if sigs else {"label": "gets(...)", "parameters": []}
     label = chosen["label"]
     params = chosen.get("parameters", [])
     rendered_label = html.escape(label)
-    if 0 <= act_param < len(params):
+    if isinstance(act_param, int) and 0 <= act_param < len(params):
         plbl = params[act_param]["label"]
-        if isinstance(plbl, str) and plbl in label:
+        if isinstance(plbl, list) and len(plbl) == 2:
+            start, end = plbl
+            if isinstance(start, int) and isinstance(end, int) and 0 <= start <= end <= len(label):
+                rendered_label = (
+                    html.escape(label[:start])
+                    + f'<span class="sig-active">{html.escape(label[start:end])}</span>'
+                    + html.escape(label[end:])
+                )
+        elif isinstance(plbl, str) and plbl in label:
             rendered_label = html.escape(label).replace(
                 html.escape(plbl), f'<span class="sig-active">{html.escape(plbl)}</span>', 1
             )
