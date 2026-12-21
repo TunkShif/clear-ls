@@ -126,6 +126,16 @@ Results and findings: `docs/dev/macro-diff.md`.
 Order: `macro_survey/fetch.sh`, `macro_survey/run.sh`, `macro_diff/setup.sh`,
 `macro_diff/build.sh`, `make bin/probes/macro_sites`, `macro_diff/run.py`.
 
+## Macro parity (`tools/macro_parity/`)
+
+Issue #49: systematic parity checks comparing clear-ls's macro layer
+against the installed Crystal compiler's macro interpreter
+(`compiler/crystal/macros/`).
+
+| Script | Use |
+|---|---|
+| `api_matrix.py [--all] [--class C] [--json OUT] [--check BASELINE]` | static diff of macro AST types, top-level builtins, and `(Class, method)` pairs against `compiler/crystal/macros/{types,methods}.cr`; `--check tools/macro_parity/baseline_1.22.json` exits 1 on regressions or newly added uncategorized Crystal methods |
+
 
 ## Feature showcase (`tools/showcase/`)
 

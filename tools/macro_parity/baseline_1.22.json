@@ -1,0 +1,4124 @@
+{
+  "crystal_version": "1.22.3",
+  "types": {
+    "crystal_count": 102,
+    "matched": 102,
+    "parent_mismatch": [],
+    "missing": [],
+    "extra": [
+      {
+        "name": "OpAssign",
+        "clear_parent": "ASTNode"
+      }
+    ]
+  },
+  "top_level": {
+    "crystal_count": 21,
+    "implemented": [
+      "compare_versions",
+      "flag?",
+      "p",
+      "pp",
+      "print",
+      "puts",
+      "raise",
+      "skip_file",
+      "warning"
+    ],
+    "unsupported": [
+      "`",
+      "debug",
+      "env",
+      "file_exists?",
+      "host_flag?",
+      "p!",
+      "parse_type",
+      "pp!",
+      "read_file",
+      "read_file?",
+      "run",
+      "system"
+    ],
+    "missing": [],
+    "extra": [
+      "debug!",
+      "read_dir"
+    ]
+  },
+  "methods": {
+    "total": 481,
+    "implemented": 322,
+    "unsupported": 5,
+    "missing": 154,
+    "by_class": {
+      "ASTNode": {
+        "implemented": [
+          "!",
+          "!=",
+          "==",
+          "class_name",
+          "column_number",
+          "doc",
+          "filename",
+          "id",
+          "line_number",
+          "nil?",
+          "raise",
+          "stringify",
+          "symbolize",
+          "warning"
+        ],
+        "unsupported": [],
+        "missing": [
+          "doc_comment",
+          "end_column_number",
+          "end_line_number"
+        ],
+        "extra": []
+      },
+      "Alias": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name",
+          "type"
+        ],
+        "extra": []
+      },
+      "Annotation": {
+        "implemented": [
+          "[]",
+          "args",
+          "name",
+          "named_args"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "AnnotationDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "body",
+          "kind",
+          "name"
+        ],
+        "extra": []
+      },
+      "Arg": {
+        "implemented": [
+          "default_value",
+          "internal_name",
+          "name",
+          "restriction"
+        ],
+        "unsupported": [],
+        "missing": [
+          "annotation",
+          "annotations"
+        ],
+        "extra": []
+      },
+      "ArrayLiteral": {
+        "implemented": [
+          "*",
+          "+",
+          "-",
+          "<<",
+          "[]",
+          "[]=",
+          "all?",
+          "any?",
+          "clear",
+          "each",
+          "each_with_index",
+          "empty?",
+          "find",
+          "first",
+          "includes?",
+          "join",
+          "last",
+          "map",
+          "map_with_index",
+          "of",
+          "push",
+          "reduce",
+          "reject",
+          "select",
+          "size",
+          "sort",
+          "sort_by",
+          "splat",
+          "uniq",
+          "unshift"
+        ],
+        "unsupported": [
+          "shuffle"
+        ],
+        "missing": [
+          "type"
+        ],
+        "extra": [
+          "double_splat",
+          "first?",
+          "flatten",
+          "index",
+          "max_of",
+          "min_of",
+          "none?",
+          "reverse",
+          "splat_index",
+          "sum",
+          "to_a"
+        ]
+      },
+      "Asm": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "alignstack?",
+          "can_throw?",
+          "clobbers",
+          "inputs",
+          "intel?",
+          "outputs",
+          "text",
+          "volatile?"
+        ],
+        "extra": []
+      },
+      "AsmOperand": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "constraint",
+          "exp"
+        ],
+        "extra": []
+      },
+      "Assign": {
+        "implemented": [
+          "target",
+          "value"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "BinaryOp": {
+        "implemented": [
+          "left",
+          "right"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "Block": {
+        "implemented": [
+          "args",
+          "body",
+          "splat_index"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "CStructOrUnionDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "body",
+          "kind",
+          "name",
+          "union?"
+        ],
+        "extra": []
+      },
+      "Call": {
+        "implemented": [
+          "args",
+          "block",
+          "block_arg",
+          "name",
+          "named_args",
+          "receiver"
+        ],
+        "unsupported": [],
+        "missing": [
+          "global?"
+        ],
+        "extra": []
+      },
+      "Case": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "cond",
+          "else",
+          "exhaustive?",
+          "whens"
+        ],
+        "extra": []
+      },
+      "Cast": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "obj",
+          "to"
+        ],
+        "extra": []
+      },
+      "CharLiteral": {
+        "implemented": [
+          "ord"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "+",
+          "downcase",
+          "to_i",
+          "upcase"
+        ]
+      },
+      "ClassDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "abstract?",
+          "body",
+          "kind",
+          "name",
+          "splat_index",
+          "struct?",
+          "superclass",
+          "type_vars"
+        ],
+        "extra": []
+      },
+      "ClassVar": {
+        "implemented": [
+          "name"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "ControlExpression": {
+        "implemented": [
+          "exp"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "Def": {
+        "implemented": [
+          "abstract?",
+          "accepts_block?",
+          "annotation",
+          "annotations",
+          "args",
+          "block_arg",
+          "body",
+          "double_splat",
+          "free_vars",
+          "name",
+          "receiver",
+          "return_type",
+          "splat_index",
+          "visibility"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "EnumDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "base_type",
+          "body",
+          "kind",
+          "name"
+        ],
+        "extra": []
+      },
+      "ExceptionHandler": {
+        "implemented": [
+          "body",
+          "rescues"
+        ],
+        "unsupported": [],
+        "missing": [
+          "else",
+          "ensure"
+        ],
+        "extra": []
+      },
+      "Expressions": {
+        "implemented": [
+          "expressions"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "Extend": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name"
+        ],
+        "extra": []
+      },
+      "ExternalVar": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name",
+          "real_name",
+          "type"
+        ],
+        "extra": []
+      },
+      "FunDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "args",
+          "body",
+          "has_body?",
+          "name",
+          "real_name",
+          "return_type",
+          "variadic?"
+        ],
+        "extra": []
+      },
+      "Generic": {
+        "implemented": [
+          "name",
+          "resolve",
+          "resolve?",
+          "type_vars",
+          "types"
+        ],
+        "unsupported": [],
+        "missing": [
+          "named_args"
+        ],
+        "extra": []
+      },
+      "Global": {
+        "implemented": [
+          "name"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "HashLiteral": {
+        "implemented": [
+          "[]",
+          "[]=",
+          "clear",
+          "each",
+          "empty?",
+          "has_key?",
+          "keys",
+          "map",
+          "of_key",
+          "of_value",
+          "size",
+          "to_a",
+          "values"
+        ],
+        "unsupported": [],
+        "missing": [
+          "double_splat",
+          "reject",
+          "select",
+          "type"
+        ],
+        "extra": [
+          "each_with_index"
+        ]
+      },
+      "If": {
+        "implemented": [
+          "cond",
+          "else",
+          "then"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "Include": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name"
+        ],
+        "extra": []
+      },
+      "InstanceVar": {
+        "implemented": [
+          "name"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "IsA": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "arg",
+          "receiver"
+        ],
+        "extra": []
+      },
+      "LibDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "body",
+          "kind",
+          "name"
+        ],
+        "extra": []
+      },
+      "Macro": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "args",
+          "block_arg",
+          "body",
+          "double_splat",
+          "name",
+          "splat_index",
+          "visibility"
+        ],
+        "extra": []
+      },
+      "MacroExpression": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "exp",
+          "output?"
+        ],
+        "extra": []
+      },
+      "MacroFor": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "body",
+          "exp",
+          "vars"
+        ],
+        "extra": []
+      },
+      "MacroId": {
+        "implemented": [
+          "!=",
+          "*",
+          "+",
+          "<",
+          "==",
+          "=~",
+          ">",
+          "[]",
+          "bytesize",
+          "camelcase",
+          "capitalize",
+          "chars",
+          "chomp",
+          "count",
+          "downcase",
+          "empty?",
+          "ends_with?",
+          "gsub",
+          "identify",
+          "includes?",
+          "lines",
+          "size",
+          "split",
+          "starts_with?",
+          "strip",
+          "titleize",
+          "to_i",
+          "tr",
+          "underscore",
+          "upcase"
+        ],
+        "unsupported": [],
+        "missing": [
+          "match",
+          "scan",
+          "to_utf16"
+        ],
+        "extra": [
+          "<<",
+          "<=",
+          "<=>",
+          ">=",
+          "index",
+          "ljust",
+          "lstrip",
+          "reverse",
+          "rindex",
+          "rjust",
+          "rstrip",
+          "sub",
+          "to_f",
+          "to_sym"
+        ]
+      },
+      "MacroIf": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "cond",
+          "else",
+          "is_unless?",
+          "then"
+        ],
+        "extra": []
+      },
+      "MacroLiteral": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "value"
+        ],
+        "extra": []
+      },
+      "MacroVar": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "expressions",
+          "name"
+        ],
+        "extra": []
+      },
+      "MetaVar": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "annotation",
+          "annotations",
+          "default_value",
+          "has_default_value?",
+          "name",
+          "type"
+        ],
+        "extra": []
+      },
+      "Metaclass": {
+        "implemented": [
+          "resolve",
+          "resolve?"
+        ],
+        "unsupported": [],
+        "missing": [
+          "instance"
+        ],
+        "extra": []
+      },
+      "ModuleDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "body",
+          "kind",
+          "name",
+          "splat_index",
+          "type_vars"
+        ],
+        "extra": []
+      },
+      "MultiAssign": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "targets",
+          "values"
+        ],
+        "extra": []
+      },
+      "NamedArgument": {
+        "implemented": [
+          "name",
+          "value"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "NamedTupleLiteral": {
+        "implemented": [
+          "[]",
+          "[]=",
+          "double_splat",
+          "each",
+          "empty?",
+          "has_key?",
+          "keys",
+          "map",
+          "size",
+          "to_a",
+          "values"
+        ],
+        "unsupported": [],
+        "missing": [
+          "reject",
+          "select"
+        ],
+        "extra": [
+          "to_h"
+        ]
+      },
+      "NilableCast": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "obj",
+          "to"
+        ],
+        "extra": [
+          "resolve",
+          "resolve?"
+        ]
+      },
+      "NumberLiteral": {
+        "implemented": [
+          "%",
+          "&",
+          "*",
+          "**",
+          "+",
+          "-",
+          "/",
+          "<",
+          "<<",
+          "<=",
+          "<=>",
+          ">",
+          ">=",
+          ">>",
+          "^",
+          "zero?",
+          "|"
+        ],
+        "unsupported": [],
+        "missing": [
+          "//",
+          "chr",
+          "kind",
+          "to_number",
+          "~"
+        ],
+        "extra": [
+          "abs",
+          "to_f",
+          "to_i",
+          "to_int"
+        ]
+      },
+      "OffsetOf": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "offset",
+          "type"
+        ],
+        "extra": []
+      },
+      "Path": {
+        "implemented": [
+          "global?",
+          "names",
+          "resolve",
+          "resolve?",
+          "types"
+        ],
+        "unsupported": [],
+        "missing": [
+          "global"
+        ],
+        "extra": [
+          "name"
+        ]
+      },
+      "Primitive": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name"
+        ],
+        "extra": []
+      },
+      "ProcLiteral": {
+        "implemented": [
+          "args",
+          "body",
+          "return_type"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "ProcNotation": {
+        "implemented": [
+          "resolve",
+          "resolve?"
+        ],
+        "unsupported": [],
+        "missing": [
+          "inputs",
+          "output"
+        ],
+        "extra": []
+      },
+      "ProcPointer": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "args",
+          "global?",
+          "name",
+          "obj"
+        ],
+        "extra": []
+      },
+      "RangeLiteral": {
+        "implemented": [
+          "begin",
+          "each",
+          "end",
+          "excludes_end?",
+          "map",
+          "to_a"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "covers?",
+          "includes?",
+          "reject",
+          "select"
+        ]
+      },
+      "ReadInstanceVar": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name",
+          "obj"
+        ],
+        "extra": []
+      },
+      "RegexLiteral": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "options",
+          "source"
+        ],
+        "extra": [
+          "===",
+          "=~"
+        ]
+      },
+      "Require": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "path"
+        ],
+        "extra": []
+      },
+      "Rescue": {
+        "implemented": [
+          "body"
+        ],
+        "unsupported": [],
+        "missing": [
+          "name",
+          "types"
+        ],
+        "extra": []
+      },
+      "RespondsTo": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name",
+          "receiver"
+        ],
+        "extra": []
+      },
+      "Select": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "else",
+          "whens"
+        ],
+        "extra": []
+      },
+      "StringInterpolation": {
+        "implemented": [
+          "expressions"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "pieces"
+        ]
+      },
+      "StringLiteral": {
+        "implemented": [
+          "!=",
+          "*",
+          "+",
+          "<",
+          "==",
+          "=~",
+          ">",
+          "[]",
+          "bytesize",
+          "camelcase",
+          "capitalize",
+          "chars",
+          "chomp",
+          "count",
+          "downcase",
+          "empty?",
+          "ends_with?",
+          "gsub",
+          "identify",
+          "includes?",
+          "lines",
+          "size",
+          "split",
+          "starts_with?",
+          "strip",
+          "titleize",
+          "to_i",
+          "tr",
+          "underscore",
+          "upcase"
+        ],
+        "unsupported": [],
+        "missing": [
+          "match",
+          "scan",
+          "to_utf16"
+        ],
+        "extra": [
+          "<<",
+          "<=",
+          "<=>",
+          ">=",
+          "index",
+          "ljust",
+          "lstrip",
+          "reverse",
+          "rindex",
+          "rjust",
+          "rstrip",
+          "sub",
+          "to_f",
+          "to_sym"
+        ]
+      },
+      "SymbolLiteral": {
+        "implemented": [
+          "!=",
+          "*",
+          "+",
+          "<",
+          "==",
+          "=~",
+          ">",
+          "[]",
+          "bytesize",
+          "camelcase",
+          "capitalize",
+          "chars",
+          "chomp",
+          "count",
+          "downcase",
+          "empty?",
+          "ends_with?",
+          "gsub",
+          "identify",
+          "includes?",
+          "lines",
+          "size",
+          "split",
+          "starts_with?",
+          "strip",
+          "titleize",
+          "to_i",
+          "tr",
+          "underscore",
+          "upcase"
+        ],
+        "unsupported": [],
+        "missing": [
+          "match",
+          "scan",
+          "to_utf16"
+        ],
+        "extra": [
+          "<<",
+          "<=",
+          "<=>",
+          ">=",
+          "index",
+          "ljust",
+          "lstrip",
+          "reverse",
+          "rindex",
+          "rjust",
+          "rstrip",
+          "sub",
+          "to_f",
+          "to_sym"
+        ]
+      },
+      "TupleLiteral": {
+        "implemented": [
+          "*",
+          "+",
+          "-",
+          "<<",
+          "[]",
+          "[]=",
+          "all?",
+          "any?",
+          "each",
+          "each_with_index",
+          "empty?",
+          "find",
+          "first",
+          "includes?",
+          "join",
+          "last",
+          "map",
+          "map_with_index",
+          "push",
+          "reduce",
+          "reject",
+          "select",
+          "size",
+          "sort",
+          "sort_by",
+          "splat",
+          "uniq",
+          "unshift"
+        ],
+        "unsupported": [
+          "shuffle"
+        ],
+        "missing": [],
+        "extra": [
+          "double_splat",
+          "first?",
+          "flatten",
+          "index",
+          "max_of",
+          "min_of",
+          "none?",
+          "reverse",
+          "splat_index",
+          "sum",
+          "to_a"
+        ]
+      },
+      "TypeDeclaration": {
+        "implemented": [
+          "type",
+          "value",
+          "var"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "TypeDef": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "name",
+          "type"
+        ],
+        "extra": []
+      },
+      "TypeNode": {
+        "implemented": [
+          "!=",
+          "<",
+          "<=",
+          "==",
+          ">",
+          ">=",
+          "abstract?",
+          "all_methods",
+          "all_subclasses",
+          "ancestors",
+          "annotation",
+          "annotations",
+          "class",
+          "class?",
+          "constant",
+          "constants",
+          "has_constant?",
+          "has_method?",
+          "includers",
+          "instance",
+          "methods",
+          "module?",
+          "name",
+          "nilable?",
+          "private?",
+          "resolve",
+          "resolve?",
+          "struct?",
+          "subclasses",
+          "superclass",
+          "type_vars",
+          "union?",
+          "union_types"
+        ],
+        "unsupported": [
+          "class_vars",
+          "has_inner_pointers?",
+          "instance_vars"
+        ],
+        "missing": [
+          "[]",
+          "keys",
+          "overrides?",
+          "public?",
+          "size",
+          "visibility"
+        ],
+        "extra": [
+          "all_includers",
+          "enum?",
+          "generic?"
+        ]
+      },
+      "TypeOf": {
+        "implemented": [
+          "args"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "UnaryExpression": {
+        "implemented": [
+          "exp"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "UninitializedVar": {
+        "implemented": [
+          "type",
+          "var"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "Union": {
+        "implemented": [
+          "resolve",
+          "resolve?",
+          "types"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "VisibilityModifier": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "exp",
+          "visibility"
+        ],
+        "extra": []
+      },
+      "When": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [
+          "body",
+          "conds",
+          "exhaustive?"
+        ],
+        "extra": []
+      },
+      "While": {
+        "implemented": [
+          "body",
+          "cond"
+        ],
+        "unsupported": [],
+        "missing": [],
+        "extra": []
+      },
+      "Yield": {
+        "implemented": [
+          "expressions"
+        ],
+        "unsupported": [],
+        "missing": [
+          "scope"
+        ],
+        "extra": [
+          "exps"
+        ]
+      },
+      "OpAssign": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "op",
+          "target",
+          "value"
+        ]
+      },
+      "Self": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "resolve",
+          "resolve?"
+        ]
+      },
+      "Underscore": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "name"
+        ]
+      },
+      "Var": {
+        "implemented": [],
+        "unsupported": [],
+        "missing": [],
+        "extra": [
+          "name"
+        ]
+      }
+    },
+    "cells": [
+      {
+        "class": "ASTNode",
+        "method": "!",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "!=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "==",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "class_name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "column_number",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "doc",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "doc_comment",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "end_column_number",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "end_line_number",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "filename",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "id",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "line_number",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "nil?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "raise",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "stringify",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "symbolize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ASTNode",
+        "method": "warning",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Alias",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Alias",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Annotation",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Annotation",
+        "method": "args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Annotation",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Annotation",
+        "method": "named_args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "AnnotationDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "AnnotationDef",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "AnnotationDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Arg",
+        "method": "annotation",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Arg",
+        "method": "annotations",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Arg",
+        "method": "default_value",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Arg",
+        "method": "internal_name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Arg",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Arg",
+        "method": "restriction",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "*",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "+",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "-",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "<<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "[]=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "all?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "any?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "clear",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "each",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "each_with_index",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "find",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "first",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "includes?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "join",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "last",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "map",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "map_with_index",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "of",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "push",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "reduce",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "reject",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "select",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "shuffle",
+        "status": "unsupported",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "sort",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "sort_by",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "splat",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "uniq",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ArrayLiteral",
+        "method": "unshift",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "alignstack?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "can_throw?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "clobbers",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "inputs",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "intel?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "outputs",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "text",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Asm",
+        "method": "volatile?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "AsmOperand",
+        "method": "constraint",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "AsmOperand",
+        "method": "exp",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Assign",
+        "method": "target",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Assign",
+        "method": "value",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "BinaryOp",
+        "method": "left",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "BinaryOp",
+        "method": "right",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Block",
+        "method": "args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Block",
+        "method": "body",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Block",
+        "method": "splat_index",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "CStructOrUnionDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "CStructOrUnionDef",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "CStructOrUnionDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "CStructOrUnionDef",
+        "method": "union?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "block",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "block_arg",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "global?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "named_args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Call",
+        "method": "receiver",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Case",
+        "method": "cond",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Case",
+        "method": "else",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Case",
+        "method": "exhaustive?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Case",
+        "method": "whens",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Cast",
+        "method": "obj",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Cast",
+        "method": "to",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "CharLiteral",
+        "method": "ord",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "abstract?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "splat_index",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "struct?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "superclass",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassDef",
+        "method": "type_vars",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ClassVar",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ControlExpression",
+        "method": "exp",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "abstract?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "accepts_block?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "annotation",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "annotations",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "block_arg",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "body",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "double_splat",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "free_vars",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "receiver",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "return_type",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "splat_index",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Def",
+        "method": "visibility",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "EnumDef",
+        "method": "base_type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "EnumDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "EnumDef",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "EnumDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExceptionHandler",
+        "method": "body",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExceptionHandler",
+        "method": "else",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExceptionHandler",
+        "method": "ensure",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExceptionHandler",
+        "method": "rescues",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Expressions",
+        "method": "expressions",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Extend",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExternalVar",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExternalVar",
+        "method": "real_name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ExternalVar",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "args",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "has_body?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "real_name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "return_type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "FunDef",
+        "method": "variadic?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Generic",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Generic",
+        "method": "named_args",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Generic",
+        "method": "resolve",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Generic",
+        "method": "resolve?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Generic",
+        "method": "type_vars",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Generic",
+        "method": "types",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Global",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "[]=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "clear",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "double_splat",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "each",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "has_key?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "keys",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "map",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "of_key",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "of_value",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "reject",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "select",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "to_a",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "HashLiteral",
+        "method": "values",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "If",
+        "method": "cond",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "If",
+        "method": "else",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "If",
+        "method": "then",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Include",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "InstanceVar",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "IsA",
+        "method": "arg",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "IsA",
+        "method": "receiver",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "LibDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "LibDef",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "LibDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "args",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "block_arg",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "double_splat",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "splat_index",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Macro",
+        "method": "visibility",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroExpression",
+        "method": "exp",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroExpression",
+        "method": "output?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroFor",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroFor",
+        "method": "exp",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroFor",
+        "method": "vars",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "!=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "*",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "+",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "==",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "=~",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": ">",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "bytesize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "camelcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "capitalize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "chars",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "chomp",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "count",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "downcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "ends_with?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "gsub",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "identify",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "includes?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "lines",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "match",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "scan",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "split",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "starts_with?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "strip",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "titleize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "to_i",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "to_utf16",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "tr",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "underscore",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroId",
+        "method": "upcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroIf",
+        "method": "cond",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroIf",
+        "method": "else",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroIf",
+        "method": "is_unless?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroIf",
+        "method": "then",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroLiteral",
+        "method": "value",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroVar",
+        "method": "expressions",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MacroVar",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MetaVar",
+        "method": "annotation",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MetaVar",
+        "method": "annotations",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MetaVar",
+        "method": "default_value",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MetaVar",
+        "method": "has_default_value?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MetaVar",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MetaVar",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Metaclass",
+        "method": "instance",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Metaclass",
+        "method": "resolve",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Metaclass",
+        "method": "resolve?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ModuleDef",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ModuleDef",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ModuleDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ModuleDef",
+        "method": "splat_index",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ModuleDef",
+        "method": "type_vars",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MultiAssign",
+        "method": "targets",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "MultiAssign",
+        "method": "values",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedArgument",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedArgument",
+        "method": "value",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "[]=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "double_splat",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "each",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "has_key?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "keys",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "map",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "reject",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "select",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "to_a",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NamedTupleLiteral",
+        "method": "values",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NilableCast",
+        "method": "obj",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NilableCast",
+        "method": "to",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "%",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "&",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "*",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "**",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "+",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "-",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "/",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "//",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "<<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "<=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "<=>",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": ">",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": ">=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": ">>",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "^",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "chr",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "kind",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "to_number",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "zero?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "|",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "NumberLiteral",
+        "method": "~",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "OffsetOf",
+        "method": "offset",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "OffsetOf",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Path",
+        "method": "global",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Path",
+        "method": "global?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Path",
+        "method": "names",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Path",
+        "method": "resolve",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Path",
+        "method": "resolve?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Path",
+        "method": "types",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Primitive",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcLiteral",
+        "method": "args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcLiteral",
+        "method": "body",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcLiteral",
+        "method": "return_type",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcNotation",
+        "method": "inputs",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcNotation",
+        "method": "output",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcNotation",
+        "method": "resolve",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcNotation",
+        "method": "resolve?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcPointer",
+        "method": "args",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcPointer",
+        "method": "global?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcPointer",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ProcPointer",
+        "method": "obj",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "RangeLiteral",
+        "method": "begin",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "RangeLiteral",
+        "method": "each",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "RangeLiteral",
+        "method": "end",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "RangeLiteral",
+        "method": "excludes_end?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "RangeLiteral",
+        "method": "map",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "RangeLiteral",
+        "method": "to_a",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "ReadInstanceVar",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "ReadInstanceVar",
+        "method": "obj",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "RegexLiteral",
+        "method": "options",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "RegexLiteral",
+        "method": "source",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Require",
+        "method": "path",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Rescue",
+        "method": "body",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Rescue",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Rescue",
+        "method": "types",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "RespondsTo",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "RespondsTo",
+        "method": "receiver",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Select",
+        "method": "else",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "Select",
+        "method": "whens",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringInterpolation",
+        "method": "expressions",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "!=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "*",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "+",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "==",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "=~",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": ">",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "bytesize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "camelcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "capitalize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "chars",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "chomp",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "count",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "downcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "ends_with?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "gsub",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "identify",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "includes?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "lines",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "match",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "scan",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "split",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "starts_with?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "strip",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "titleize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "to_i",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "to_utf16",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "tr",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "underscore",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "StringLiteral",
+        "method": "upcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "!=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "*",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "+",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "==",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "=~",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": ">",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "bytesize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "camelcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "capitalize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "chars",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "chomp",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "count",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "downcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "ends_with?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "gsub",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "identify",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "includes?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "lines",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "match",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "scan",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "split",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "starts_with?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "strip",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "titleize",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "to_i",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "to_utf16",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "tr",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "underscore",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "SymbolLiteral",
+        "method": "upcase",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "*",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "+",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "-",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "<<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "[]",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "[]=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "all?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "any?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "each",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "each_with_index",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "empty?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "find",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "first",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "includes?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "join",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "last",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "map",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "map_with_index",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "push",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "reduce",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "reject",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "select",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "shuffle",
+        "status": "unsupported",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "size",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "sort",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "sort_by",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "splat",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "uniq",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TupleLiteral",
+        "method": "unshift",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeDeclaration",
+        "method": "type",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeDeclaration",
+        "method": "value",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeDeclaration",
+        "method": "var",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeDef",
+        "method": "name",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeDef",
+        "method": "type",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "!=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "<",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "<=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "==",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": ">",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": ">=",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "[]",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "abstract?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "all_methods",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "all_subclasses",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "ancestors",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "annotation",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "annotations",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "class",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "class?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "class_vars",
+        "status": "unsupported",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "constant",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "constants",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "has_constant?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "has_inner_pointers?",
+        "status": "unsupported",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "has_method?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "includers",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "instance",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "instance_vars",
+        "status": "unsupported",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "keys",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "methods",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "module?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "name",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "nilable?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "overrides?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "private?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "public?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "resolve",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "resolve?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "size",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "struct?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "subclasses",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "superclass",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "type_vars",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "union?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "union_types",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeNode",
+        "method": "visibility",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "TypeOf",
+        "method": "args",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "UnaryExpression",
+        "method": "exp",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "UninitializedVar",
+        "method": "type",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "UninitializedVar",
+        "method": "var",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Union",
+        "method": "resolve",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Union",
+        "method": "resolve?",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Union",
+        "method": "types",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "VisibilityModifier",
+        "method": "exp",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "VisibilityModifier",
+        "method": "visibility",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "When",
+        "method": "body",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "When",
+        "method": "conds",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "When",
+        "method": "exhaustive?",
+        "status": "missing",
+        "survey_hits": 0
+      },
+      {
+        "class": "While",
+        "method": "body",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "While",
+        "method": "cond",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Yield",
+        "method": "expressions",
+        "status": "implemented",
+        "survey_hits": 0
+      },
+      {
+        "class": "Yield",
+        "method": "scope",
+        "status": "missing",
+        "survey_hits": 0
+      }
+    ]
+  }
+}
