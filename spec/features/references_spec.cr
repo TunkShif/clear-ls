@@ -354,9 +354,9 @@ end
 
 describe "calls in parameter defaults" do
   files = {
-    "shard.yml"        => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
-    "src/app.cr"       => "require \"./dian\"\nrequire \"./bootstrap\"\n",
-    "src/dian.cr"      => <<-CR,
+    "shard.yml"   => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+    "src/app.cr"  => "require \"./dian\"\nrequire \"./bootstrap\"\n",
+    "src/dian.cr" => <<-CR,
       class SteamClient
         def fetch : String
           "ok"
