@@ -26,7 +26,7 @@ end
 tree = Syntax::Parser.new.parse(text)
 probes = [] of {Syntax::Node, Int32, Int32}
 tree.walk_code do |n|
-  if n.named? && n.named_child_count == 0 && !n.kind.comment? && !n.kind.literal_content?
+  if n.named? && n.raw_named_child_count == 0 && !n.kind.comment? && !n.kind.literal_content?
     pt = tree.line_index.position(n.start_byte, PositionEncoding::UTF8)
     probes << {n, pt.line.to_i32, pt.column.to_i32}
   end

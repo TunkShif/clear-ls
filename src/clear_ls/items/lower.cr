@@ -485,7 +485,7 @@ module ClearLS::Items
       body = def_node.field(Syntax::Field::Body) || return nil
       children = body.named_children
       idx = children.index { |n| spill_trigger?(n) } || return nil
-      while idx > 0 && (children[idx - 1].kind.annotation_node? || children[idx - 1].kind.comment?)
+      while idx > 0 && children[idx - 1].kind.annotation_node?
         idx -= 1
       end
       idx

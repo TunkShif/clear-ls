@@ -55,6 +55,15 @@ module ClearLS::Syntax
       alive(LibTreeSitter.ts_node_is_extra(@raw))
     end
 
+    # Grammar `extras` (`comment`, `heredoc_body`, `loc_pragma_*`): non-value
+    # trivia that Tree-sitter can insert between any two tokens. Explicitly
+    # excludes `ERROR` nodes, which Tree-sitter also marks `extra?`.
+    def trivia? : Bool
+      k = kind
+      k.comment? || k.heredoc_body? ||
+        k.loc_pragma_push? || k.loc_pragma_pop? || k.loc_pragma_location?
+    end
+
     def has_error? : Bool
       alive(LibTreeSitter.ts_node_has_error(@raw))
     end
@@ -85,7 +94,7 @@ module ClearLS::Syntax
       alive(LibTreeSitter.ts_node_child_count(@raw).to_i32)
     end
 
-    def named_child_count : Int32
+    def raw_named_child_count : Int32
       alive(LibTreeSitter.ts_node_named_child_count(@raw).to_i32)
     end
 
@@ -94,8 +103,8 @@ module ClearLS::Syntax
       Node.wrap?(LibTreeSitter.ts_node_child(@raw, index.to_u32), @tree)
     end
 
-    def named_child(index : Int) : Node?
-      return nil unless 0 <= index < named_child_count
+    def raw_named_child(index : Int) : Node?
+      return nil unless 0 <= index < raw_named_child_count
       Node.wrap?(LibTreeSitter.ts_node_named_child(@raw, index.to_u32), @tree)
     end
 
@@ -103,8 +112,58 @@ module ClearLS::Syntax
       Array(Node).new(child_count) { |i| child(i).not_nil! }
     end
 
+    def raw_named_children : Array(Node)
+      count = raw_named_child_count
+      return [] of Node if count == 0
+      result = Array(Node).new(count)
+      each_raw_named_child { |node| result << node }
+      result
+    end
+
+    # Named children excluding grammar trivia (`#trivia?`). Use `#raw_named_children`
+    # when comments or `heredoc_body` siblings are needed.
     def named_children : Array(Node)
-      Array(Node).new(named_child_count) { |i| named_child(i).not_nil! }
+      count = raw_named_child_count
+      return [] of Node if count == 0
+      result = Array(Node).new(count)
+      each_raw_named_child { |node| result << node unless node.trivia? }
+      result
+    end
+
+    # The *index*-th non-trivia named child.
+    def named_child(index : Int) : Node?
+      return nil if index < 0 || raw_named_child_count == 0
+      seen = 0
+      each_raw_named_child do |node|
+        next if node.trivia?
+        return node if seen == index
+        seen += 1
+      end
+      nil
+    end
+
+    # Count of non-trivia named children.
+    def named_child_count : Int32
+      return 0 if raw_named_child_count == 0
+      count = 0
+      each_raw_named_child { |node| count += 1 unless node.trivia? }
+      count
+    end
+
+    private def each_raw_named_child(& : Node ->) : Nil
+      cursor = LibTreeSitter.ts_tree_cursor_new(@raw)
+      begin
+        if LibTreeSitter.ts_tree_cursor_goto_first_child(pointerof(cursor))
+          loop do
+            raw = LibTreeSitter.ts_tree_cursor_current_node(pointerof(cursor))
+            yield Node.new(raw, @tree) if LibTreeSitter.ts_node_is_named(raw)
+            break unless LibTreeSitter.ts_tree_cursor_goto_next_sibling(pointerof(cursor))
+          end
+        end
+      ensure
+        LibTreeSitter.ts_tree_cursor_delete(pointerof(cursor))
+        Syntax.keep_alive(@tree)
+      end
     end
 
     # First *named* child stored under *field*.

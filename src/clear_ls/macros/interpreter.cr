@@ -633,7 +633,7 @@ module ClearLS::Macros
       splat_index : Int32? = nil
       body : Syntax::Node? = nil
       first_comment_start : UInt32? = nil
-      node.named_children.each do |c|
+      node.raw_named_children.each do |c|
         case c.kind
         when .block_param?
           params << (c.field_text(Syntax::Field::Name) || c.text.lchop('|'))
@@ -726,7 +726,7 @@ module ClearLS::Macros
     end
 
     private def write_body(body : Syntax::Node) : Nil
-      children = body.named_children
+      children = body.raw_named_children
       # Precompute escapes: a macro node right after macro_content whose
       # text ends with `\` is escaped (grammar gap C3).
       strip_backslash = Set(Int32).new

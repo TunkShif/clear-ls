@@ -181,7 +181,7 @@ module ClearLS::CLI
       a, b = node.tree.line_index.point(node.start_byte), node.tree.line_index.point(node.end_byte)
       io << " [" << a << " - " << b << ']'
     end
-    if node.named_child_count == 0 && node.named? && !node.error?
+    if node.raw_named_child_count == 0 && node.named? && !node.error?
       io << ' ' << node.text.inspect if node.end_byte - node.start_byte <= 60
     end
     io << '\n'
