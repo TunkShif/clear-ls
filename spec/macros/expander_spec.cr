@@ -1410,6 +1410,50 @@ describe "Macros::Expander heredoc arguments" do
       CR
     MacroSpec.expand!(src, "m").strip.should eq %("  hello \\"world\\""|"  first"|"  second")
   end
+
+  it "ignores heredoc_body siblings inside macro collection literals and call arguments" do
+    macro_src = <<-CR
+      macro inspect_hash(h, n)
+        {{ h.size }}|{{ h["a"] }}|{{ h["b"] }}|{{ n }}
+      end
+      CR
+    call_src = <<-CR
+      inspect_hash(
+        {
+          "a" => <<-A,
+            one
+            A
+          "b" => <<-B,
+            two
+            B
+        },
+        7
+      )
+      CR
+    MacroSpec.expand!(macro_src, call_src).strip.should eq %(2|"one"|"two"|7)
+
+    eval_src = <<-CR
+      macro m
+        {%
+          h = {
+            "a" => <<-A,
+              one
+              A
+            "b" => <<-B,
+              two
+              B
+          }
+          a = [
+            <<-C,
+              three
+              C
+          ]
+        %}
+        {{ h.size }}|{{ h["b"] }}|{{ a.size }}|{{ a[0] }}
+      end
+      CR
+    MacroSpec.expand!(eval_src, "m").strip.should eq %(2|"two"|1|"three")
+  end
 end
 
 describe "Macros::Expander leading macro comments" do

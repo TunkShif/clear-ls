@@ -256,4 +256,43 @@ describe "Syntax.heredoc_body_for" do
     Syntax.heredoc_body_for(missing_starts[0]).should_not be_nil
     Syntax.heredoc_body_for(missing_starts[1]).should be_nil
   end
+
+  it "pairs heredocs across backslash line continuations" do
+    src = "x = <<-A + \\\n  <<-B\n  first\n  A\n  second\n  B\n"
+    tree = parser.parse(src)
+    starts = [] of Node
+    tree.root.walk do |n|
+      starts << n if n.kind.heredoc_start?
+      true
+    end
+    starts.size.should eq 2
+    Syntax.heredoc_body_for(starts[0]).not_nil!.text.should contain "first"
+    Syntax.heredoc_body_for(starts[1]).not_nil!.text.should contain "second"
+  end
+end
+
+describe "Syntax::Node trivia filtering" do
+  parser = Syntax::Parser.new
+
+  it "skips comments, heredoc bodies, and loc pragmas in named_children while keeping ERROR nodes" do
+    src = "{\n  # note\n  #<loc:push>\n  \"a\" => <<-A,\n    hello\n    A\n  #<loc:pop>\n}\n"
+    hash = parser.parse(src).root.named_child(0).not_nil!
+    hash.kind.should eq Kind::HashNode
+    hash.named_child_count.should eq 1
+    hash.named_children.map(&.kind).should eq [Kind::HashEntry]
+    hash.named_child(0).not_nil!.kind.should eq Kind::HashEntry
+    hash.named_child(1).should be_nil
+    hash.raw_named_child_count.should eq 5
+    hash.raw_named_children.map(&.kind).should eq [
+      Kind::Comment, Kind::LocPragmaPush, Kind::HashEntry, Kind::HeredocBody, Kind::LocPragmaPop,
+    ]
+    hash.raw_named_children.count(&.trivia?).should eq 4
+
+    # Tree-sitter marks ERROR as `extra?`, so trivia? must still keep ERROR visible.
+    err_root = parser.parse("{\n  # c\n  \"a\" => <<-A,\n    hi\n    A\n  foo(\n").root
+    err = err_root.named_child(0).not_nil!
+    err.kind.should eq Kind::Error
+    err.extra?.should be_true
+    err.trivia?.should be_false
+  end
 end

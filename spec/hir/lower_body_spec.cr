@@ -293,3 +293,47 @@ describe "HIR::LowerBody {% if %} chains" do
     refs(body.bindings[0], src).should eq ["d3", "w5", "r10"]
   end
 end
+
+describe "HIR::LowerBody heredocs" do
+  # Regression coverage for #44.
+  it "skips heredoc_body siblings in collections, calls, and sequences while lowering interpolations" do
+    body, src = body_of(<<-'CR')
+      def m(x : Int32)
+        h = {
+          "a" => <<-A,
+            hello #{x}
+            A
+          "b" => <<-'B',
+            raw #{x}
+            B
+        }
+        [1].map { |y| <<-C }
+          #{y}
+          C
+        s = <<-D
+          #{s}
+          D
+        <<-E
+          result
+          E
+      end
+      CR
+    # `h`'s hash collection has exactly 4 children (2 key/value pairs), no stray heredoc_body.
+    hash = body.exprs.find! { |e| e.kind.collection? && e.syntax.hash_node? }
+    hash.children.size.should eq 4
+    # Final expression of the def body is the heredoc literal, not heredoc_body.
+    last = body.expr(body.expr(body.root).children.last)
+    last.kind.should eq HIR::ExprKind::Literal
+    last.syntax.should eq Syntax::Kind::HeredocStart
+    # `x` is referenced only by the interpolated heredoc, not the single-quoted one.
+    x = body.bindings.find!(&.name.== "x")
+    refs(x, src).should eq ["d1", "r4"]
+    # `y` in the single-line block's heredoc resolves inside the block's scope.
+    y = body.bindings.find!(&.name.== "y")
+    refs(y, src).should eq ["d10", "r11"]
+    # `s = <<-D\n #{s}\n D`: rhs is lowered before declaring `s`, so `#{s}` is a call.
+    s = body.bindings.find!(&.name.== "s")
+    refs(s, src).should eq ["d13"]
+    body.exprs.count { |e| e.kind.call? && e.name == "s" }.should eq 1
+  end
+end

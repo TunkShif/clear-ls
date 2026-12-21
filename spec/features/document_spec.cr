@@ -75,6 +75,33 @@ describe "semantic tokens" do
       toks.map { |t| {t[0], t[1]} }.should eq toks.map { |t| {t[0], t[1]} }.sort
     end
   end
+
+  it "emits semantic tokens inside heredoc interpolations" do
+    files = {"src/app.cr" => <<-'CR'}
+      class Box
+        LABEL = "ok"
+
+        def initialize(@tag : String)
+        end
+
+        def show(n : Int32)
+          <<-TEXT
+            #{LABEL}: #{@tag} (#{n})
+            TEXT
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      types = IDE::TokenType.names.map(&.camelcase(lower: true))
+      toks = decode_tokens(c.request("textDocument/semanticTokens/full", {textDocument: {uri: u}})["data"].as_a)
+      text = File.read(File.join(c.root, "src/app.cr")).lines
+      named = toks.map { |(l, col, len, t, m)| {l + 1, text[l][col, len], types[t], m & 1 == 1} }
+      named.should contain({9, "LABEL", "variable", false})
+      named.should contain({9, "@tag", "property", false})
+      named.should contain({9, "n", "parameter", false})
+    end
+  end
 end
 
 describe "answers after edits" do

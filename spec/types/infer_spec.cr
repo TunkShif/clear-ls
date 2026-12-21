@@ -1757,3 +1757,93 @@ describe "Types::Infer inherited extend modules" do
     type_of_local(r, "iv").should eq "Orm::QuerySet(PlaySession)"
   end
 end
+
+describe "Types::Infer heredocs" do
+  # Regression coverage for #44.
+  it "infers collections, calls, control flow, and def returns containing heredocs" do
+    r = infer(<<-'SRC', line_of_def: -1)
+      def greet(x : Int32)
+        <<-TEXT
+          hello #{x.abs}
+          TEXT
+      end
+
+      def pick(a : String, b : Int32) : Int32
+        b
+      end
+
+      def m(x : Int32, cond : Bool)
+        single_hash = {
+          "a" => <<-A,
+            one
+            A
+        }
+        multi_hash = {
+          "a" => <<-A,
+            one
+            A
+          "b" => <<-B,
+            two
+            B
+        }
+        key_hash = {
+          <<-K =>
+            key
+            K
+            1
+        }
+        arr = [
+          <<-A,
+            one
+            A
+        ]
+        tup = {
+          <<-A,
+            one
+            A
+        }
+        nt = {
+          a: <<-A,
+            one
+            A
+        }
+        ret = greet(x)
+        called = pick(
+          <<-A,
+            one
+            A
+          42
+        )
+        indexed = single_hash[
+          <<-K
+            a
+            K
+        ]
+        both = <<-A &&
+          one
+          A
+          42
+        branch = if cond
+                   <<-A
+                     yes
+                     A
+                 else
+                   <<-B
+                     no
+                     B
+                 end
+      end
+      SRC
+    type_of_local(r, "single_hash").should eq "Hash(String, String)"
+    type_of_local(r, "multi_hash").should eq "Hash(String, String)"
+    type_of_local(r, "key_hash").should eq "Hash(String, Int32)"
+    type_of_local(r, "arr").should eq "Array(String)"
+    type_of_local(r, "tup").should eq "Tuple(String)"
+    type_of_local(r, "nt").should eq "NamedTuple(a: String)"
+    type_of_local(r, "ret").should eq "String"
+    type_of_local(r, "called").should eq "Int32"
+    type_of_local(r, "indexed").should eq "String"
+    type_of_local(r, "both").should eq "Int32"
+    type_of_local(r, "branch").should eq "String"
+  end
+end

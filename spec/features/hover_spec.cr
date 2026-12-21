@@ -598,3 +598,42 @@ describe "hover without a matching declaration" do
     end
   end
 end
+
+describe "hover with heredoc literals and interpolations" do
+  # Regression coverage for #44.
+  it "infers collection constants, def returns, and interpolated locals/calls inside heredocs" do
+    files = {"src/app.cr" => <<-'SRC'}
+      SINGLE = {
+        "src/nav.cr" => <<-CR,
+          class Shape
+          end
+          CR
+      }
+
+      MULTI = {
+        "a.cr" => <<-A,
+          one
+          A
+        "b.cr" => <<-B,
+          two
+          B
+      }
+
+      def render(count : Int32)
+        <<-TEXT
+          count=#{count.abs}
+          TEXT
+      end
+
+      out_s = render(3)
+      SRC
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "SINGLE").should contain "SINGLE : Hash(String, String)\n"
+      c.hover!("src/app.cr", "MULTI").should contain "MULTI : Hash(String, String)\n"
+      c.hover!("src/app.cr", "out_s").should contain "out_s : String\n"
+      c.hover!("src/app.cr", "count.abs").should contain "count : Int32\n"
+      c.hover!("src/app.cr", "count.abs", 6).should contain "def Int32#abs() : Int32"
+    end
+  end
+end
