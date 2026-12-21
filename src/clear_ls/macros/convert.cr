@@ -18,9 +18,9 @@ module ClearLS::Macros
       when .heredoc_start?
         convert_heredoc(node)
       when .chained_string?
-        StrV.new(node.named_children.map { |c| self.class.string_value(c) }.join)
+        convert_chained_string(node)
       when .symbol_node?
-        SymV.new(self.class.unescape(node.text[1..]))
+        SymV.new(self.class.symbol_value(node))
       when .char_node?
         CharV.new(self.class.char_value(node.text))
       when .true_node?
@@ -150,9 +150,46 @@ module ClearLS::Macros
 
     private def convert_string(node : Syntax::Node) : Value
       if node.named_children.any?(&.kind.interpolation?)
-        NodeV.new(node, "StringInterpolation")
+        pieces = [] of String | Value
+        append_string_pieces(node, pieces)
+        StringInterpV.new(pieces)
       else
         StrV.new(self.class.string_value(node))
+      end
+    end
+
+    private def convert_chained_string(node : Syntax::Node) : Value
+      if node.named_children.any? { |c| c.named_children.any?(&.kind.interpolation?) }
+        pieces = [] of String | Value
+        node.named_children.each { |c| append_string_pieces(c, pieces) }
+        StringInterpV.new(pieces)
+      else
+        StrV.new(node.named_children.map { |c| self.class.string_value(c) }.join)
+      end
+    end
+
+    private def append_string_pieces(node : Syntax::Node, pieces : Array(String | Value)) : Nil
+      unless node.named_children.any?(&.kind.interpolation?)
+        append_literal_piece(pieces, self.class.string_value(node))
+        return
+      end
+      node.named_children.each do |c|
+        case c.kind
+        when .literal_content?, .escape_sequence?
+          append_literal_piece(pieces, self.class.unescape(c.text))
+        when .interpolation?
+          inner = c.named_children.first?
+          pieces << (inner ? convert(inner) : NopV.new.as(Value))
+        end
+      end
+    end
+
+    private def append_literal_piece(pieces : Array(String | Value), text : String) : Nil
+      return if text.empty?
+      if (last = pieces.last?).is_a?(String)
+        pieces[-1] = last + text
+      else
+        pieces << text
       end
     end
 
@@ -363,9 +400,21 @@ module ClearLS::Macros
       unescape(inner).each_char.first? || '\0'
     end
 
-    # Key (without the colon) and value of a `named_expr` node.
+    # Cooked name of a `symbol` node: handles `:foo`, `:"foo bar"`, and
+    # bare `%i(foo bar)` elements (which carry no leading `:`).
+    def self.symbol_value(node : Syntax::Node) : String
+      text = node.text.lchop(':')
+      if text.size >= 2 && text.starts_with?('"') && text.ends_with?('"')
+        unescape(text[1..-2])
+      else
+        unescape(text)
+      end
+    end
+
+    # Key (without the colon or surrounding quotes) and value of a `named_expr` node.
     def self.named_key(node : Syntax::Node) : String
-      node.named_child(0).try(&.text) || ""
+      first = node.named_child(0) || return ""
+      first.kind.string_node? ? string_value(first) : first.text
     end
 
     def self.named_value(node : Syntax::Node) : Syntax::Node

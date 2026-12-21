@@ -239,6 +239,55 @@ module ClearLS::Macros
     end
   end
 
+  # True when the last line of *text* contains an unquoted `#` comment
+  # without a trailing newline (so appending `, ` or `]`/`}` on the same
+  # line would comment out the delimiter).
+  def self.ends_with_line_comment?(text : String) : Bool
+    start = text.rindex('\n').try(&.+ 1) || 0
+    return false if start >= text.bytesize
+    in_dq = false
+    in_sq = false
+    escaped = false
+    bytes = text.to_slice
+    i = start
+    while i < bytes.size
+      b = bytes[i]
+      if escaped
+        escaped = false
+      elsif in_dq
+        if b == '\\'.ord
+          escaped = true
+        elsif b == '"'.ord
+          in_dq = false
+        end
+      elsif in_sq
+        if b == '\\'.ord
+          escaped = true
+        elsif b == '\''.ord
+          in_sq = false
+        end
+      else
+        case b
+        when '"'.ord  then in_dq = true
+        when '\''.ord then in_sq = true
+        when '#'.ord  then return true
+        end
+      end
+      i += 1
+    end
+    false
+  end
+
+  def self.write_delimited_value(io : IO, value : Value) : Nil
+    if value.is_a?(NodeV)
+      text = value.node.text
+      io << text
+      io << '\n' if ends_with_line_comment?(text)
+    else
+      value.macro_to_s(io)
+    end
+  end
+
   class ArrV < Value
     getter elems : Array(Value)
 
@@ -254,7 +303,7 @@ module ClearLS::Macros
         io << '['
         @elems.each_with_index do |e, i|
           io << ", " if i > 0
-          e.macro_to_s(io)
+          Macros.write_delimited_value(io, e)
         end
         io << ']'
         if of = @of
@@ -292,7 +341,7 @@ module ClearLS::Macros
         io << '{'
         @elems.each_with_index do |e, i|
           io << ", " if i > 0
-          e.macro_to_s(io)
+          Macros.write_delimited_value(io, e)
         end
         io << '}'
       end
@@ -348,9 +397,9 @@ module ClearLS::Macros
         io << '{'
         @entries.each_with_index do |e, i|
           io << ", " if i > 0
-          e.key.macro_to_s(io)
+          Macros.write_delimited_value(io, e.key)
           io << " => "
-          e.value.macro_to_s(io)
+          Macros.write_delimited_value(io, e.value)
         end
         io << '}'
         if of = @of
@@ -393,8 +442,8 @@ module ClearLS::Macros
         io << '{'
         @entries.each_with_index do |e, i|
           io << ", " if i > 0
-          io << e.name << ": "
-          e.value.macro_to_s(io)
+          io << Symbol.quote_for_named_argument(e.name) << ": "
+          Macros.write_delimited_value(io, e.value)
         end
         io << '}'
       end

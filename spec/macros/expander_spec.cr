@@ -1686,4 +1686,56 @@ describe "Macro type hierarchy and AST node dispatch parity" do
       res.failure.not_nil!.message.should contain("unsupported top-level macro method")
     end
   end
+
+  it "parses %i(...) symbol arrays and quoted symbols without chopping the first character" do
+    src = <<-CR
+      macro tags(list)
+        {% for t in list %}
+          def {{ t.id }}; end
+        {% end %}
+      end
+      CR
+    MacroSpec.normalize(MacroSpec.expand!(src, "tags(%i(div span a))")).should eq(
+      "def div; end def span; end def a; end"
+    )
+    sym = "macro m(s)\n{{ s.id }}\nend"
+    MacroSpec.expand!(sym, %q(m(:"foo bar"))).strip.should eq "foo bar"
+  end
+
+  it "converts chained strings with interpolations into StringInterpolation with inner expressions" do
+    src = <<-CR
+      macro fmt(pattern)
+        {{ pattern.class_name }}:{{ pattern.expressions.size }}:{% for part in pattern.expressions %}{% if part.is_a?(StringLiteral) %}S({{ part }}){% else %}E({{ part }}){% end %}{% end %}
+      end
+      CR
+    call = %q(fmt("#{timestamp} - #{message}" \
+      "#{data} end"))
+    MacroSpec.expand!(src, call).strip.should eq %(StringInterpolation:5:E(timestamp)S(" - ")E(message)E(data)S(" end"))
+  end
+
+  it "unquotes string keys in NamedTupleLiteral and re-emits valid named tuple syntax" do
+    src = <<-CR
+      macro lookup(nt)
+        {{ nt["en"] }}|{{ nt[:en] }}|{{ nt["foo bar"] }}|{{ nt }}
+      end
+      CR
+    MacroSpec.expand!(src, %q(lookup({"en": 1, "foo bar": 2}))).strip.should eq %(1|1|2|{en: 1, "foo bar": 2})
+  end
+
+  it "preserves a newline before delimiters when an ArrayLiteral element ends with a line comment" do
+    src = <<-CR
+      macro emit_arr(xs)
+        ITEMS = {{ xs }}
+      end
+      CR
+    call = "emit_arr([foo(1 # trailing\n), bar])"
+    expanded = MacroSpec.expand!(src, call)
+    Syntax::Parser.new.parse(expanded).has_error?.should be_false
+
+    # Synthetic NodeV whose raw text ends with a `# comment` on its last line.
+    node = Syntax::Parser.new.parse("foo # comment").root.named_child(0).not_nil!
+    arr = Macros::ArrV.new([Macros::NodeV.new(node, "Call").as(Macros::Value), Macros::NumV.new(2_i64).as(Macros::Value)])
+    printed = arr.to_s
+    Syntax::Parser.new.parse(printed).has_error?.should be_false
+  end
 end

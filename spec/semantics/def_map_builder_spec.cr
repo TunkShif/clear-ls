@@ -5510,3 +5510,44 @@ describe "DefMapBuilder incremental non-macro calls and nested DSL blocks" do
     end
   end
 end
+
+describe "DefMapBuilder lib-body macro expansions" do
+  it "parses and indexes fun, type, struct, and global declarations emitted inside a lib" do
+    src = <<-CR
+      lib LibDemo
+        {% for name in ["foo", "bar"] %}
+          fun {{ name.id }}(x : Int32) : Int32
+          type {{ name.capitalize.id }}Handle = Void*
+          struct {{ name.capitalize.id }}Info
+            code : Int32
+          end
+          ${{ name.id }}_errno : Int32
+        {% end %}
+      end
+      CR
+    cache = ExpansionCache.new
+    2.times do
+      map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], cache: cache)
+      map.stats.failed.should eq 0
+      foo = mem(map, "LibDemo", "foo")
+      foo.size.should eq 1
+      foo.first.item.kind.should eq Items::ItemKind::Fun
+      # ExpansionStore#node_at resolves wrapped lib nodes by their 0-based raw range.
+      exp_ref = foo.first.item.expansion.not_nil!
+      node = map.expansions.node_at(exp_ref[0], exp_ref[1])
+      node.should_not be_nil
+      node.not_nil!.kind.should eq Syntax::Kind::FunDef
+
+      mem(map, "LibDemo", "bar").size.should eq 1
+      mem(map, "LibDemo", "foo_errno").size.should eq 1
+
+      handle_id = map.lookup_path("LibDemo::FooHandle")
+      handle_id.should_not be_nil
+      map[handle_id.not_nil!].kind.should eq Semantics::TypeKind::TypeDef
+
+      info_id = map.lookup_path("LibDemo::FooInfo")
+      info_id.should_not be_nil
+      map[info_id.not_nil!].kind.should eq Semantics::TypeKind::CStruct
+    end
+  end
+end

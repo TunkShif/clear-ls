@@ -5,6 +5,12 @@ require "../syntax/tree"
 require "./host_read"
 
 module ClearLS::Semantics
+  # Synthetic wrapper used when parsing standalone macro expansions inside a
+  # `lib` namespace so `fun`, `type`, `struct`, `union`, and `$var` parse cleanly.
+  LIB_WRAP_PREFIX = "lib ClearLsLibWrap__\n"
+  LIB_WRAP_SUFFIX = "\nend\n"
+  LIB_WRAP_OFFSET = LIB_WRAP_PREFIX.bytesize.to_u32
+
   # One declaration-level macro expansion stored inside a `DefMap`.
   class Expansion
     getter id : UInt32
@@ -32,6 +38,7 @@ module ClearLS::Semantics
     getter parent_id : UInt32? = nil
     property call_text_hash : UInt64 = 0_u64
     getter call_order : UInt32? = nil
+    getter? wrap_lib : Bool = false
 
     def initialize(
       @id : UInt32,
@@ -53,6 +60,7 @@ module ClearLS::Semantics
       @parent_id : UInt32? = nil,
       @call_text_hash : UInt64 = 0_u64,
       @call_order : UInt32? = nil,
+      @wrap_lib : Bool = false,
     )
     end
 
@@ -109,6 +117,7 @@ module ClearLS::Semantics
       parent_id : UInt32? = nil,
       call_text_hash : UInt64 = 0_u64,
       call_order : UInt32? = nil,
+      wrap_lib : Bool = false,
     ) : Expansion
       id = @expansions.size.to_u32
       exp = Expansion.new(
@@ -131,6 +140,7 @@ module ClearLS::Semantics
         parent_id,
         call_text_hash,
         call_order,
+        wrap_lib,
       )
       @expansions << exp
       @by_file[call_file] << exp
@@ -192,7 +202,8 @@ module ClearLS::Semantics
         return tree
       end
       parser = (@parser ||= Syntax::Parser.new)
-      tree = parser.parse(exp.text)
+      source = exp.wrap_lib? ? "#{LIB_WRAP_PREFIX}#{exp.text}#{LIB_WRAP_SUFFIX}" : exp.text
+      tree = parser.parse(source)
       if @max_trees > 0
         @trees.shift if @trees.size >= @max_trees
         @trees[id] = tree
@@ -202,10 +213,16 @@ module ClearLS::Semantics
 
     # Finds the CST node matching *raw_range* inside the parsed tree for *id*.
     def node_at(id : UInt32, raw_range : TextRange) : Syntax::Node?
+      exp = @expansions[id]? || return nil
       tree = tree_for(id) || return nil
-      return nil if raw_range.end > tree.text.bytesize
-      node = tree.node_at(raw_range.start, raw_range.end, named: true) || return nil
-      return node if node.range == raw_range
+      target = if exp.wrap_lib?
+                 TextRange.new(raw_range.start + LIB_WRAP_OFFSET, raw_range.end + LIB_WRAP_OFFSET)
+               else
+                 raw_range
+               end
+      return nil if target.end > tree.text.bytesize
+      node = tree.node_at(target.start, target.end, named: true) || return nil
+      return node if node.range == target
       nil
     end
 

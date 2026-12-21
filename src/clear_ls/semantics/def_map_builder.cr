@@ -679,10 +679,15 @@ module ClearLS::Semantics
       new_exp_text = res.text.not_nil!
       span_map = retag_synthesized_macro(res.span_map.not_nil!, exp.macro_site)
       new_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
-      new_cst = @parser.parse(new_exp_text)
+      parse_src = exp.wrap_lib? ? "#{LIB_WRAP_PREFIX}#{new_exp_text}#{LIB_WRAP_SUFFIX}" : new_exp_text
+      new_cst = @parser.parse(parse_src)
       return false if new_cst.has_error?
 
-      new_child_tree = Items::Lower.lower(new_cst, owner_kind_for(def_map, scope_ns))
+      new_child_tree = if exp.wrap_lib?
+                         unwrap_lib_tree(Items::Lower.lower(new_cst)) || return false
+                       else
+                         Items::Lower.lower(new_cst, owner_kind_for(def_map, scope_ns))
+                       end
       if has_inline_macros?(new_child_tree)
         return false unless new_child_tree.fingerprint == exp.raw_fingerprint
       else
@@ -1779,7 +1784,7 @@ module ClearLS::Semantics
           end
           return false
         end
-        child_tree, exp_tree_cst = lowered
+        child_tree, exp_tree_cst, wrap_lib = lowered
         raw_fingerprint = child_tree.fingerprint
 
         mutated_constants = false
@@ -1831,6 +1836,7 @@ module ClearLS::Semantics
           parent_id: parent_exp_id,
           call_text_hash: call.text_hash,
           call_order: call.order,
+          wrap_lib: wrap_lib,
         )
         record_stored_expansion(text.bytesize)
 
@@ -1925,26 +1931,76 @@ module ClearLS::Semantics
 
     # A cache hit clones the stored raw tree. The CST is parsed only when
     # a nested call or inline macro needs a parent tree. A miss parses once
-    # and lowers that CST.
+    # and lowers that CST. Inside a `lib` namespace, wraps the text in a
+    # synthetic `lib` block so `fun`/`type`/`struct`/`union`/`$var` parse
+    # cleanly and unshifts all ranges back to 0-based expansion offsets.
     private def lowered_expansion(
       text : String,
       ns : TypeId,
       cached : Items::ItemTree?,
-    ) : {Items::ItemTree, Syntax::Tree?}?
+    ) : {Items::ItemTree, Syntax::Tree?, Bool}?
+      owner_kind = owner_kind_for(@def_map, ns)
+      wrap_lib = owner_kind.try(&.lib?) || false
+      parse_src = wrap_lib ? "#{LIB_WRAP_PREFIX}#{text}#{LIB_WRAP_SUFFIX}" : text
       if cached
         child = cached.deep_clone
         if expansion_needs_parent_tree?(child)
-          cst = @parser.parse(text)
+          cst = @parser.parse(parse_src)
           return nil if cst.has_error?
-          {child, cst}
+          {child, cst, wrap_lib}
         else
-          {child, nil}
+          {child, nil, wrap_lib}
         end
       else
-        cst = @parser.parse(text)
+        cst = @parser.parse(parse_src)
         return nil if cst.has_error?
-        {Items::Lower.lower(cst, owner_kind_for(@def_map, ns)), cst}
+        if wrap_lib
+          unwrapped = unwrap_lib_tree(Items::Lower.lower(cst)) || return nil
+          {unwrapped, cst, true}
+        else
+          {Items::Lower.lower(cst, owner_kind), cst, false}
+        end
       end
+    end
+
+    private def unwrap_lib_tree(tree : Items::ItemTree) : Items::ItemTree?
+      lib_item = tree.items.first?
+      return nil unless lib_item && lib_item.kind.lib? && tree.items.size == 1
+      items = lib_item.children.map { |it| unshift_item(it, LIB_WRAP_OFFSET) }
+      reqs = tree.requires.map { |r| r.copy_with(range: unshift_range(r.range, LIB_WRAP_OFFSET)) }
+      mixins = tree.mixins.map { |m| m.copy_with(range: unshift_range(m.range, LIB_WRAP_OFFSET)) }
+      calls = lib_item.macro_calls.map { |c| unshift_macro_call(c, LIB_WRAP_OFFSET) }
+      inlines = lib_item.inline_macros.map { |im| im.copy_with(range: unshift_range(im.range, LIB_WRAP_OFFSET)) }
+      Items::ItemTree.new(items, reqs, tree.recovered, mixins, calls, inlines)
+    end
+
+    private def unshift_range(range : TextRange, offset : UInt32) : TextRange
+      s = range.start >= offset ? range.start - offset : 0_u32
+      e = range.end >= offset ? range.end - offset : 0_u32
+      TextRange.new(s, e)
+    end
+
+    private def unshift_macro_call(call : Items::MacroCall, offset : UInt32) : Items::MacroCall
+      call.copy_with(
+        range: unshift_range(call.range, offset),
+        name_range: unshift_range(call.name_range, offset),
+        block_range: call.block_range.try { |br| unshift_range(br, offset) },
+      )
+    end
+
+    private def unshift_item(item : Items::Item, offset : UInt32) : Items::Item
+      param_ranges = item.signature.try(&.params.map { |p| unshift_range(p.range, offset) })
+      item.apply_mapped_spans(
+        unshift_range(item.range, offset),
+        unshift_range(item.name_range, offset),
+        origin: item.origin,
+        param_ranges: param_ranges,
+      )
+      item.mixins.map! { |m| m.copy_with(range: unshift_range(m.range, offset)) }
+      item.macro_calls.map! { |c| unshift_macro_call(c, offset) }
+      item.inline_macros.map! { |im| im.copy_with(range: unshift_range(im.range, offset)) }
+      item.children.each { |child| unshift_item(child, offset) }
+      item
     end
 
     # `Program` and aliases install declarations at file scope: no ivars.
@@ -2255,7 +2311,7 @@ module ClearLS::Semantics
           end
           return false
         end
-        child_tree, exp_tree_cst = lowered
+        child_tree, exp_tree_cst, wrap_lib = lowered
         mutated_constants = false
         if dh = decl_host
           begin
@@ -2296,6 +2352,7 @@ module ClearLS::Semantics
           eval_scope: ns,
           mutates_constants: mutated_constants,
           parent_id: parent_exp_id,
+          wrap_lib: wrap_lib,
         )
         @skip_current_scope = true if skipped
         true
@@ -2430,7 +2487,7 @@ module ClearLS::Semantics
           end
           return
         end
-        child_tree, exp_tree_cst = lowered
+        child_tree, exp_tree_cst, wrap_lib = lowered
         mutated_constants = false
         if dh = decl_host
           begin
@@ -2468,6 +2525,7 @@ module ClearLS::Semantics
           eval_scope: ns,
           mutates_constants: mutated_constants,
           parent_id: parent_exp_id,
+          wrap_lib: wrap_lib,
         )
         @skip_current_scope = true if skipped
       end
@@ -2491,6 +2549,7 @@ module ClearLS::Semantics
       metadata : CallMetadata? = nil,
       mutates_constants : Bool = false,
       parent_id : UInt32? = nil,
+      wrap_lib : Bool = false,
     ) : Nil
       exp = @def_map.expansions.add(
         call_file,
@@ -2508,6 +2567,7 @@ module ClearLS::Semantics
         mutates_constants: mutates_constants,
         raw_structural_fingerprint: child_tree.structural_fingerprint,
         parent_id: parent_id,
+        wrap_lib: wrap_lib,
       )
       record_stored_expansion(text.bytesize)
       raw_ranges = {} of UInt64 => TextRange
@@ -2652,16 +2712,22 @@ module ClearLS::Semantics
       call_node_in_tree(tree, range)
     end
 
+    private def tree_offset(tree : Syntax::Tree) : UInt32
+      tree.text.starts_with?(LIB_WRAP_PREFIX) ? LIB_WRAP_OFFSET : 0_u32
+    end
+
     private def call_node_in_tree(tree : Syntax::Tree, range : TextRange) : Syntax::Node?
       if exact = node_in_tree(tree, range)
         return exact
       end
-      return nil if range.start >= range.end || range.end > tree.text.bytesize
-      node = tree.node_at(range.start, range.start, named: true)
+      off = tree_offset(tree)
+      shifted = off > 0 ? TextRange.new(range.start + off, range.end + off) : range
+      return nil if shifted.start >= shifted.end || shifted.end > tree.text.bytesize
+      node = tree.node_at(shifted.start, shifted.start, named: true)
       best : Syntax::Node? = nil
       while n = node
         break if n == tree.root
-        if n.start_byte == range.start && range.covers?(n.range) && (n.kind.call? || n.kind.index_call?)
+        if n.start_byte == shifted.start && shifted.covers?(n.range) && (n.kind.call? || n.kind.index_call?)
           best = n
         end
         node = n.parent
@@ -2670,13 +2736,17 @@ module ClearLS::Semantics
     end
 
     private def node_in_tree(tree : Syntax::Tree, range : TextRange) : Syntax::Node?
-      return nil if range.start > range.end || range.end > tree.text.bytesize
-      if direct = tree.root.named_children.find { |c| c.range == range }
-        return direct
+      off = tree_offset(tree)
+      shifted = off > 0 ? TextRange.new(range.start + off, range.end + off) : range
+      return nil if shifted.start > shifted.end || shifted.end > tree.text.bytesize
+      if off == 0
+        if direct = tree.root.named_children.find { |c| c.range == shifted }
+          return direct
+        end
       end
-      node = tree.node_at(range.start, range.end, named: true)
+      node = tree.node_at(shifted.start, shifted.end, named: true)
       while n = node
-        return n if n.range == range && n != tree.root
+        return n if n.range == shifted && n != tree.root
         node = n.parent
       end
       nil
