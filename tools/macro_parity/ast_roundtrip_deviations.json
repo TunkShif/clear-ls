@@ -1,0 +1,77 @@
+{
+  "kw_def_self": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal rejects `def self; ...; end` as a method name (valid in Crystal)"
+  },
+  "ann_bare": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation]` inside call argument lists"
+  },
+  "ann_pos_args": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation(...)]` inside call argument lists"
+  },
+  "ann_named_args": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation(...)]` inside call argument lists"
+  },
+  "ann_mixed_args": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation(...)]` inside call argument lists"
+  },
+  "ann_namespaced": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation(...)]` inside call argument lists"
+  },
+  "ann_nested_vals": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation(...)]` inside call argument lists"
+  },
+  "ann_empty_parens": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal does not accept `@[Annotation()]` inside call argument lists"
+  },
+  "op_case": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal produces a CST error for `case ...; when ...; end` in command-style call args"
+  },
+  "var_underscore": {
+    "kind": "grammar",
+    "issue": "#38",
+    "reason": "tree-sitter-crystal rejects bare `_` as a call argument expression"
+  },
+  "decl_def_full": {
+    "kind": "shape",
+    "clear_ls_shape": "\"Def|name=\\\"full_fn\\\"|recv=Nop:\\\"\\\"|vis=:public|abs=false|splat=2|dsplat=Arg:\\\"opts\\\"|blk=Arg:\\\"blk : Int32 -> String\\\"|acc_blk=true|ret=Path:\\\"Bool\\\"|free=[\\\"\\\"]|args=[\\\"\\\\\\\"a\\\\\\\"/\\\\\\\"a\\\\\\\":Path:\\\\\\\"Int32\\\\\\\"=Nop:\\\\\\\"\\\\\\\", \\\\\\\"ext\\\\\\\"/\\\\\\\"internal\\\\\\\":Path:\\\\\\\"String\\\\\\\"=StringLiteral:\\\\\\\"\\\\\\\\\\\\\\\"hi\\\\\\\\\\\\\\\"\\\\\\\", \\\\\\\"rest\\\\\\\"/\\\\\\\"rest\\\\\\\":Nop:\\\\\\\"\\\\\\\"=Nop:\\\\\\\"\\\\\\\", \\\\\\\"kw\\\\\\\"/\\\\\\\"kw\\\\\\\":Path:\\\\\\\"Bool\\\\\\\"=BoolLiteral:\\\\\\\"true\\\\\\\"\\\"]|body=Call\"",
+    "reason": "NodeV preserves raw Arg source text (`blk : Int32 -> String`) whereas Crystal's AST pretty-printer adds parens (`blk : (Int32 -> String)`)"
+  },
+  "col_arr_elem_inline_comment": {
+    "kind": "shape",
+    "clear_ls_shape": "\"ArrayLiteral|size=2|of=Nop:\\\"\\\"|elems=[\\\"If:\\\\\\\"if true # inside if\\\\\\\\n    1\\\\\\\\n  else\\\\\\\\n    2\\\\\\\\n  end\\\\\\\", NumberLiteral:\\\\\\\"3\\\\\\\"\\\"]\"",
+    "reason": "NodeV preserves inline comments and indentation inside AST node source text whereas Crystal's AST pretty-printer strips comments and re-indents"
+  },
+  "call_short_block": {
+    "kind": "shape",
+    "clear_ls_shape": "\"Call|recv=Call:\\\"items\\\"|name=\\\"map\\\"|args=[\\\"BlockArgument:\\\\\\\"&.to_s\\\\\\\"\\\"]|named=\\\"Nop\\\"|blk=\\\"Nop\\\"|blk_arg=MacroId:\\\"to_s\\\"\"",
+    "reason": "Crystal desugars `&.to_s` at parse time into `Block(__argN, __argN.to_s)`; clear-ls preserves CST `BlockArgument` and exposes `Call#block_arg`"
+  },
+  "op_until": {
+    "kind": "shape",
+    "clear_ls_shape": "\"While|cond=Call:\\\"done\\\"|body=Call:\\\"step\\\"\"",
+    "reason": "Crystal desugars `until cond` at parse time into `While(Not(cond))`; clear-ls keeps CST `until` cond verbatim"
+  },
+  "op_proc_lit": {
+    "kind": "shape",
+    "clear_ls_shape": "\"ProcLiteral|val=\\\"->(x : Int32) { x + 1 }\\\"\"",
+    "reason": "NodeV preserves brace block syntax (`{ ... }`) whereas Crystal's AST pretty-printer normalizes to `do ... end`"
+  }
+}

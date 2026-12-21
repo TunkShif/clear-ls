@@ -138,6 +138,7 @@ against the installed Crystal compiler's macro interpreter
 |---|---|
 | `api_matrix.py [--all] [--class C] [--json OUT] [--check BASELINE]` | static diff of macro AST types, top-level builtins, and `(Class, method)` pairs against `compiler/crystal/macros/{types,methods}.cr`; `--check tools/macro_parity/baseline_1.22.json` exits 1 on regressions or newly added uncategorized Crystal methods |
 | `method_fuzz.py [--only GROUP,...] [--random K] [--seed N]` | batched combinatorial differential fuzzer comparing pure macro methods against `crystal build --no-codegen` via `bin/probes/macro_eval_batch` (~1 s) |
+| `ast_roundtrip.py [--only GROUP,...] [--harvest DIR --sample N]` | Tree-sitter CST ↔ Crystal AST shape, structural accessor, and Pass 2 re-emitted `{{ node }}` parse/AST round-trip oracle over `tools/fixtures/macro_ast/` and optional harvested real-world syntax, separating `#38` grammar errors from converter/emitter divergences |
 
 
 ## Feature showcase (`tools/showcase/`)
