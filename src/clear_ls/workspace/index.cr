@@ -85,6 +85,8 @@ module ClearLS::Workspace
     property max_expansion_time : Time::Span? = Semantics::DefMapBuilder::MAX_EXPANSION_TIME
     property on_expansion_failure : Proc(Semantics::ExpansionFailure, Nil)? = nil
     property macro_stdout_io : IO? = nil
+    property facts_delta : FactsDelta? = nil
+    property on_facts_delta : Proc(FactsDelta, Nil)? = nil
     property on_def_map_capped : Proc(Semantics::BuildStats, Nil)? = nil
     @sanitize_parser : Syntax::Parser? = nil
 
@@ -411,10 +413,15 @@ module ClearLS::Workspace
           visible = view.files.not_nil!
         end
         unless @facts.empty? && @stdlib_facts.empty?
+          delta = @facts_delta || (@on_facts_delta ? FactsDelta.new(detailed: false) : nil)
+          tree_for = delta ? ->(id : FileId) { @entries[id]?.try(&.items) } : nil
           elapsed = Time.measure do
             file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
-            @fact_members = @stdlib_facts.apply(built, file_id, ->saved_text(String), visible) +
-                            @facts.apply(built, file_id, ->saved_text(String), visible)
+            @fact_members = @stdlib_facts.apply(built, file_id, ->saved_text(String), visible, delta: delta, file_tree: tree_for) +
+                            @facts.apply(built, file_id, ->saved_text(String), visible, delta: delta, file_tree: tree_for)
+          end
+          if d = delta
+            @on_facts_delta.try &.call(d)
           end
           Log.debug { "applied compiler facts: #{@fact_members} members in #{elapsed.total_milliseconds.round(1)}ms" }
         end

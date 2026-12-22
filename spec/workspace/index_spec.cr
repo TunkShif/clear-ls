@@ -497,4 +497,34 @@ describe "DefIds and the word index" do
       rebuilt_spec[sp_target].members["tracked_beta"].size.should eq 1
     end
   end
+
+  it "invokes on_facts_delta with classified CompilerFacts delta counts when enabled" do
+    with_project({
+      "shard.yml"  => "name: delta_demo\nversion: 0.1.0\ntargets:\n  delta_demo:\n    main: src/app.cr\n",
+      "src/app.cr" => "class Demo\n  custom_dsl :x\nend\n",
+    }) do |root|
+      vfs = VFS.new
+      idx = Index.new(project(root), vfs)
+      idx.load(workers: 1)
+
+      app_path = File.join(root, "src/app.cr")
+      idx.facts = CompilerFacts.new(
+        [
+          Compiler::Exporter::MethodFact.new("Ghost", false, "public", app_path, 1, 1, "g()"),
+          Compiler::Exporter::MethodFact.new("Demo", false, "public", app_path, 2, 3, "gen_x()"),
+        ],
+        [] of Compiler::Exporter::IvarFact,
+      )
+
+      seen = [] of FactsDelta
+      idx.on_facts_delta = ->(d : FactsDelta) { seen << d }
+      idx.def_map
+
+      seen.size.should eq 1
+      seen.first.missing_owner_count.should eq 1
+      seen.first.missing_member_count.should eq 1
+      seen.first.missing_member_macro_count.should eq 1
+      seen.first.entries.should be_empty
+    end
+  end
 end

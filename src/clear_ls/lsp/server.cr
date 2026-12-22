@@ -520,6 +520,11 @@ module ClearLS::LSP
         i = Workspace::Index.new(project, @vfs)
         apply_expansion_budgets(i)
         i.on_def_map_capped = ->(stats : Semantics::BuildStats) { warn_def_map_capped(root, stats) }
+        if Log.level <= ::Log::Severity::Debug
+          i.on_facts_delta = ->(delta : Workspace::FactsDelta) do
+            Log.debug { "compiler facts delta (#{root}): #{delta.summary}" } unless delta.empty?
+          end
+        end
         attach_cache(i, project) if cache_enabled?
         unless @indexes.empty?
           seed = {} of String => {Int64, Int64, Items::ItemTree}

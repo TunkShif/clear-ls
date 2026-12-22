@@ -16,6 +16,7 @@ usage comment.
 | `summary_blowup ROOT FILE LINE [REPEATS]` | summary computation count, hits, and time for the def at `FILE:LINE` (`REPEATS=2` measures warm cache) |
 | `decl_diff ROOT [--entry FILE] [--flag FLAG]...` | declaration-level `DefMap` dump and rebuild timings for `macro_diff/decl_diff.py` |
 | `macro_failures ROOT [--entry FILE] [--flag FLAG]... [--max-expansions N] [--top N] [--json]` | failed declaration-level macro expansions grouped by phase, normalized reason, and origin (works on uncompilable projects) |
+| `facts_delta ROOT [--entry FILE] [--flag FLAG]... [--stdlib] [--top N] [--json]` | passive `CompilerFacts` delta telemetry grouping `missing_owner`, `missing_member` (macro/inline/hook span vs other), and `attached_body` gaps against a real compiler check |
 | `macro_eval_batch FILE.cr` | evaluates top-level inline macros and macro calls in `FILE.cr` with `stdout_io` capture; used by `macro_parity/method_fuzz.py` and `ast_roundtrip.py` |
 | `macro_book_probe ROOT [--flag FLAG]... FILE...` | runs declaration-level macro expansion on standalone fixtures capturing `{% puts %}` output, failures, and `DefMap` types/methods; used by `macro_parity/macro_book_diff.py` |
 | `types_dump ROOT PREFIX` | every local's type as `file:line name type`; input for `types_diff.py` |
