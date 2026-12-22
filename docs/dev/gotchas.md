@@ -194,10 +194,15 @@ changing it. Grammar quirks are in
   requests mutate shared `@stack` / `@scc_stack`; mid-SCC aborts unwind
   cleanly through `rollback_scc` so partial results never leak into
   `@cache`.
-- **Dispose transient `Syntax::Tree` and `Syntax::Parser` instances.** Under
-  `-Dcrystal_tree_sitter_no_init`, leaving short-lived native trees solely to
-  Boehm GC finalizers retains native memory in libc arenas; call `#dispose`
-  deterministically at scope exit (e.g. `VFS#read_transient`).
+- **Pool `Syntax::Parser` and dispose transient `Syntax::Tree` instances.** Under
+  `-Dcrystal_tree_sitter_no_init`, Boehm GC only sees the small Crystal wrapper
+  (24 B / 112 B), not the native `libc malloc` parser (3–4.4 KB) or tree (up to
+  tens of MB). Borrow parsers via `Syntax::Parser.borrow` / `.parse` /
+  `.parse_ranges` (thread-safe and re-entrancy-safe across `Parallel`/`Isolated`
+  contexts) instead of allocating ad-hoc `Syntax::Parser.new` or ephemeral
+  `@parser` ivars, and use `Syntax::Parser.with_tree` / `.with_ranges` (or
+  explicit `#dispose`) for every non-escaping transient tree. For `@[...]`
+  annotation reflection, use `Syntax::AnnotationCache.get`.
 - `String#hash` / `Object#hash` are seeded per process: never persist
   them or compare them across processes (Phase 11 cache, compiler fact
   digests). Use `ClearLS::StableHash`.

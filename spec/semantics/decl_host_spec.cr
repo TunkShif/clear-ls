@@ -1544,4 +1544,31 @@ describe "DeclTypeExpr, UnionTypeRef, and instantiated DeclTypeRef" do
     DeclHost.resolve_type(map, "IntOrObj", DefMap::PROGRAM).should be_nil
     DeclHost.resolve_type(map, "IntClass", DefMap::PROGRAM).should be_nil
   end
+
+  it "reuses Syntax::AnnotationCache across DeclTypeRef queries and read validation" do
+    src = <<-CR
+      annotation Tag; end
+      @[Tag(label: "primary")]
+      class Model
+      end
+      CR
+    f0 = FileId.new(0_u32)
+    trees, loader = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+    model = map.lookup_path("Model").not_nil!
+
+    Syntax::AnnotationCache.clear
+    parses_before = Syntax::AnnotationCache.parse_count
+    host = DeclHost.new(map, model, f0, node_loader: loader)
+    res = expand_snippet("macro m\n{{@type.annotation(Tag)[:label]}}\nend", "m", host, f0)
+    res.ok?.should be_true, res.failure.try(&.message)
+    res.text.not_nil!.strip.should eq %("primary")
+    after_expand = Syntax::AnnotationCache.parse_count
+    after_expand.should eq parses_before + 1
+
+    # Validating recorded reads must reuse the cached annotation parse.
+    DeclHost.validate_reads?(host.reads, map, Set(String).new, nil, loader).should be_true
+    Syntax::AnnotationCache.parse_count.should eq after_expand
+  end
 end
