@@ -519,4 +519,89 @@ describe "CompilerFacts macro fallback" do
     map[map.lookup_path("ProjectSub").not_nil!].members["@added_in_project"]?.should be_nil
     map[map.lookup_path("ProjectOnlySub").not_nil!].members["@shared"]?.should be_nil
   end
+
+  it "collects missing_owner, missing_member (classified by macro/inline/hook span), and attached_body in FactsDelta" do
+    src = <<-CR
+      module Mix
+      end
+
+      class Box
+        include Mix
+        custom_dsl :foo
+        {% for n in [:a] %}
+          def from_loop; end
+        {% end %}
+        def plain; end
+      end
+      CR
+    tree = Items::Lower.lower(Syntax::Parser.new.parse(src))
+    map = Semantics::DefMap.new
+    fid = FileId.new(1_u32)
+    map.add_file(fid, tree)
+
+    # Simulate an already-expanded macro def whose body still needs a compiler fact body.
+    box_id = map.lookup_path("Box").not_nil!
+    dsl_call = tree.items.find { |i| i.name == "Box" }.not_nil!.macro_calls.first
+    macro_def = Items::Item.new(
+      Items::ItemKind::Def, "attached_m", dsl_call.range, dsl_call.range,
+      origin: Items::Origin::Macro,
+      signature: Items::Signature.new([] of Items::Param, nil, [] of String, nil, false, false, nil),
+    )
+    map.add_synthetic(box_id, fid, macro_def)
+
+    facts = Workspace::CompilerFacts.new(
+      [
+        # 1. Missing owner (visible file)
+        Compiler::Exporter::MethodFact.new("GhostClass", false, "public", "/app.cr", 1, 1, "ghost()"),
+        # 2. Missing member inside MacroCall span (`custom_dsl :foo` on line 6)
+        Compiler::Exporter::MethodFact.new("Box", false, "public", "/app.cr", 6, 3, "gen_foo()"),
+        # 3. Missing member inside InlineMacro span (`{% for ... %}` on line 7)
+        Compiler::Exporter::MethodFact.new("Box", false, "public", "/app.cr", 7, 3, "gen_loop()"),
+        # 4. Missing member inside hook mixin span (`include Mix` on line 5)
+        Compiler::Exporter::MethodFact.new("Box", false, "public", "/app.cr", 5, 3, "from_mix()"),
+        # 5. Missing member outside macro/inline/hook spans (line 10 `def plain`)
+        Compiler::Exporter::MethodFact.new("Box", false, "public", "/app.cr", 10, 3, "extra_plain()"),
+        # 6. Attached body on macro-origin def `attached_m` (line 6)
+        Compiler::Exporter::MethodFact.new("Box", false, "public", "/app.cr", 6, 3, "attached_m()", body: "42"),
+        # 7. Already declared plain def (not a delta)
+        Compiler::Exporter::MethodFact.new("Box", false, "public", "/app.cr", 10, 3, "plain()"),
+      ],
+      [] of Compiler::Exporter::IvarFact,
+    )
+
+    delta = Workspace::FactsDelta.new(detailed: true)
+    file_id = ->(_p : String) { fid }
+    text_fn = ->(_p : String) { src.as(String?) }
+    tree_fn = ->(id : FileId) { id == fid ? tree : nil }
+
+    facts.apply(map, file_id, text_fn, Set{fid}, delta: delta, file_tree: tree_fn).should eq 4
+
+    delta.missing_owner_count.should eq 1
+    delta.missing_member_count.should eq 4
+    delta.missing_member_macro_count.should eq 3
+    delta.attached_body_count.should eq 1
+    delta.summary.should eq "missing_owner=1 missing_member=4 (macro=3, other=1) attached_body=1"
+
+    by_name = delta.entries.to_h { |e| {e.name, e} }
+    by_name["ghost"].kind.should eq Workspace::FactsDelta::Kind::MissingOwner
+    by_name["gen_foo"].span_kind.should eq "macro_call"
+    by_name["gen_foo"].span_label.should eq "custom_dsl"
+    by_name["gen_loop"].span_kind.should eq "inline_macro"
+    by_name["gen_loop"].span_label.should eq "{% for %}"
+    by_name["from_mix"].span_kind.should eq "hook_mixin"
+    by_name["from_mix"].span_label.should eq "include Mix"
+    by_name["extra_plain"].span_kind.should eq "other"
+    by_name["attached_m"].kind.should eq Workspace::FactsDelta::Kind::AttachedBody
+    by_name["attached_m"].span_kind.should eq "macro_call"
+    by_name["attached_m"].span_label.should eq "custom_dsl"
+
+    # Counts-only mode (`detailed: false`) records identical counts without allocating entries.
+    counts_only = Workspace::FactsDelta.new(detailed: false)
+    map2 = Semantics::DefMap.new
+    map2.add_file(fid, tree)
+    map2.add_synthetic(box_id, fid, macro_def)
+    facts.apply(map2, file_id, text_fn, Set{fid}, delta: counts_only, file_tree: tree_fn).should eq 4
+    counts_only.summary.should eq delta.summary
+    counts_only.entries.should be_empty
+  end
 end
