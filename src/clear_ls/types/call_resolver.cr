@@ -281,7 +281,7 @@ module ClearLS::Types
     # compiler generated yields (`delegate`'s block-forwarding overload), so
     # a call with a block still binds it.
     private def fact_yields?(item : Items::Item) : Bool
-      item.origin.compiler? && item.fact_body.try(&.matches?(/\byield\b/)) || false
+      item.origin.compiler? && item.fact_body.try { |b| Syntax::Scan.contains_keyword?(b, "yield") } || false
     end
 
     # A source def can accept a block without declaring `&block`: ask the

@@ -211,18 +211,50 @@ module ClearLS::Workspace
     # items start at the `def` inside. Nil when no block starts there.
     protected def self.macro_block_end(text : String, offset : UInt32) : UInt32?
       return nil unless text.byte_slice?(offset, 2) == "{%"
+      bytes = text.to_slice
+      limit = bytes.size
       depth = 0
-      pos = offset.to_i32
-      while (open = text.byte_index("{%", pos)) && (close = text.byte_index("%}", open + 2))
-        word = text.byte_slice(open + 2, close - open - 2).lstrip[/\A[a-z]+/]?
-        case word
-        when "begin", "if", "unless", "for" then depth += 1
-        when "end"
-          depth -= 1
-          return (close + 2).to_u32 if depth == 0
+      i = offset.to_i32
+      prev_non_ws : UInt8? = nil
+      while i < limit
+        b = bytes[i]
+        if b == '{'.ord && i + 1 < limit && bytes[i + 1] == '%'.ord && (i == 0 || bytes[i - 1] != '\\'.ord)
+          close = Syntax::Scan.find_macro_tag_close(bytes, i + 2, expr: false) || return nil
+          inner_end, after_close = close
+          word = text.byte_slice(i + 2, inner_end - (i + 2)).lstrip[/\A[a-z]+/]?
+          case word
+          when "begin", "if", "unless", "for" then depth += 1
+          when "end"
+            depth -= 1
+            return after_close.to_u32 if depth == 0
+          end
+          return nil if depth == 0 # a statement tag: no block
+          i = after_close
+          prev_non_ws = '}'.ord.to_u8
+          next
+        elsif b == '"'.ord
+          i = Syntax::Scan.skip_double_quoted(bytes, i, limit) || return nil
+          prev_non_ws = '"'.ord.to_u8
+          next
+        elsif b == '\''.ord
+          i = Syntax::Scan.skip_char_literal(bytes, i, limit) || return nil
+          prev_non_ws = '\''.ord.to_u8
+          next
+        elsif b == '#'.ord
+          i = Syntax::Scan.skip_line_comment(bytes, i, limit)
+          prev_non_ws = '\n'.ord.to_u8
+          next
+        elsif b == '%'.ord && (next_i = Syntax::Scan.skip_percent_literal(bytes, i, limit))
+          i = next_i
+          prev_non_ws = '"'.ord.to_u8
+          next
+        elsif b == '/'.ord && Syntax::Scan.regex_start?(bytes, i, prev_non_ws, limit)
+          i = Syntax::Scan.skip_regex_literal(bytes, i, limit) || return nil
+          prev_non_ws = '/'.ord.to_u8
+          next
         end
-        return nil if depth == 0 # a statement tag: no block
-        pos = close + 2
+        prev_non_ws = b unless b == ' '.ord || b == '\t'.ord || b == '\r'.ord
+        i += 1
       end
       nil
     end

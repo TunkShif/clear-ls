@@ -10,6 +10,9 @@ describe IDE::AnnotationContext do
     text = "@[Link(\"m\", ldflags: \"x, y\", pk"
     args = IDE::AnnotationContext.at(text, text.bytesize.to_u32).as(IDE::AnnotationContext::Args)
     {args.name, args.prefix, args.written, args.positional}.should eq({"Link", "pk", ["ldflags"], 1})
+    interp = %q|@[Link("a#{"b, )"}", pk|
+    iargs = IDE::AnnotationContext.at(interp, interp.bytesize.to_u32).as(IDE::AnnotationContext::Args)
+    {iargs.name, iargs.prefix, iargs.positional}.should eq({"Link", "pk", 1})
   end
 
   it "is nil once the annotation is closed or inside a value" do

@@ -260,7 +260,7 @@ module ClearLS::Types
           next false
         elsif n.kind.macro_content?
           text = n.text
-          matched = with_recv ? text.matches?(/\bwith\b[\s\S]*\byield\b/) : text.matches?(/\byield\b/)
+          matched = with_recv ? (Syntax::Scan.contains_keyword?(text, "with") && Syntax::Scan.contains_keyword?(text, "yield")) : Syntax::Scan.contains_keyword?(text, "yield")
           if matched
             found = true
             next false
@@ -317,7 +317,7 @@ module ClearLS::Types
       # without it is a best effort. Loops and expansions generate code.
       @body.exprs.any? do |x|
         x.kind.missing? && x.syntax.in?(MACRO_KINDS) && !x.syntax.macro_if? && !x.syntax.macro_unless? &&
-          src.byte_slice(x.range.start, x.range.size).matches?(/\breturn\b/)
+          Syntax::Scan.contains_keyword?(src.byte_slice(x.range.start, x.range.size), "return")
       end
     end
 
@@ -1311,39 +1311,8 @@ module ClearLS::Types
         tree = (@value_parser ||= Syntax::Parser.new).parse(src)
         return tree.root.named_child(0).try(&.field(Syntax::Field::Rhs))
       end
-      head = text.byte_slice(0, Math.min(text.bytesize, 1024))
-      depth = 0
-      opens = [] of Char
-      last_cut = nil.as(Int32?)
-      in_str = false
-      head.each_char_with_index do |c, i|
-        if in_str
-          in_str = false if c == '"'
-          next
-        end
-        case c
-        when '"' then in_str = true
-        when '(', '[', '{'
-          opens << c
-          depth += 1
-        when ')', ']', '}'
-          opens.pop?
-          depth -= 1
-        when ','
-          last_cut = i if depth == 1
-        end
-      end
-      cut = last_cut || return nil
-      closers = {'(' => ')', '[' => ']', '{' => '}'}
-      stack = [] of Char
-      head[0, cut].each_char do |c|
-        case c
-        when '(', '[', '{' then stack << c
-        when ')', ']', '}' then stack.pop?
-        end
-      end
-      return nil unless stack.size == 1
-      src = "x = " + head[0, cut] + closers[stack[0]]
+      truncated = Syntax::Scan.truncate_collection_prefix(text) || return nil
+      src = "x = " + truncated
       tree = (@value_parser ||= Syntax::Parser.new).parse(src)
       tree.root.named_child(0).try(&.field(Syntax::Field::Rhs))
     end
@@ -1462,7 +1431,7 @@ module ClearLS::Types
       return true if tail.empty?
       first = tail.byte_at(0)
       if first == '('.ord
-        close = matching_delimiter(tail, 0, '('.ord, ')'.ord) || return false
+        close = Syntax::Scan.matching_delimiter(tail, 0, '('.ord.to_u8, ')'.ord.to_u8) || return false
         after = tail.byte_slice(close + 1).lstrip
         return true if after.empty?
         return balanced_block_tail?(after)
@@ -1480,177 +1449,40 @@ module ClearLS::Types
 
     private def self.balanced_block_tail?(after : String) : Bool
       if after.byte_at(0) == '{'.ord
-        close = matching_delimiter(after, 0, '{'.ord, '}'.ord)
+        close = Syntax::Scan.matching_delimiter(after, 0, '{'.ord.to_u8, '}'.ord.to_u8)
         return !!close && close == after.bytesize - 1
       end
       !!(after.matches?(/\Ado(?![\w?!])/) && after.matches?(/(?<![\w?!])end\z/))
     end
 
-    private def self.matching_delimiter(v : String, open_byte : Int32, open_b : Int32, close_b : Int32) : Int32?
-      i = open_byte + 1
-      n = v.bytesize
-      depth = 1
-      while i < n
-        b = v.byte_at(i)
-        if b == '"'.ord
-          i = skip_double_quoted(v, i) || return nil
-          next
-        elsif b == '\''.ord
-          i = skip_char_literal(v, i) || return nil
-          next
-        elsif b == open_b
-          depth += 1
-        elsif b == close_b
-          depth -= 1
-          return i if depth == 0
-        end
-        i += 1
-      end
-      nil
-    end
-
     private def self.single_double_quoted?(v : String) : Bool
-      v.bytesize >= 2 && v.byte_at(0) == '"'.ord && skip_double_quoted(v, 0) == v.bytesize
+      v.bytesize >= 2 && v.byte_at(0) == '"'.ord && Syntax::Scan.skip_double_quoted(v.to_slice, 0) == v.bytesize
     end
 
     private def self.single_quoted_symbol?(v : String) : Bool
-      v.bytesize >= 3 && v.byte_at(0) == ':'.ord && v.byte_at(1) == '"'.ord && skip_double_quoted(v, 1) == v.bytesize
+      v.bytesize >= 3 && v.byte_at(0) == ':'.ord && v.byte_at(1) == '"'.ord && Syntax::Scan.skip_double_quoted(v.to_slice, 1) == v.bytesize
     end
 
     private def self.single_char_literal?(v : String) : Bool
-      v.bytesize >= 3 && v.byte_at(0) == '\''.ord && skip_char_literal(v, 0) == v.bytesize
+      v.bytesize >= 3 && v.byte_at(0) == '\''.ord && Syntax::Scan.skip_char_literal(v.to_slice, 0) == v.bytesize
     end
 
     private def self.single_percent_string?(v : String) : Bool
-      n = v.bytesize
-      return false unless n >= 3 && v.byte_at(0) == '%'.ord
-      i = 1
-      interpolated = true
-      if v.byte_at(1) == 'q'.ord
-        interpolated = false
-        i = 2
-      elsif v.byte_at(1) == 'Q'.ord
-        i = 2
-      end
-      return false unless i < n - 1
-      open_b = v.byte_at(i)
-      close_b = case open_b
-                when '('.ord then ')'.ord
-                when '['.ord then ']'.ord
-                when '{'.ord then '}'.ord
-                when '<'.ord then '>'.ord
-                else              return false
-                end
-      j = i + 1
-      depth = 1
-      while j < n
-        b = v.byte_at(j)
-        if b == '\\'.ord
-          j += 2
-          next
-        elsif interpolated && b == '#'.ord && j + 1 < n && v.byte_at(j + 1) == '{'.ord
-          j = skip_interpolation(v, j + 1) || return false
-          next
-        elsif b == open_b
-          depth += 1
-        elsif b == close_b
-          depth -= 1
-          return j == n - 1 if depth == 0
-        end
-        j += 1
-      end
-      false
+      v.bytesize >= 3 && v.byte_at(0) == '%'.ord &&
+        Syntax::Scan.skip_percent_literal(v.to_slice, 0, string_only: true) == v.bytesize
     end
 
     private def self.single_regex_literal?(v : String) : Bool
       n = v.bytesize
       return false unless n >= 3 && v.byte_at(0) == '/'.ord
-      i = 1
-      in_class = false
-      while i < n
-        b = v.byte_at(i)
-        if b == '\\'.ord
-          i += 2
-          next
-        elsif !in_class && b == '#'.ord && i + 1 < n && v.byte_at(i + 1) == '{'.ord
-          i = skip_interpolation(v, i + 1) || return false
-          next
-        elsif b == '['.ord
-          in_class = true
-        elsif b == ']'.ord && in_class
-          in_class = false
-        elsif b == '/'.ord && !in_class
-          j = i + 1
-          while j < n
-            mb = v.byte_at(j)
-            return false unless mb == 'i'.ord || mb == 'm'.ord || mb == 'x'.ord
-            j += 1
-          end
-          return true
-        end
-        i += 1
+      close = Syntax::Scan.skip_regex_literal(v.to_slice, 0) || return false
+      j = close
+      while j < n
+        mb = v.byte_at(j)
+        return false unless mb == 'i'.ord || mb == 'm'.ord || mb == 'x'.ord
+        j += 1
       end
-      false
-    end
-
-    private def self.skip_double_quoted(v : String, quote_byte : Int32) : Int32?
-      i = quote_byte + 1
-      n = v.bytesize
-      while i < n
-        b = v.byte_at(i)
-        if b == '\\'.ord
-          i += 2
-          next
-        elsif b == '#'.ord && i + 1 < n && v.byte_at(i + 1) == '{'.ord
-          i = skip_interpolation(v, i + 1) || return nil
-          next
-        elsif b == '"'.ord
-          return i + 1
-        end
-        i += 1
-      end
-      nil
-    end
-
-    private def self.skip_char_literal(v : String, quote_byte : Int32) : Int32?
-      i = quote_byte + 1
-      n = v.bytesize
-      return nil if i >= n || v.byte_at(i) == '\''.ord
-      while i < n
-        b = v.byte_at(i)
-        if b == '\\'.ord
-          i += 2
-          next
-        elsif b == '\''.ord
-          return i + 1
-        end
-        i += 1
-      end
-      nil
-    end
-
-    private def self.skip_interpolation(v : String, brace_byte : Int32) : Int32?
-      i = brace_byte + 1
-      n = v.bytesize
-      depth = 1
-      while i < n
-        b = v.byte_at(i)
-        case b
-        when '"'.ord
-          i = skip_double_quoted(v, i) || return nil
-          next
-        when '\''.ord
-          i = skip_char_literal(v, i) || return nil
-          next
-        when '{'.ord
-          depth += 1
-        when '}'.ord
-          depth -= 1
-          return i + 1 if depth == 0
-        end
-        i += 1
-      end
-      nil
+      true
     end
 
     # A `self.new` of *t* (or a superclass) that *text*'s call definitely

@@ -1,3 +1,5 @@
+require "../syntax/scan"
+
 module ClearLS::IDE
   # Where a cursor is inside an annotation (`@[Name(args)]`), from the
   # text: half-typed annotations parse as `ERROR` (`@[` alone, or
@@ -39,19 +41,26 @@ module ClearLS::IDE
       arg_start = nil.as(UInt32?)
       written = [] of String
       positional = 0
+      bytes = text.to_slice
+      limit = offset.to_i32
       while i < offset
         c = text.byte_at(i).chr
         case c
-        when '"', '\''
-          close = skip_quoted(text, i, offset, c) || return nil
-          i = close
+        when '"'
+          close = Syntax::Scan.skip_double_quoted(bytes, i.to_i32, limit) || return nil
+          i = close.to_u32
+          next
+        when '\''
+          close = Syntax::Scan.skip_char_literal(bytes, i.to_i32, limit) || return nil
+          i = close.to_u32
           next
         when '#'
           # A comment runs to the line end (a `#` inside a string is
           # skipped with the string).
-          nl = text.byte_index('\n', i.to_i32) || return nil
-          return nil if nl >= offset
-          i = nl.to_u32
+          next_i = Syntax::Scan.skip_line_comment(bytes, i.to_i32, limit)
+          return nil unless next_i > i.to_i32 && bytes[next_i - 1] == '\n'.ord
+          i = next_i.to_u32
+          next
         when '(', '[', '{'
           if stack.empty? && c == '('
             args_open = i
@@ -97,22 +106,6 @@ module ClearLS::IDE
       elsif !arg.strip.empty?
         yield
       end
-    end
-
-    # Offset after the closing quote of the string or char at *i*; nil
-    # when it doesn't close before *offset*.
-    private def self.skip_quoted(text : String, i : UInt32, offset : UInt32, quote : Char) : UInt32?
-      j = i + 1
-      while j < offset
-        c = text.byte_at(j).chr
-        if c == '\\'
-          j += 2
-          next
-        end
-        return j + 1 if c == quote
-        j += 1
-      end
-      nil
     end
   end
 end

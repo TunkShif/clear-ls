@@ -201,6 +201,8 @@ describe Types::CallResolver do
         origin: Items::Origin::Compiler, signature: sig, fact_body: body)
     end
     plain = fact.call("@items.size(*args, **options)")
+    comment_yield = fact.call("# does not yield\n@items.size(*args, **options)")
+    string_yield = fact.call(%("yield"\n@items.size(*args, **options)))
     forwarded = fact.call("@items.size(*args, **options) do |*yield_args|\n  yield *yield_args\nend")
     no_block = Types::CallSite.new([] of Types::CallArg, [] of {String, Types::CallArg}, false, false)
     with_block = Types::CallSite.new([] of Types::CallArg, [] of {String, Types::CallArg}, false, true)
@@ -210,6 +212,10 @@ describe Types::CallResolver do
     end
     bind.call(plain, no_block).should_not be_nil
     bind.call(plain, with_block).should be_nil
+    bind.call(comment_yield, no_block).should_not be_nil
+    bind.call(comment_yield, with_block).should be_nil
+    bind.call(string_yield, no_block).should_not be_nil
+    bind.call(string_yield, with_block).should be_nil
     bind.call(forwarded, no_block).should be_nil
     bind.call(forwarded, with_block).should_not be_nil
   end

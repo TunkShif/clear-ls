@@ -2024,4 +2024,48 @@ describe "Types::Infer heredocs" do
       type_of_local(r, name).should eq(ty), "expected #{name} : #{ty}"
     end
   end
+
+  # #57: >4 KB constant with escaped quotes, brackets in strings, char
+  # literals, and comments in the first 1 KB must still infer its element type.
+  it "infers large (>4 KB) constants containing escaped quotes and brackets in strings" do
+    entries = [%q|"a\"b, [not_bracket]"|, %q|"c\"(d"|, %q|"e{f"|] + (0...400).map { |i| %("item_#{i.to_s.rjust(4, '0')}") }
+    src = <<-CR
+      BIG_STRINGS = [
+        # [comment_bracket
+        #{entries.join(",\n  ")}
+      ]
+
+      BIG_HASH = {
+        "k\\"1[x]" => 1,
+        # {comment}
+        #{(0...250).map { |i| %("key_#{i.to_s.rjust(4, '0')}" => #{i}) }.join(",\n  ")}
+      }
+
+      def check
+        a = BIG_STRINGS
+        b = BIG_HASH
+        {a, b}
+      end
+      CR
+    r = infer(src, 0)
+    type_of_local(r, "a").should eq "Array(String)"
+    type_of_local(r, "b").should eq "Hash(String, Int32)"
+  end
+
+  it "ignores return inside comments or strings when checking opaque macros" do
+    r = infer(<<-CR, 1)
+      def helper
+        {% for i in [1] %}
+          # does not return early
+          _ = "return"
+        {% end %}
+        42
+      end
+
+      def check
+        x = helper
+      end
+      CR
+    type_of_local(r, "x").should eq "Int32"
+  end
 end

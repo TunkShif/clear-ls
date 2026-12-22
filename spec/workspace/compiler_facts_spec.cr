@@ -604,4 +604,16 @@ describe "CompilerFacts macro fallback" do
     counts_only.summary.should eq delta.summary
     counts_only.entries.should be_empty
   end
+
+  it "skips strings and comments when finding macro block end" do
+    src = <<-CR
+      {% begin %}
+        x = "{% end %}"
+        # {% end %}
+        def foo; 1; end
+      {% end %}
+      CR
+    end_off = Workspace::CompilerFacts.macro_block_end(src, 0_u32)
+    end_off.should eq src.bytesize.to_u32
+  end
 end

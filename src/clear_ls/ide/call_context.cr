@@ -1,3 +1,5 @@
+require "../syntax/scan"
+
 module ClearLS::IDE
   # The call a cursor is inside of, found textually: the nearest unclosed
   # `(` before the cursor that follows a method name, the argument index,
@@ -32,22 +34,13 @@ module ClearLS::IDE
         c = bytes[i].unsafe_chr
         case c
         when '"', '`'
-          i = skip_string(bytes, i, offset, c)
+          i = (Syntax::Scan.skip_double_quoted(bytes, i.to_i32, offset.to_i32, quote: bytes[i]) || offset.to_i32).to_u32
           next
         when '\''
-          # Char literal: 'x', '\n', '\u{..}'.
-          j = i + 1
-          j += 1 if j < offset && bytes[j] == '\\'.ord
-          j += 1
-          while j < offset && bytes[j] != '\''.ord && j - i < 12
-            j += 1
-          end
-          i = j + 1
+          i = (Syntax::Scan.skip_char_literal(bytes, i.to_i32, offset.to_i32) || offset.to_i32).to_u32
           next
         when '#'
-          while i < offset && bytes[i] != '\n'.ord
-            i += 1
-          end
+          i = Syntax::Scan.skip_line_comment(bytes, i.to_i32, offset.to_i32).to_u32
           next
         when '(', '[', '{'
           stack << {c, i, [] of UInt32}
@@ -99,33 +92,6 @@ module ClearLS::IDE
         i -= 1
       end
       i
-    end
-
-    # Skips a string literal with `#{}` interpolation; returns the offset
-    # after the closing quote (or *limit*).
-    private def self.skip_string(bytes : Bytes, i : UInt32, limit : UInt32, quote : Char) : UInt32
-      j = i + 1
-      depth = 0
-      while j < limit
-        c = bytes[j].unsafe_chr
-        if c == '\\'
-          j += 2
-          next
-        end
-        if depth == 0 && c == '#' && j + 1 < limit && bytes[j + 1] == '{'.ord
-          depth = 1
-          j += 2
-          next
-        end
-        if depth > 0
-          depth += 1 if c == '{'
-          depth -= 1 if c == '}'
-        elsif c == quote
-          return j + 1
-        end
-        j += 1
-      end
-      limit
     end
   end
 end
