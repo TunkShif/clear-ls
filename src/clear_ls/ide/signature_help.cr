@@ -1,6 +1,7 @@
 require "./typing"
 require "./docs"
 require "./call_context"
+require "./patched_parse"
 
 module ClearLS::IDE
   record ParameterInfo, label : {Int32, Int32}, documentation : String?
@@ -90,17 +91,14 @@ module ClearLS::IDE
       insert += ")" unless closed_on_line?(text, offset)
       tail_from = offset + (word && current.strip.empty? ? word.bytesize : 0)
       patched = text.byte_slice(0, offset) + insert + text.byte_slice(tail_from, text.bytesize - tail_from)
-      parser = Syntax::Parser.new
-      tree = parser.parse(patched)
-      begin
+      edit_start = Math.min(ctx.name_start, offset)
+      edit_end = Math.max(ctx.open_paren, tail_from)
+      PatchedParse.with_tree(@state, patched, ctx.open_paren, edit_start, edit_end) do |tree, _|
         state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x4000_0000_0000_0000_u64, @state.version, tree)
         bodies = Bodies.new(state)
         body, inf = @typing.infer_at(state, bodies, ctx.open_paren, cache: false) || return nil
         call = body.exprs.find { |e| e.kind.call? && e.name_range.try(&.start) == ctx.name_start } || return nil
         yield call, inf
-      ensure
-        tree.dispose
-        parser.dispose
       end
     end
 

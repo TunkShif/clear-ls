@@ -7,6 +7,7 @@ require "./require_completion"
 require "./annotation_context"
 require "./annotations"
 require "./annotation_args"
+require "./patched_parse"
 
 module ClearLS::IDE
   enum CompletionKind
@@ -286,7 +287,7 @@ module ClearLS::IDE
 
     private def members(text : String, start : UInt32, offset : UInt32, prefix : String) : Array(CompletionItem)
       patched, at = patch(text, start, offset, PLACEHOLDER)
-      call_node, state = patched_node(patched, at)
+      call_node, state, _ = patched_node(patched, at, offset)
       begin
         return [] of CompletionItem unless call_node && state
         recv = if recv_node = call_node.field(Syntax::Field::Receiver)
@@ -702,9 +703,10 @@ module ClearLS::IDE
       # Locals visible at the cursor (from the patched copy so that half
       # typed code still lowers).
       patched, at = patch(text, start, offset, PLACEHOLDER)
-      _, state = patched_node(patched, at)
+      _, state, scoped = patched_node(patched, at, offset)
       with_self = nil.as(Types::TyId?)
       inf = nil.as(Types::Infer?)
+      stmt_items = [] of CompletionItem
       begin
         if state
           bodies = Bodies.new(state)
@@ -721,6 +723,7 @@ module ClearLS::IDE
               items << CompletionItem.new(b.name, CompletionKind::Variable, detail: detail, sort_text: "0#{b.name}")
             end
           end
+          stmt_items = structure_snippets(text, start, offset, prefix, state.tree, scoped)
         end
         # Methods callable on self (instance or class side) and top-level defs.
         map = @typing.def_map
@@ -761,7 +764,7 @@ module ClearLS::IDE
       KEYWORDS.each do |kw|
         items << CompletionItem.new(kw, CompletionKind::Keyword, sort_text: "3#{kw}") if kw.starts_with?(prefix) && seen.add?(kw)
       end
-      structure_snippets(text, start, offset, prefix).reverse_each { |i| items.unshift(i) }
+      stmt_items.reverse_each { |i| items.unshift(i) }
       do_snippet(text, start, offset, prefix).try { |i| items.unshift(i) }
       case_snippet(text, start, offset, prefix).try { |i| items.unshift(i) }
       items.first(MAX_ITEMS)
@@ -797,15 +800,32 @@ module ClearLS::IDE
     }
 
     # Snippets for keywords starting with the word, at a statement start
-    # (`StatementSite`), each next to the plain keyword item.
-    private def structure_snippets(text : String, start : UInt32, offset : UInt32, prefix : String) : Array(CompletionItem)
+    # (`StatementSite`), each next to the plain keyword item. Reuses the
+    # already-parsed patched tree from `identifiers` instead of reparsing.
+    private def structure_snippets(
+      text : String,
+      start : UInt32,
+      offset : UInt32,
+      prefix : String,
+      patched_tree : Syntax::Tree,
+      scoped : TextRange?,
+    ) : Array(CompletionItem)
       items = [] of CompletionItem
       return items unless @options.snippets && (@options.definition_snippets || @options.control_flow_snippets)
       return items if prefix.empty? || !prefix[0].lowercase?
       defs = @options.definition_snippets ? DEFINITION_SNIPPETS.select { |k, _| k.starts_with?(prefix) } : {} of String => {String, Array(Scope)}
       flow = @options.control_flow_snippets ? CONTROL_FLOW_SNIPPETS.select { |k, _| k.starts_with?(prefix) } : {} of String => String
       return items if defs.empty? && flow.empty?
-      scope = StatementSite.at(text, start, offset) || return items
+      # If `patched_tree` was scoped to an enclosing def and the unpatched
+      # file has an error before the def (either a real earlier error or an
+      # enclosing class degraded by an unclosed keyword like `if`), fall back
+      # to a full patched parse to match `StatementSite.at` exactly.
+      scope = if scoped && StatementSite.error_before?(@state.tree.root, scoped.start, nil)
+                StatementSite.at(text, start, offset)
+              else
+                StatementSite.scope(patched_tree, start, text, start, offset, PLACEHOLDER)
+              end
+      return items unless scope
       defs.each do |kw, (body, scopes)|
         items << structure_item(kw, body, start, offset) if scopes.includes?(scope)
       end
@@ -847,9 +867,7 @@ module ClearLS::IDE
       end
       return nil unless text.byte_slice(line_start, start - line_start).strip.empty?
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "#{keyword} #{PLACEHOLDER}").apply(text)
-      parser = Syntax::Parser.new
-      tree = parser.parse(patched)
-      begin
+      PatchedParse.with_tree(@state, patched, start, start, offset) do |tree, _|
         at = start + keyword.bytesize + 1
         leaf = tree.node_at(at, at + PLACEHOLDER.bytesize)
         clause = leaf.try(&.parent)
@@ -884,9 +902,6 @@ module ClearLS::IDE
         CompletionItem.new("#{keyword} … (#{missing.size} missing)", CompletionKind::Snippet,
           detail: missing.join(", "), sort_text: "00#{keyword}", insert_text: snippet,
           edit_range: TextRange.new(start, offset), filter_text: keyword, snippet: true, adjust_indent: true)
-      ensure
-        tree.dispose
-        parser.dispose
       end
     end
 
@@ -989,9 +1004,7 @@ module ClearLS::IDE
       end
       return nil if text.byte_slice(line_start, start - line_start).strip.empty?
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "do\nend").apply(text)
-      parser = Syntax::Parser.new
-      tree = parser.parse(patched)
-      begin
+      PatchedParse.with_tree(@state, patched, start, start, offset) do |tree, _|
         state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x2000_0000_0000_0000_u64, @state.version, tree)
         block = tree.node_at(start, start + 2)
         while (b = block) && !(b.kind.block? && b.start_byte == start)
@@ -1008,9 +1021,6 @@ module ClearLS::IDE
         CompletionItem.new("do", CompletionKind::Snippet, detail: "do#{bar.gsub(/\$\{\d+:([^}]*)\}/, "\\1")} ... end",
           sort_text: "00do", insert_text: "do#{bar}\n\t$0\nend", edit_range: TextRange.new(start, offset),
           filter_text: "do", snippet: true, adjust_indent: true)
-      ensure
-        tree.dispose
-        parser.dispose
       end
     end
 
@@ -1098,26 +1108,9 @@ module ClearLS::IDE
       {patched, start}
     end
 
-    # Byte range of the def enclosing *at* in the current tree, or nil when
-    # the cursor is not in a def (file-level or type-body code: its
-    # bindings come from the whole tree, so it needs a full parse).
-    private def enclosing_def_range(at : UInt32) : TextRange?
-      node = @state.tree.node_at(at, at)
-      while n = node
-        return n.range if n.kind.method_def?
-        node = n.parent
-      end
-      nil
-    end
-
     # Parses the patched text and finds the node holding the placeholder.
-    private def patched_node(patched : String, at : UInt32) : {Syntax::Node?, FileState?}
-      parser = Syntax::Parser.new
-      tree = begin
-        parse_patched(parser, patched, at)
-      ensure
-        parser.dispose
-      end
+    private def patched_node(patched : String, at : UInt32, edit_end : UInt32 = at) : {Syntax::Node?, FileState?, TextRange?}
+      tree, scoped = PatchedParse.parse(@state, patched, at, at, edit_end)
       state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x8000_0000_0000_0000_u64, @state.version, tree)
       leaf = tree.node_at(at, at + 1)
       # The placeholder is the method name of the nearest call above it
@@ -1132,21 +1125,7 @@ module ClearLS::IDE
       # No match: don't fall back to an unrelated enclosing call (for
       # `xs.map(&.|)` that was `xs.map`, offering Array's methods).
       call = nil if call && !placeholder_call?(call, at)
-      {call, state}
-    end
-
-    # Parses only the def holding the placeholder when the cursor is inside
-    # one: 0.05-0.15 ms against 18-22 ms for a full parse of a 1,250-line
-    # file, on every keystroke. Positions stay in the real file's
-    # coordinates, so the rest of completion is unchanged.
-    private def parse_patched(parser : Syntax::Parser, patched : String, at : UInt32) : Syntax::Tree
-      r = enclosing_def_range(at) || return parser.parse(patched)
-      # The patch can change the length of the def: move its end by the
-      # difference.
-      delta = patched.bytesize - @state.text.bytesize
-      stop = r.end.to_i64 + delta
-      return parser.parse(patched) if stop <= r.start.to_i64 || stop > patched.bytesize
-      parser.parse_ranges(patched, [TextRange.new(r.start, stop.to_u32)], LineIndex.new(patched))
+      {call, state, scoped}
     end
 
     # Is *n* a call whose method name is the placeholder at *at*? The

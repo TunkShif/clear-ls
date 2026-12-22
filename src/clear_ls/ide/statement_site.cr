@@ -35,13 +35,8 @@ module ClearLS::IDE
     def self.at(text : String, start : UInt32, offset : UInt32) : Scope?
       return nil unless rest_blank?(text, offset)
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), PLACEHOLDER).apply(text)
-      parser = Syntax::Parser.new
-      tree = parser.parse(patched)
-      begin
+      Syntax::Parser.with_tree(patched) do |tree|
         scope(tree, start, text, start, offset, PLACEHOLDER)
-      ensure
-        tree.dispose
-        parser.dispose
       end
     end
 
@@ -87,7 +82,7 @@ module ClearLS::IDE
     end
 
     # An ERROR node (or a missing token) starting before *at*.
-    private def self.error_before?(root : Syntax::Node, at : UInt32, own : Syntax::Node?) : Bool
+    def self.error_before?(root : Syntax::Node, at : UInt32, own : Syntax::Node?) : Bool
       return false unless root.has_error?
       found = false
       root.walk do |n|
