@@ -40,6 +40,7 @@ private def build_in_memory(
   max_nested_per_root : Int32 = DefMapBuilder::MAX_NESTED_PER_ROOT,
   max_expansion_bytes : Int64 = DefMapBuilder::MAX_EXPANSION_BYTES,
   max_expansion_time : Time::Span? = DefMapBuilder::MAX_EXPANSION_TIME,
+  stdout_io : IO? = nil,
 ) : {DefMap, DefMapBuilder, Hash(String, FileId), Hash(FileId, Items::ItemTree)}
   parser = Syntax::Parser.new
   path_to_id = {} of String => FileId
@@ -83,6 +84,7 @@ private def build_in_memory(
     max_nested_per_root: max_nested_per_root,
     max_expansion_bytes: max_expansion_bytes,
     max_expansion_time: max_expansion_time,
+    stdout_io: stdout_io,
   )
   map = builder.build(roots.map { |r| path_to_id[r] })
   {map, builder, path_to_id, id_to_tree}
@@ -5603,5 +5605,40 @@ describe "DefMapBuilder failure telemetry callback" do
     by_phase["call_invalid_syntax"].first.snippet.not_nil!.should contain("def (broken")
     by_phase["inline_eval"].size.should eq 1
     by_phase["inline_eval"].first.call_line.should eq 20
+  end
+end
+
+describe "DefMapBuilder stdout capture" do
+  it "captures puts output across inline macros, macro calls, and hooks when stdout_io is set" do
+    src = <<-CR
+      macro greet(who)
+        {% puts "call:" + who.stringify %}
+      end
+
+      module M
+        macro included
+          {% puts "inc:" + @type.name.stringify %}
+        end
+      end
+
+      class C
+        include M
+        greet("world")
+        {% puts "inline:ok" %}
+      end
+
+      macro finished
+        {% puts "fin:done" %}
+      end
+      CR
+    buf = IO::Memory.new
+    cache = ExpansionCache.new
+    build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], cache: cache, stdout_io: buf)
+    buf.to_s.lines.should eq ["inc:C", "call:\"world\"", "inline:ok", "fin:done"]
+
+    # Second build with a warm cache still captures stdout rather than skipping it.
+    buf2 = IO::Memory.new
+    build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"], cache: cache, stdout_io: buf2)
+    buf2.to_s.lines.should eq ["inc:C", "call:\"world\"", "inline:ok", "fin:done"]
   end
 end

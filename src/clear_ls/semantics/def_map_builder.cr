@@ -289,6 +289,7 @@ module ClearLS::Semantics
       @max_expansion_bytes : Int64 = MAX_EXPANSION_BYTES,
       @max_expansion_time : Time::Span? = MAX_EXPANSION_TIME,
       @on_failure : Proc(ExpansionFailure, Nil)? = nil,
+      @stdout_io : IO? = nil,
     )
       @max_finished_expansions = max_finished_expansions ||
                                  (@max_expansions <= 0 ? 0 : Math.max(MAX_FINISHED_EXPANSIONS, @max_expansions // 5))
@@ -708,7 +709,7 @@ module ClearLS::Semantics
       end
       call_file_arg = parent_span_map ? VIRTUAL_FILE_ID : file
       macro_file_arg = exp.macro_site.item.expansion ? VIRTUAL_FILE_ID : exp.macro_site.file
-      res = Macros::Expander.new(host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
+      res = Macros::Expander.new(host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT, stdout_io: @stdout_io)
         .expand_with_spans(macro_def, new_call_node, file_str, call_file_arg, macro_file_arg, caller_host: caller_host)
       return false if !res.ok? || res.skipped_file?
       # `def_map` is the finished map, not the partial map at this call's
@@ -1805,7 +1806,7 @@ module ClearLS::Semantics
           call_file_arg = parent_span_map ? VIRTUAL_FILE_ID : call_file
           macro_file_arg = macro_site.item.expansion ? VIRTUAL_FILE_ID : macro_site.file
 
-          res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
+          res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT, stdout_io: @stdout_io)
             .expand_with_spans(macro_def, call_node, file_str, call_file_arg, macro_file_arg, caller_host: caller_host)
           all_reads = caller_host ? (caller_host.reads + decl_host.reads) : decl_host.reads
           unless res.ok?
@@ -1933,6 +1934,7 @@ module ClearLS::Semantics
       *,
       persistable : Bool,
     ) : ExpansionCache::Entry?
+      return nil if @stdout_io
       if persistable && (probe = @persistent_lookup)
         validator = ->(reads : Array(HostRead)) { DeclHost.validate_reads?(reads, @def_map, @flags, @crystal_version, @node_loader) }
         cache.lookup(key, @def_map, @flags, @crystal_version, @node_loader) do
@@ -2309,7 +2311,7 @@ module ClearLS::Semantics
           file_str = @file_path.call(real_file) || ""
           call_file_arg = parent_span_map ? VIRTUAL_FILE_ID : file
 
-          res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
+          res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT, stdout_io: @stdout_io)
             .expand_inline_with_spans(node, file_str, call_file_arg, vars: inline_vars)
           got = res.text
           span_map = res.span_map
@@ -2485,7 +2487,7 @@ module ClearLS::Semantics
           trigger_file_arg = parent_span_map ? VIRTUAL_FILE_ID : trigger_file
           macro_file_arg = hook_site.item.expansion ? VIRTUAL_FILE_ID : hook_site.file
 
-          res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT)
+          res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT, stdout_io: @stdout_io)
             .expand_hook_with_spans(macro_def, trigger_node, file_str, trigger_file_arg, trigger_range, macro_file_arg, args: args)
           got = res.text
           span_map = res.span_map
