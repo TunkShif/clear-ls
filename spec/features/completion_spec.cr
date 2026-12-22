@@ -626,3 +626,77 @@ describe "completion on a partially parsed buffer" do
     ls.should contain("name")
   end
 end
+
+describe "completion lookahead and named argument context" do
+  snippets = {
+    completion: {completionItem: {snippetSupport: true}},
+  }
+
+  it "suppresses block snippets before spaced do/{/( without tripping on identifiers or newlines" do
+    src_with_cursor = ->(line : String) do
+      <<-CR
+        class Box
+          def map(&block : Int32 -> Int32)
+            yield 1
+          end
+        end
+
+        def run(b : Box)
+          #{line}
+        end
+        CR
+    end
+
+    has_block_snippet = ->(line : String) do
+      text, pos = split_cursor(src_with_cursor.call(line))
+      c = FeatureClient.new({"src/a.cr" => text}, PRELUDE_FILES, text_document_caps: snippets)
+      begin
+        u = c.open("src/a.cr")
+        r = c.request("textDocument/completion", {textDocument: {uri: u}, position: pos})
+        item = r["items"].as_a.find { |i| i["label"].as_s == "map" }.not_nil!
+        item["insertTextFormat"]?.try(&.as_i) == 2
+      ensure
+        c.cleanup
+      end
+    end
+
+    has_block_snippet.call("b.ma‸ do |x|\n    x\n  end").should be_false
+    has_block_snippet.call("b.ma‸  { |x| x }").should be_false
+    has_block_snippet.call("b.ma‸  ()").should be_false
+    has_block_snippet.call("b.ma‸\n  {1, 2}").should be_true
+    has_block_snippet.call("b.ma‸ done").should be_true
+  end
+
+  it "uses lexed argument boundaries for named argument completion" do
+    complete_call = ->(call_line : String) do
+      text, pos = split_cursor(<<-CR)
+        def bar(x : Int32, y : Int32) : Int32
+          x + y
+        end
+
+        def foo(a : String = "", count : Int32 = 0)
+        end
+
+        def run
+          #{call_line}
+        end
+        CR
+      c = FeatureClient.new({"src/a.cr" => text}, PRELUDE_FILES)
+      begin
+        u = c.open("src/a.cr")
+        r = c.request("textDocument/completion", {textDocument: {uri: u}, position: pos})
+        r["items"].as_a.map(&.["label"].as_s)
+      ensure
+        c.cleanup
+      end
+    end
+
+    # Comma inside a string literal does not start a new argument.
+    complete_call.call(%(foo("a,"‸))).should_not contain("count:")
+    # Comma inside a nested call does not start a new argument of the outer call.
+    complete_call.call(%(foo(bar(1, 2) + ‸))).should_not contain("count:")
+    # A real outer comma after a string or nested call does start a new argument.
+    complete_call.call(%(foo("a,", ‸))).should contain("count:")
+    complete_call.call(%(foo(bar(1, 2), ‸))).should contain("count:")
+  end
+end

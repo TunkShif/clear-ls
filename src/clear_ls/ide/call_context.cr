@@ -12,13 +12,14 @@ module ClearLS::IDE
   struct CallContext
     getter open_paren : UInt32 # byte offset of `(`
     getter name_start : UInt32 # method name start
+    getter arg_start : UInt32  # byte offset after `(` or last top-level `,`
     getter arg_index : Int32   # positional index of the active argument
     getter named : String?     # `name:` of the active argument, if any
     getter commas : Int32      # commas before the cursor at depth 0
     # Names already given as `name:` before the active argument.
     getter given_names : Array(String)
 
-    def initialize(@open_paren, @name_start, @arg_index, @named, @commas, @given_names)
+    def initialize(@open_paren, @name_start, @arg_start, @arg_index, @named, @commas, @given_names)
     end
 
     MAX_SCAN = 4000
@@ -74,7 +75,7 @@ module ClearLS::IDE
           prev = cpos + 1
         end
         positional_before = commas.size - given.size
-        return new(pos, name_start, positional_before, named, commas.size, given)
+        return new(pos, name_start, arg_start, positional_before, named, commas.size, given)
       end
       nil
     end

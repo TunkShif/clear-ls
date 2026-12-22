@@ -308,9 +308,8 @@ module ClearLS::IDE
         short_block = dot > 0 && text.byte_at(dot - 1) == '&'.ord
         items = items.map { |i| shape_member(i, dot, offset, short_block) } if @options.setter_snippets
         # A block is never written after `&.x` (it is the block), nor when
-        # the call already continues (`xs.map(` / `xs.map {` after the word).
-        rest = text.byte_slice(offset, Math.min(2, text.bytesize - offset)).lstrip
-        if @options.snippets && @options.block_snippets && !short_block && !rest.starts_with?('{') && !rest.starts_with?('(') && !rest.starts_with?("do")
+        # the call already continues (`xs.map(` / `xs.map {` / `xs.map do` on the same line).
+        if @options.snippets && @options.block_snippets && !short_block && !call_continues_after?(text, offset)
           items = items.flat_map { |i| with_block(i, start, offset) }
         end
         items
@@ -1043,7 +1042,7 @@ module ClearLS::IDE
     # are not given yet. Only at the start of an argument.
     private def named_args(start : UInt32, prefix : String) : Array(CompletionItem)
       ctx = CallContext.find(@state.text, start) || return [] of CompletionItem
-      arg_text = @state.text.byte_slice(ctx.open_paren + 1, start - ctx.open_paren - 1).split(',').last? || ""
+      arg_text = @state.text.byte_slice(ctx.arg_start, start - ctx.arg_start)
       return [] of CompletionItem unless arg_text.strip.empty?
       matches = SignatureHelp.new(@state, @typing).viable_matches(start) || return [] of CompletionItem
       items = [] of CompletionItem
@@ -1066,6 +1065,22 @@ module ClearLS::IDE
       include extend private protected abstract alias annotation as typeof uninitialized)
 
     # -- helpers ------------------------------------------------------------------------
+
+    private def call_continues_after?(text : String, offset : UInt32) : Bool
+      bytes = text.to_slice
+      i = offset.to_i32
+      while i < bytes.size && (bytes[i] == ' '.ord || bytes[i] == '\t'.ord)
+        i += 1
+      end
+      return false if i >= bytes.size
+      b = bytes[i]
+      return true if b == '{'.ord || b == '('.ord
+      if b == 'd'.ord && i + 1 < bytes.size && bytes[i + 1] == 'o'.ord
+        after = i + 2 < bytes.size ? bytes[i + 2].unsafe_chr : nil
+        return after.nil? || !(after.alphanumeric? || after == '_' || after == '?' || after == '!')
+      end
+      false
+    end
 
     private def word_start(text : String, offset : UInt32) : UInt32
       i = offset
