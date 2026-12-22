@@ -16,7 +16,8 @@ usage comment.
 | `summary_blowup ROOT FILE LINE [REPEATS]` | summary computation count, hits, and time for the def at `FILE:LINE` (`REPEATS=2` measures warm cache) |
 | `decl_diff ROOT [--entry FILE] [--flag FLAG]...` | declaration-level `DefMap` dump and rebuild timings for `macro_diff/decl_diff.py` |
 | `macro_failures ROOT [--entry FILE] [--flag FLAG]... [--max-expansions N] [--top N] [--json]` | failed declaration-level macro expansions grouped by phase, normalized reason, and origin (works on uncompilable projects) |
-| `macro_eval_batch FILE.cr` | evaluates top-level inline macros and macro calls in `FILE.cr` with `stdout_io` capture; used by `macro_parity/method_fuzz.py` |
+| `macro_eval_batch FILE.cr` | evaluates top-level inline macros and macro calls in `FILE.cr` with `stdout_io` capture; used by `macro_parity/method_fuzz.py` and `ast_roundtrip.py` |
+| `macro_book_probe ROOT [--flag FLAG]... FILE...` | runs declaration-level macro expansion on standalone fixtures capturing `{% puts %}` output, failures, and `DefMap` types/methods; used by `macro_parity/macro_book_diff.py` |
 | `types_dump ROOT PREFIX` | every local's type as `file:line name type`; input for `types_diff.py` |
 | `unknown_reasons ROOT PREFIX` | why locals stay unknown (unknown receiver, def without return type, ...) with samples |
 | `hover_probe ROOT FILE` | hovers every named token of FILE through a real server; misses grouped by CST kind. `ALL=1`, `SHOW=1` |
@@ -139,6 +140,9 @@ against the installed Crystal compiler's macro interpreter
 | `api_matrix.py [--all] [--class C] [--json OUT] [--check BASELINE]` | static diff of macro AST types, top-level builtins, and `(Class, method)` pairs against `compiler/crystal/macros/{types,methods}.cr`; `--check tools/macro_parity/baseline_1.22.json` exits 1 on regressions or newly added uncategorized Crystal methods |
 | `method_fuzz.py [--only GROUP,...] [--random K] [--seed N]` | batched combinatorial differential fuzzer comparing pure macro methods against `crystal build --no-codegen` via `bin/probes/macro_eval_batch` (~1 s) |
 | `ast_roundtrip.py [--only GROUP,...] [--harvest DIR --sample N]` | Tree-sitter CST ↔ Crystal AST shape, structural accessor, and Pass 2 re-emitted `{{ node }}` parse/AST round-trip oracle over `tools/fixtures/macro_ast/` and optional harvested real-world syntax, separating `#38` grammar errors from converter/emitter divergences |
+| `macro_book_diff.py [--only TOPIC,...] [--mode both\|puts\|decls] [--flag FLAG]` | differential macro conformance suite over `tools/fixtures/macro_book/` comparing `{% puts %}` output and `DefMap` declarations against Crystal via `bin/probes/macro_book_probe` with inline `# cls:` / `# cls-decl:` deviations |
+
+Run all four checks together with `make macro-parity`.
 
 
 ## Feature showcase (`tools/showcase/`)

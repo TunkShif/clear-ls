@@ -13,6 +13,7 @@
 #   make grammar-update  re-fetch vendor/tree-sitter-crystal at GRAMMAR_REV
 #   make syntax-gen      regenerate src/clear_ls/syntax/kinds.cr
 #   make probes          build analysis probes into bin/probes/ (tools/README.md)
+#   make macro-parity    run all macro parity checks against Crystal (issue #49)
 #   make nvim-check      headless Neovim checks against tools/fixtures/
 #   make distclean  remove deps and build outputs
 
@@ -61,7 +62,7 @@ SOURCES := $(shell find src -name '*.cr' 2>/dev/null)
 # (positions and layout matter) and stays as written.
 FORMAT_PATHS := src spec tools/gen_syntax.cr tools/probes
 
-.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes nvim-check showcase clean distclean
+.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes macro-parity nvim-check showcase clean distclean
 
 all: build
 
@@ -177,6 +178,12 @@ probes: $(PROBES)
 bin/probes/%: tools/probes/%.cr $(wildcard tools/probes/support/*.cr) $(DEP_FILES) $(SOURCES)
 	@mkdir -p bin/probes
 	$(CRYSTAL) build --release $(CRYSTAL_FLAGS) $< -o $@
+
+macro-parity: bin/probes/macro_eval_batch bin/probes/macro_book_probe
+	python3 tools/macro_parity/api_matrix.py --check tools/macro_parity/baseline_1.22.json
+	python3 tools/macro_parity/method_fuzz.py --random 200
+	python3 tools/macro_parity/ast_roundtrip.py
+	python3 tools/macro_parity/macro_book_diff.py
 
 # Copies each fixture project to a temp dir and drives the release binary
 # from headless Neovim; prints results for review (no assertions).

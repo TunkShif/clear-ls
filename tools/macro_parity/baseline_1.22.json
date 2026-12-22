@@ -18,6 +18,7 @@
       "compare_versions",
       "flag?",
       "p",
+      "parse_type",
       "pp",
       "print",
       "puts",
@@ -32,7 +33,6 @@
       "file_exists?",
       "host_flag?",
       "p!",
-      "parse_type",
       "pp!",
       "read_file",
       "read_file?",
@@ -47,9 +47,9 @@
   },
   "methods": {
     "total": 481,
-    "implemented": 327,
+    "implemented": 329,
     "unsupported": 5,
-    "missing": 149,
+    "missing": 147,
     "by_class": {
       "ASTNode": {
         "implemented": [
@@ -1156,12 +1156,12 @@
         "extra": []
       },
       "VisibilityModifier": {
-        "implemented": [],
-        "unsupported": [],
-        "missing": [
+        "implemented": [
           "exp",
           "visibility"
         ],
+        "unsupported": [],
+        "missing": [],
         "extra": []
       },
       "When": {
@@ -4067,13 +4067,13 @@
       {
         "class": "VisibilityModifier",
         "method": "exp",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {
         "class": "VisibilityModifier",
         "method": "visibility",
-        "status": "missing",
+        "status": "implemented",
         "survey_hits": 0
       },
       {
