@@ -207,6 +207,69 @@ module ClearLS::Semantics
       new(text, def_map, scope).run
     end
 
+    # Resolves *text* only when it syntactically denotes a single named type
+    # path (optionally with balanced generic arguments, no `?`/`*`/`.class`/
+    # union/tuple/proc syntax) and resolves to a non-metaclass named type
+    # (following aliases, rejecting aliases to unions/nilables/metaclasses).
+    def self.parse_named_type_id(text : String, def_map : DefMap, scope : TypeId) : TypeId?
+      t = text.strip
+      return nil if t.empty?
+      bare_path, has_args = extract_named_path(t) || return nil
+      if resolved = parse(t, def_map, scope)
+        return (resolved.is_a?(ResolvedNamed) && !resolved.metaclass?) ? resolved.id : nil
+      end
+      return nil unless has_args
+      # Non-type or variadic generic args (e.g. `StaticArray(Int32, 4)` or
+      # `include VariadicMod(A, B)`): resolve the bare head path instead.
+      if head = parse(bare_path, def_map, scope)
+        return (head.is_a?(ResolvedNamed) && !head.metaclass?) ? head.id : nil
+      end
+      nil
+    end
+
+    # Validates `'::'? Const ('(' ... ')')? ('::' Const ('(' ... ')')?)*` and
+    # returns `{bare_path_without_generic_args, had_generic_args}`, or `nil`
+    # when any postfix (`?`, `*`, `.class`), union (`|`), or other syntax is
+    # present.
+    private def self.extract_named_path(text : String) : {String, Bool}?
+      bytes = text.to_slice
+      n = bytes.size
+      i = 0
+      has_args = false
+      bare = String.build do |io|
+        if i + 1 < n && bytes[i] == ':'.ord && bytes[i + 1] == ':'.ord
+          io << "::"
+          i += 2
+        end
+        loop do
+          return nil if i >= n
+          c = bytes[i].unsafe_chr
+          return nil unless c.ascii_uppercase?
+          seg_start = i
+          i += 1
+          while i < n
+            ch = bytes[i].unsafe_chr
+            break unless ch.ascii_alphanumeric? || ch == '_'
+            i += 1
+          end
+          io.write(bytes[seg_start, i - seg_start])
+          if i < n && bytes[i] == '('.ord
+            close = Syntax::Scan.matching_delimiter(text, i, '('.ord.to_u8, ')'.ord.to_u8) || return nil
+            has_args = true
+            i = close + 1
+          end
+          if i + 1 < n && bytes[i] == ':'.ord && bytes[i + 1] == ':'.ord
+            io << "::"
+            i += 2
+          else
+            break
+          end
+        end
+      end
+      return nil unless i == n
+      {bare, has_args}
+    end
+
     # Resolves generic type parameter bindings inherited by *scope* through
     # `include Mod(Args)` and `class Sub < Base(Args)` (transitively, with
     # last-included winning over earlier includes and superclasses, matching

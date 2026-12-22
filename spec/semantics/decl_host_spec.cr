@@ -1497,4 +1497,51 @@ describe "DeclTypeExpr, UnionTypeRef, and instantiated DeclTypeRef" do
       r.is_a?(TypeMetaRead) && r.type_name == "Object" && r.query == "nilable?"
     end.should be_true
   end
+
+  it "resolves only single non-metaclass named types in DeclHost.resolve_type" do
+    src = <<-CR
+      class Object; end
+      struct Value < Object; end
+      struct Nil < Value; end
+      struct Int32 < Value; end
+      struct Pointer(T) < Value; end
+      class Box(T); end
+      module Variadic(*T); end
+      class Outer
+        class Inner; end
+      end
+      alias BoxAlias = Box
+      alias MaybeInt = Int32?
+      alias IntOrObj = Int32 | Object
+      alias IntClass = Int32.class
+      CR
+    f0 = FileId.new(0_u32)
+    trees, _ = parse_and_loader({f0 => src})
+    map = DefMap.new
+    map.add_file(f0, Items::Lower.lower(trees[f0]))
+
+    int32 = map.lookup_path("Int32").not_nil!
+    box = map.lookup_path("Box").not_nil!
+    variadic = map.lookup_path("Variadic").not_nil!
+    inner = map.lookup_path("Outer::Inner").not_nil!
+
+    DeclHost.resolve_type(map, "Int32", DefMap::PROGRAM).should eq int32
+    DeclHost.resolve_type(map, "::Int32", DefMap::PROGRAM).should eq int32
+    DeclHost.resolve_type(map, "Outer::Inner", DefMap::PROGRAM).should eq inner
+    DeclHost.resolve_type(map, "Box(Int32)", DefMap::PROGRAM).should eq box
+    DeclHost.resolve_type(map, "BoxAlias", DefMap::PROGRAM).should eq box
+    DeclHost.resolve_type(map, "Variadic(Int32, Object)", DefMap::PROGRAM).should eq variadic
+    DeclHost.resolve_type(map, "Box(4)", DefMap::PROGRAM).should eq box
+
+    DeclHost.resolve_type(map, "Int32?", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "Int32*", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "Int32.class", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "Int32 | Object", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "{Int32, Object}", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "Int32 -> Object", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "Int32[4]", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "MaybeInt", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "IntOrObj", DefMap::PROGRAM).should be_nil
+    DeclHost.resolve_type(map, "IntClass", DefMap::PROGRAM).should be_nil
+  end
 end

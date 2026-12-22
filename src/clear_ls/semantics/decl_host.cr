@@ -1099,12 +1099,11 @@ module ClearLS::Semantics
       cur
     end
 
-    # Resolves a type path from *scope* in *def_map*, rejecting composite/nilable/
-    # pointer syntax that `DefMap.strip_generics` would otherwise silently drop.
+    # Resolves a single non-metaclass named type path from *scope* in *def_map*,
+    # rejecting nilable, pointer, metaclass, union, and other composite syntax
+    # (including aliases expanding to those).
     def self.resolve_type(def_map : DefMap, text : String, scope : TypeId) : TypeId?
-      t = text.strip
-      return nil if t.empty? || t.ends_with?('?') || t.ends_with?('*') || t.includes?('|')
-      def_map.lookup_path(t, scope)
+      DeclTypeExpr.parse_named_type_id(text, def_map, scope)
     end
 
     # Validates all recorded *reads* against *def_map*, *flags*, *crystal_version*,
