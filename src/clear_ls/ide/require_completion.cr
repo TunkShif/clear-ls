@@ -165,13 +165,9 @@ module ClearLS::IDE
           key = {path, info.modification_time}
           @@prelude_requires_cache[key] ||= begin
             text = File.read(path)
-            parser = Syntax::Parser.new
-            tree = begin
-              parser.parse(text)
-            ensure
-              parser.dispose
+            Syntax::Parser.with_tree(text) do |tree|
+              RequireCompletion.top_level_requires(tree).reject(&.includes?('/'))
             end
-            RequireCompletion.top_level_requires(tree).reject(&.includes?('/'))
           end
         else
           [] of String

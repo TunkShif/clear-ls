@@ -88,7 +88,6 @@ module ClearLS::Workspace
     property facts_delta : FactsDelta? = nil
     property on_facts_delta : Proc(FactsDelta, Nil)? = nil
     property on_def_map_capped : Proc(Semantics::BuildStats, Nil)? = nil
-    @sanitize_parser : Syntax::Parser? = nil
 
     private DANGLING_MEMBER_KEYWORDS = Set{
       "end", "if", "unless", "else", "elsif", "case", "when", "in",
@@ -777,10 +776,11 @@ module ClearLS::Workspace
         nil
       end
       if workers <= 1
-        parser = Syntax::Parser.new
-        while path = todo.shift?
-          add.call(load_file(parser, path))
-          yield
+        Syntax::Parser.borrow do |parser|
+          while path = todo.shift?
+            add.call(load_file(parser, path))
+            yield
+          end
         end
         return
       end
@@ -811,9 +811,10 @@ module ClearLS::Workspace
     # `index_files` would be one variable shared by every spawned block, i.e.
     # one TSParser used from many threads at once.
     private def index_worker(queue : Channel(String), results : Channel(Loaded)) : Nil
-      parser = Syntax::Parser.new
-      while path = queue.receive?
-        results.send(load_file(parser, path))
+      Syntax::Parser.borrow do |parser|
+        while path = queue.receive?
+          results.send(load_file(parser, path))
+        end
       end
     end
 
@@ -1040,8 +1041,7 @@ module ClearLS::Workspace
       def_changes : Semantics::DefMapBuilder::DefChanges? = nil,
     ) : Bool
       sanitized = sanitize_dangling_member_access(state.text, state.tree) || return false
-      parser = (@sanitize_parser ||= Syntax::Parser.new)
-      sanitized_items = parse_and_lower(parser, sanitized)
+      sanitized_items = Syntax::Parser.with_tree(sanitized) { |tree| Items::Lower.lower(tree) }
       sanitized_entry = make_entry(path, sanitized_items)
       return false unless sanitized_entry.requires == old.requires
 

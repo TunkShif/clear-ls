@@ -238,7 +238,6 @@ module ClearLS::Semantics
     @max_finished_expansions : Int32
 
     @def_map : DefMap
-    @parser = Syntax::Parser.new
     @text_cache = {} of FileId => String?
     private BUILTIN_NAMES = Set{
       "getter", "getter?", "getter!", "setter", "property", "property?", "property!",
@@ -731,94 +730,95 @@ module ClearLS::Semantics
       span_map = retag_synthesized_macro(res.span_map.not_nil!, exp.macro_site)
       new_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
       parse_src = exp.wrap_lib? ? "#{LIB_WRAP_PREFIX}#{new_exp_text}#{LIB_WRAP_SUFFIX}" : new_exp_text
-      new_cst = @parser.parse(parse_src)
-      return false if new_cst.has_error?
+      Syntax::Parser.with_tree(parse_src) do |new_cst|
+        return false if new_cst.has_error?
 
-      new_child_tree = if exp.wrap_lib?
-                         unwrap_lib_tree(Items::Lower.lower(new_cst)) || return false
-                       else
-                         Items::Lower.lower(new_cst, owner_kind_for(def_map, scope_ns))
-                       end
-      if has_inline_macros?(new_child_tree)
-        return false unless new_child_tree.fingerprint == exp.raw_fingerprint
-      else
-        return false unless new_child_tree.structural_fingerprint == exp.raw_structural_fingerprint
-      end
-      return false unless new_child_tree.items.size == exp.root_items.size
-
-      new_raw_ranges = {} of UInt64 => TextRange
-      new_item_files = {} of UInt64 => FileId
-      new_child_tree.items.each do |it|
-        map_item_spans(it, new_span_map, exp.id, new_raw_ranges, new_item_files)
-      end
-
-      new_mapped_ns = [] of {FileId, TextRange, TypeId}
-      return false unless collect_updated_mapped_namespaces(
-                            def_map,
-                            exp.root_items,
-                            new_child_tree.items,
-                            scope_ns,
-                            new_span_map,
-                            new_raw_ranges,
-                            new_mapped_ns,
-                          )
-
-      prepared_updates << {exp, new_call_range, new_exp_text, new_span_map, new_child_tree.items, new_mapped_ns, new_call_text_hash}
-      updated_ids << exp.id
-
-      child_exps = matching.select { |e| e.parent_id == exp.id }
-      return false if child_exps.any? { |c| c.call_order.nil? }
-
-      nested_calls = [] of {Items::MacroCall, TypeId}
-      return false unless collect_tree_macro_calls(def_map, new_child_tree, scope_ns, nested_calls)
-
-      child_by_key = {} of {TypeId, UInt32, String} => Expansion
-      child_exps.each do |c|
-        key = {c.owner_ns, c.call_order.not_nil!, c.macro_name}
-        return false if child_by_key.has_key?(key)
-        child_by_key[key] = c
-      end
-
-      matched_children = Set(UInt32).new
-      nested_calls.each do |(nested_call, nested_ns)|
-        key = {nested_ns, nested_call.order, nested_call.name}
-        if child_exp = child_by_key[key]?
-          matched_children << child_exp.id
-          _, new_nested_real_range, _ = new_span_map.to_source(nested_call.range)
-          if nested_call.text_hash == child_exp.call_text_hash
-            subtree = collect_subtree(matching, child_exp.id)
-            subtree.each { |e| updated_ids << e.id }
-            reused_shifts << {subtree, child_exp.call_range, new_nested_real_range}
-          else
-            nested_node = call_node_in_tree(new_cst, nested_call.range)
-            return false unless nested_node
-            return false unless prepare_expansion_tree_update(
-                                  def_map: def_map,
-                                  file: file,
-                                  exp: child_exp,
-                                  new_call_node: nested_node,
-                                  new_call_range: new_nested_real_range,
-                                  new_call_text_hash: nested_call.text_hash,
-                                  scope_ns: nested_ns,
-                                  parent_span_map: new_span_map,
-                                  matching: matching,
-                                  old_to_new_item: old_to_new_item,
-                                  new_text: new_text,
-                                  new_line_index: new_line_index,
-                                  file_str: file_str,
-                                  loader: loader,
-                                  prepared_updates: prepared_updates,
-                                  reused_shifts: reused_shifts,
-                                  updated_ids: updated_ids,
-                                )
-          end
+        new_child_tree = if exp.wrap_lib?
+                           unwrap_lib_tree(Items::Lower.lower(new_cst)) || return false
+                         else
+                           Items::Lower.lower(new_cst, owner_kind_for(def_map, scope_ns))
+                         end
+        if has_inline_macros?(new_child_tree)
+          return false unless new_child_tree.fingerprint == exp.raw_fingerprint
         else
-          next if Items::Cond.all(nested_call.conditions, @flags) == false
-          return false if nested_call.builtin || !lookup_macro_in(def_map, nested_call, nested_ns, file).nil?
+          return false unless new_child_tree.structural_fingerprint == exp.raw_structural_fingerprint
         end
-      end
+        return false unless new_child_tree.items.size == exp.root_items.size
 
-      matched_children.size == child_exps.size
+        new_raw_ranges = {} of UInt64 => TextRange
+        new_item_files = {} of UInt64 => FileId
+        new_child_tree.items.each do |it|
+          map_item_spans(it, new_span_map, exp.id, new_raw_ranges, new_item_files)
+        end
+
+        new_mapped_ns = [] of {FileId, TextRange, TypeId}
+        return false unless collect_updated_mapped_namespaces(
+                              def_map,
+                              exp.root_items,
+                              new_child_tree.items,
+                              scope_ns,
+                              new_span_map,
+                              new_raw_ranges,
+                              new_mapped_ns,
+                            )
+
+        prepared_updates << {exp, new_call_range, new_exp_text, new_span_map, new_child_tree.items, new_mapped_ns, new_call_text_hash}
+        updated_ids << exp.id
+
+        child_exps = matching.select { |e| e.parent_id == exp.id }
+        return false if child_exps.any? { |c| c.call_order.nil? }
+
+        nested_calls = [] of {Items::MacroCall, TypeId}
+        return false unless collect_tree_macro_calls(def_map, new_child_tree, scope_ns, nested_calls)
+
+        child_by_key = {} of {TypeId, UInt32, String} => Expansion
+        child_exps.each do |c|
+          key = {c.owner_ns, c.call_order.not_nil!, c.macro_name}
+          return false if child_by_key.has_key?(key)
+          child_by_key[key] = c
+        end
+
+        matched_children = Set(UInt32).new
+        nested_calls.each do |(nested_call, nested_ns)|
+          key = {nested_ns, nested_call.order, nested_call.name}
+          if child_exp = child_by_key[key]?
+            matched_children << child_exp.id
+            _, new_nested_real_range, _ = new_span_map.to_source(nested_call.range)
+            if nested_call.text_hash == child_exp.call_text_hash
+              subtree = collect_subtree(matching, child_exp.id)
+              subtree.each { |e| updated_ids << e.id }
+              reused_shifts << {subtree, child_exp.call_range, new_nested_real_range}
+            else
+              nested_node = call_node_in_tree(new_cst, nested_call.range)
+              return false unless nested_node
+              return false unless prepare_expansion_tree_update(
+                                    def_map: def_map,
+                                    file: file,
+                                    exp: child_exp,
+                                    new_call_node: nested_node,
+                                    new_call_range: new_nested_real_range,
+                                    new_call_text_hash: nested_call.text_hash,
+                                    scope_ns: nested_ns,
+                                    parent_span_map: new_span_map,
+                                    matching: matching,
+                                    old_to_new_item: old_to_new_item,
+                                    new_text: new_text,
+                                    new_line_index: new_line_index,
+                                    file_str: file_str,
+                                    loader: loader,
+                                    prepared_updates: prepared_updates,
+                                    reused_shifts: reused_shifts,
+                                    updated_ids: updated_ids,
+                                  )
+            end
+          else
+            next if Items::Cond.all(nested_call.conditions, @flags) == false
+            return false if nested_call.builtin || !lookup_macro_in(def_map, nested_call, nested_ns, file).nil?
+          end
+        end
+
+        matched_children.size == child_exps.size
+      end
     end
 
     # Shifts recorded expansions in *def_map* for *file* when a non-macro edit
@@ -1997,17 +1997,27 @@ module ClearLS::Semantics
       if cached
         child = cached.deep_clone
         if expansion_needs_parent_tree?(child)
-          cst = @parser.parse(parse_src)
-          return nil if cst.has_error?
+          cst = Syntax::Parser.parse(parse_src)
+          if cst.has_error?
+            cst.dispose
+            return nil
+          end
           {child, cst, wrap_lib}
         else
           {child, nil, wrap_lib}
         end
       else
-        cst = @parser.parse(parse_src)
-        return nil if cst.has_error?
+        cst = Syntax::Parser.parse(parse_src)
+        if cst.has_error?
+          cst.dispose
+          return nil
+        end
         if wrap_lib
-          unwrapped = unwrap_lib_tree(Items::Lower.lower(cst)) || return nil
+          unwrapped = unwrap_lib_tree(Items::Lower.lower(cst))
+          unless unwrapped
+            cst.dispose
+            return nil
+          end
           {unwrapped, cst, true}
         else
           {Items::Lower.lower(cst, owner_kind), cst, false}
@@ -2230,7 +2240,7 @@ module ClearLS::Semantics
 
     private def full_file_node(file : FileId, range : TextRange) : Syntax::Node?
       text = read_file_text(file) || return nil
-      tree = @syntax_trees[file] ||= @parser.parse(text)
+      tree = @syntax_trees[file] ||= Syntax::Parser.parse(text)
       node_in_tree(tree, range)
     end
 
@@ -2750,7 +2760,7 @@ module ClearLS::Semantics
 
     private def parse_node_from_text(text : String, line_index : LineIndex, range : TextRange) : Syntax::Node?
       return nil if range.empty? || range.start > range.end || range.end > text.bytesize
-      tree = @parser.parse_ranges(text, [range], line_index)
+      tree = Syntax::Parser.parse_ranges(text, [range], line_index)
       node_in_tree(tree, range)
     end
 
@@ -2767,7 +2777,7 @@ module ClearLS::Semantics
 
     private def parse_call_from_text(text : String, line_index : LineIndex, range : TextRange) : Syntax::Node?
       return nil if range.empty? || range.start > range.end || range.end > text.bytesize
-      tree = @parser.parse_ranges(text, [range], line_index)
+      tree = Syntax::Parser.parse_ranges(text, [range], line_index)
       call_node_in_tree(tree, range)
     end
 

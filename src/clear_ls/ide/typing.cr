@@ -68,7 +68,11 @@ module ClearLS::IDE
             end
             ranges << TextRange.new(start, r.end) if r.end > start
             gapped = @parser.parse_ranges(text, ranges)
-            next if gapped.has_error?
+            if gapped.has_error?
+              gapped.dispose
+              next
+            end
+            tree.dispose
             tree = gapped
             break
           end

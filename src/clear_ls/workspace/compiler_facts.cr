@@ -262,9 +262,11 @@ module ClearLS::Workspace
     private def self.file_items(path : String, text : String -> String?) : {LineIndex, Array(Items::Item)}?
       t = text.call(path) || return nil
       items = [] of Items::Item
-      Items::Lower.lower(Syntax::Parser.new.parse(t)).items.each do |it|
-        items << it
-        it.each_descendant { |d| items << d }
+      Syntax::Parser.with_tree(t) do |tree|
+        Items::Lower.lower(tree).items.each do |it|
+          items << it
+          it.each_descendant { |d| items << d }
+        end
       end
       {LineIndex.new(t), items}
     end
@@ -424,7 +426,7 @@ module ClearLS::Workspace
           io << "def " << (f.class_level ? "self." : "") << f.header << "\nend\n"
         end
       end
-      items = Items::Lower.lower(Syntax::Parser.new.parse(src)).items
+      items = Syntax::Parser.with_tree(src) { |tree| Items::Lower.lower(tree).items }
       by_start = items.to_h { |it| {it.range.start.to_i32, it} }
       starts.map do |s|
         it = by_start[s]?

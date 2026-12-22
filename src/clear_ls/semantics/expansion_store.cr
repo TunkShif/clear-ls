@@ -78,7 +78,6 @@ module ClearLS::Semantics
     getter expansions = [] of Expansion
     @by_file = Hash(FileId, Array(Expansion)).new { |h, k| h[k] = [] of Expansion }
     @trees = {} of UInt32 => Syntax::Tree
-    @parser : Syntax::Parser? = nil
     @max_trees : Int32
     # Source ranges of `{% if %}` / `{% begin %}` that expanded. Raw lowered
     # items inside them are the static fallback of both branches.
@@ -201,9 +200,8 @@ module ClearLS::Semantics
         @trees[id] = tree
         return tree
       end
-      parser = (@parser ||= Syntax::Parser.new)
       source = exp.wrap_lib? ? "#{LIB_WRAP_PREFIX}#{exp.text}#{LIB_WRAP_SUFFIX}" : exp.text
-      tree = parser.parse(source)
+      tree = Syntax::Parser.parse(source)
       if @max_trees > 0
         @trees.shift if @trees.size >= @max_trees
         @trees[id] = tree

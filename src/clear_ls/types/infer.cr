@@ -360,8 +360,6 @@ module ClearLS::Types
       @ivar_cache.clear
       @tree = nil
       @source = nil
-      @value_parser = nil
-      @expansion_parser = nil
       @resolver = nil
       self
     end
@@ -1282,26 +1280,21 @@ module ClearLS::Types
 
     MAX_CONST_BYTES = 4096
 
-    @value_parser : Syntax::Parser? = nil
-
-    # Parses the first ~1 KB of a big literal value, closed off after the
-    # last complete top-level entry: `Slice(UInt64).literal(1, 2, 3, ...)`
-    # → `Slice(UInt64).literal(1, 2)`, `{"a" => 1, ...}` → `{"a" => 1}`.
-    private def truncated_value(text : String) : Syntax::Node?
+    # Builds a synthetic assignment containing the first ~1 KB of a big
+    # literal value, closed off after the last complete top-level entry:
+    # `Slice(UInt64).literal(1, 2, 3, ...)` → `Slice(UInt64).literal(1, 2)`,
+    # `{"a" => 1, ...}` → `{"a" => 1}`.
+    private def truncated_value_src(text : String) : String?
       stripped = text.strip
       if stripped.starts_with?("begin") && stripped.ends_with?("end")
         # `begin; data = Array(T).new(n); put(...) x1000; data; end`: keep
         # the first statements and the final value.
         lines = stripped.lines
         body = lines[1, Math.min(4, lines.size - 2)] + lines[-2..-2]
-        src = "x = begin\n" + body.join('\n') + "\nend"
-        tree = (@value_parser ||= Syntax::Parser.new).parse(src)
-        return tree.root.named_child(0).try(&.field(Syntax::Field::Rhs))
+        return "x = begin\n" + body.join('\n') + "\nend"
       end
       truncated = Syntax::Scan.truncate_collection_prefix(text) || return nil
-      src = "x = " + truncated
-      tree = (@value_parser ||= Syntax::Parser.new).parse(src)
-      tree.root.named_child(0).try(&.field(Syntax::Field::Rhs))
+      "x = " + truncated
     end
 
     # Infers a constant's value expression (`%w(a b)`, `[1, 2]`, calls) as
@@ -1314,23 +1307,30 @@ module ClearLS::Types
       # are typed from a prefix: their first elements decide the element
       # type in practice, and lowering them all costs hundreds of ms.
       cache.get(site, self_t, [] of TyId) do
-        rhs = if site.item.range.size > MAX_CONST_BYTES
-                # Data table: infer a truncated copy (first entries) rather
-                # than parsing thousands of elements.
-                truncated_value(site.item.detail || "") || next nil
-              else
-                node = loader.call(site) || next nil
-                node.field(Syntax::Field::Rhs) || next nil
-              end
-        ctx = DefContext.new(owner, self_t, map[owner].type_params)
-        inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, @table)
-        inner.source_loader = loader
-        inner.summaries = cache
-        inner.summarising = true
-        inner.macro_expander = @macro_expander
-        inner.file = site.file
-        inner.with_tree(rhs.tree).run
-        Summaries::Summary.new(inner.return_type, [] of TyId)
+        truncated_tree : Syntax::Tree? = nil
+        begin
+          rhs = if site.item.range.size > MAX_CONST_BYTES
+                  # Data table: infer a truncated copy (first entries) rather
+                  # than parsing thousands of elements.
+                  src = truncated_value_src(site.item.detail || "") || next nil
+                  truncated_tree = Syntax::Parser.parse(src)
+                  truncated_tree.root.named_child(0).try(&.field(Syntax::Field::Rhs)) || next nil
+                else
+                  node = loader.call(site) || next nil
+                  node.field(Syntax::Field::Rhs) || next nil
+                end
+          ctx = DefContext.new(owner, self_t, map[owner].type_params)
+          inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, @table)
+          inner.source_loader = loader
+          inner.summaries = cache
+          inner.summarising = true
+          inner.macro_expander = @macro_expander
+          inner.file = site.file
+          inner.with_tree(rhs.tree).run
+          Summaries::Summary.new(inner.return_type, [] of TyId)
+        ensure
+          truncated_tree.try(&.dispose)
+        end
       end.returns.tap { |t| return @table.unknown if t == @table.pending }
     end
 
@@ -1507,32 +1507,33 @@ module ClearLS::Types
     # when it doesn't parse as one call.
     private def self.value_call_site(table : TypeTable, text : String) : CallSite?
       return nil if text.size > 512
-      tree = Syntax::Parser.new.parse("__v = (#{text})")
-      rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs)) || return nil
-      return nil if rhs.has_error?
-      body = HIR::LowerBody.lower(rhs)
-      call = body.expr(body.root)
-      # `(...)` lowers to a one-statement Seq.
-      while call.kind.seq? && call.children.size == 1
-        call = body.expr(call.children[0])
-      end
-      return nil unless call.kind.call?
-      arg = ->(e : HIR::Expr) do
-        r = e.range
-        e.kind.literal? ? CallArg.new(value_text_type(tree.text.byte_slice(r.start, r.end - r.start), table, Semantics::DefMap::PROGRAM), literal: e.syntax) : CallArg.new(table.unknown)
-      end
-      args = [] of CallArg
-      dsplat = false
-      call.children.each do |c|
-        e = body.expr(c)
-        case e.kind
-        when .splat?        then args << CallArg.new(table.unknown, splat: true)
-        when .double_splat? then dsplat = true
-        else                     args << arg.call(e)
+      Syntax::Parser.with_tree("__v = (#{text})") do |tree|
+        rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs)) || return nil
+        return nil if rhs.has_error?
+        body = HIR::LowerBody.lower(rhs)
+        call = body.expr(body.root)
+        # `(...)` lowers to a one-statement Seq.
+        while call.kind.seq? && call.children.size == 1
+          call = body.expr(call.children[0])
         end
+        return nil unless call.kind.call?
+        arg = ->(e : HIR::Expr) do
+          r = e.range
+          e.kind.literal? ? CallArg.new(value_text_type(tree.text.byte_slice(r.start, r.end - r.start), table, Semantics::DefMap::PROGRAM), literal: e.syntax) : CallArg.new(table.unknown)
+        end
+        args = [] of CallArg
+        dsplat = false
+        call.children.each do |c|
+          e = body.expr(c)
+          case e.kind
+          when .splat?        then args << CallArg.new(table.unknown, splat: true)
+          when .double_splat? then dsplat = true
+          else                     args << arg.call(e)
+          end
+        end
+        named = call.named_args.map { |(n, v)| {n, arg.call(body.expr(v))} }
+        CallSite.new(args, named, dsplat, !call.block.nil?)
       end
-      named = call.named_args.map { |(n, v)| {n, arg.call(body.expr(v))} }
-      CallSite.new(args, named, dsplat, !call.block.nil?)
     end
 
     private def scope_chain : Array(Semantics::TypeId)
@@ -1645,17 +1646,17 @@ module ClearLS::Types
       inst_t = table.named(anc, info.type_params.map { |p| table.type_param(p) })
       self_t = record_initializer?(site, info, class_var) ? inst_t : table.metaclass(inst_t)
       summaries.ivar_init(site, self_t) do
-        rhs, tree = parse_initializer_rhs(text)
-        next nil unless rhs && tree
-        ctx = DefContext.new(anc, self_t, info.type_params)
-        inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, table)
-        inner.source_loader = source_loader
-        inner.summaries = summaries
-        inner.summarising = true
-        inner.macro_expander = macro_expander
-        inner.file = site.file
-        inner.with_tree(tree).run
-        Summaries::Summary.new(inner.return_type, [] of TyId)
+        with_initializer_rhs(text) do |rhs, tree|
+          ctx = DefContext.new(anc, self_t, info.type_params)
+          inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, table)
+          inner.source_loader = source_loader
+          inner.summaries = summaries
+          inner.summarising = true
+          inner.macro_expander = macro_expander
+          inner.file = site.file
+          inner.with_tree(tree).run
+          Summaries::Summary.new(inner.return_type, [] of TyId)
+        end
       end.returns.tap { |t| return table.unknown if t == table.pending }
     end
 
@@ -1669,14 +1670,20 @@ module ClearLS::Types
       item.origin.macro? && !item.exact_source? && item.expansion.nil?
     end
 
-    private def self.parse_initializer_rhs(text : String) : {Syntax::Node?, Syntax::Tree?}
-      parser = Syntax::Parser.new
+    private def self.with_initializer_rhs(text : String, &)
       {"__v = (#{text})", "__v = #{text}"}.each do |src|
-        tree = parser.parse(src)
+        tree = Syntax::Parser.parse(src)
         rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs))
-        return {rhs, tree} if rhs && !rhs.has_error?
+        if rhs && !rhs.has_error?
+          begin
+            return yield rhs, tree
+          ensure
+            tree.dispose
+          end
+        end
+        tree.dispose
       end
-      {nil, nil}
+      nil
     end
 
     # Type of an undeclared ivar from its `@x = v` assignments in defs
@@ -1761,15 +1768,16 @@ module ClearLS::Types
     # Rule 1 of type_inference.md (and its literal-only spirit).
     def self.literal_expr_type(text : String, table : TypeTable, owner : Semantics::TypeId) : TyId
       return table.unknown if text.size > 512
-      tree = Syntax::Parser.new.parse("__v = (#{text})")
-      rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs)) || return table.unknown
-      return table.unknown if rhs.has_error?
-      body = HIR::LowerBody.lower(rhs)
-      return table.unknown unless literal_value?(body, body.root)
-      ctx = DefContext.new(owner, table.unknown, [] of String)
-      inf = Infer.new(body, ctx, table).run
-      t = inf.type_of(body.root)
-      table.unknown?(t) ? table.unknown : t
+      Syntax::Parser.with_tree("__v = (#{text})") do |tree|
+        rhs = tree.root.named_child(0).try(&.field(Syntax::Field::Rhs)) || return table.unknown
+        return table.unknown if rhs.has_error?
+        body = HIR::LowerBody.lower(rhs)
+        return table.unknown unless literal_value?(body, body.root)
+        ctx = DefContext.new(owner, table.unknown, [] of String)
+        inf = Infer.new(body, ctx, table).run
+        t = inf.type_of(body.root)
+        table.unknown?(t) ? table.unknown : t
+      end
     end
 
     # Literal forms: literals, collections of them, boolean/comparison ops
@@ -2854,53 +2862,51 @@ module ClearLS::Types
       nil
     end
 
-    @expansion_parser : Syntax::Parser? = nil
-
-    private def expansion_parser : Syntax::Parser
-      @expansion_parser ||= Syntax::Parser.new
-    end
-
     # Types *text* in the caller's scope: a synthetic
     # `def __expand(<live caller locals>) <text> end` is inferred with the
     # locals' current types as its params. Identifiers under nested defs
     # are not collected — a def cannot see the caller's locals. Cached and
     # recursion-cut through `Summaries#expansion` keyed on the text.
     private def type_expansion(text : String, locals : Array(HIR::Binding), ns : Semantics::TypeId, self_t : TyId) : TyId
-      etree = expansion_parser.parse(text)
-      return @table.unknown if etree.has_error?
-      live = {} of String => HIR::BindingId
-      locals.each { |b| live[b.name] = b.id }
       params = [] of String
       args = [] of TyId
-      etree.root.walk do |n|
-        next false if n.kind.method_def? || n.kind.macro_def? || n.kind.fun_def?
-        if n.kind.identifier? && (bid = live[n.text]?) && (t = @env[bid]?) && !params.includes?(n.text)
-          params << n.text
-          args << t
+      parse_ok = Syntax::Parser.with_tree(text) do |etree|
+        next false if etree.has_error?
+        live = {} of String => HIR::BindingId
+        locals.each { |b| live[b.name] = b.id }
+        etree.root.walk do |n|
+          next false if n.kind.method_def? || n.kind.macro_def? || n.kind.fun_def?
+          if n.kind.identifier? && (bid = live[n.text]?) && (t = @env[bid]?) && !params.includes?(n.text)
+            params << n.text
+            args << t
+          end
+          true
         end
         true
       end
-      src = "def __expand(#{params.join(", ")})\n#{text}\nend\n"
-      dtree = expansion_parser.parse(src)
-      return @table.unknown if dtree.has_error?
-      def_node = dtree.root.named_children.first?
-      return @table.unknown unless def_node && def_node.kind.method_def?
-      body = HIR::LowerBody.lower(def_node)
-      # `return`/`yield` would bind to the synthetic def, not the caller's.
-      return @table.unknown if body.exprs.any? { |x| x.kind.return? || x.kind.yield? }
+      return @table.unknown unless parse_ok
       type_params = @ctx.type_params
       compute = -> {
-        inner = Infer.new(body, DefContext.new(ns, self_t, type_params), @table)
-        inner.source_loader = @source_loader
-        inner.summaries = @summaries
-        inner.summary_depth = summary_depth
-        inner.summarising = true
-        inner.param_args = args
-        inner.macro_expander = @macro_expander
-        inner.file = @file
-        inner.with_tree(dtree)
-        inner.run
-        Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, [] of TyId).as(Summaries::Summary?)
+        src = "def __expand(#{params.join(", ")})\n#{text}\nend\n"
+        Syntax::Parser.with_tree(src) do |dtree|
+          next nil.as(Summaries::Summary?) if dtree.has_error?
+          def_node = dtree.root.named_children.first?
+          next nil.as(Summaries::Summary?) unless def_node && def_node.kind.method_def?
+          body = HIR::LowerBody.lower(def_node)
+          # `return`/`yield` would bind to the synthetic def, not the caller's.
+          next nil.as(Summaries::Summary?) if body.exprs.any? { |x| x.kind.return? || x.kind.yield? }
+          inner = Infer.new(body, DefContext.new(ns, self_t, type_params), @table)
+          inner.source_loader = @source_loader
+          inner.summaries = @summaries
+          inner.summary_depth = summary_depth
+          inner.summarising = true
+          inner.param_args = args
+          inner.macro_expander = @macro_expander
+          inner.file = @file
+          inner.with_tree(dtree)
+          inner.run
+          Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, [] of TyId).as(Summaries::Summary?)
+        end
       }
       result = if cache = @summaries
                  file_id = @file.try(&.value.to_i32) || -1

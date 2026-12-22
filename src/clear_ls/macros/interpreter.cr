@@ -231,7 +231,6 @@ module ClearLS::Macros
     @call_block_range : TextRange? = nil
     @implicit_obj : Value? = nil
     @converter : Converter
-    @parser = Syntax::Parser.new
     @recorder : SpanRecorder?
     @call_file : FileId
     @macro_file : FileId
@@ -917,7 +916,7 @@ module ClearLS::Macros
               write(text.byte_slice(seg_start, i - seg_start), SpanKind::MacroDef, @macro_file, range)
             end
             inner_src = text.byte_slice(i + 2, close - (i + 2))
-            inner_tree = Syntax::Parser.new.parse(inner_src)
+            inner_tree = Syntax::Parser.parse(inner_src)
             if !inner_tree.root.has_error? && (expr = inner_tree.root.named_children.find { |c| !c.kind.comment? })
               emit_value(eval(expr))
             else
@@ -1102,7 +1101,7 @@ module ClearLS::Macros
     end
 
     private def eval_source(src : String, node : Syntax::Node) : Value
-      tree = @parser.parse(src)
+      tree = Syntax::Parser.parse(src)
       fail!("can't parse {{ #{src} }}", node) if tree.has_error?
       last : Value = NopV.new
       tree.root.named_children.each do |c|
@@ -1113,7 +1112,7 @@ module ClearLS::Macros
     end
 
     private def exec_source(src : String, node : Syntax::Node) : Nil
-      tree = @parser.parse(src)
+      tree = Syntax::Parser.parse(src)
       fail!("can't parse {% #{src} %}", node) if tree.has_error?
       tree.root.named_children.each { |c| exec_stmt(c) }
     end
@@ -1883,7 +1882,7 @@ module ClearLS::Macros
         fail!("argument to parse_type must be a StringLiteral, not #{arg.class_desc}", node) unless arg.is_a?(StrV)
         type_str = arg.value
         fail!("argument to parse_type cannot be an empty value", node) if type_str.blank?
-        parsed = Syntax::Parser.new.parse("__x : #{type_str}")
+        parsed = Syntax::Parser.parse("__x : #{type_str}")
         if parsed.root.has_error?
           fail!("invalid type in parse_type: #{type_str}", node)
         end

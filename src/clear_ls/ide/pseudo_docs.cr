@@ -35,7 +35,7 @@ module ClearLS::IDE
     private def self.load(path : String) : Hash(String, Entry)
       result = {} of String => Entry
       return result unless File.file?(path)
-      tree = Items::Lower.lower(Syntax::Parser.new.parse(File.read(path)))
+      tree = Syntax::Parser.with_tree(File.read(path)) { |cst| Items::Lower.lower(cst) }
       tree.items.each do |item|
         if item.kind.def? && (name = item.name.lchop?("__crystal_pseudo_"))
           result[name] = Entry.new(name, "#{name}#{item.signature}", item.doc)
