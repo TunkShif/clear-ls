@@ -13,6 +13,7 @@ module ClearLS::Semantics
     abstract def write_digest(def_map : DefMap, io : IO) : Nil
     abstract def nilable?(def_map : DefMap, seen_aliases : Set(TypeId) = Set(TypeId).new) : Bool
     abstract def to_type_ref(def_map : DefMap, host : DeclHost) : Macros::TypeRef
+    abstract def substitute(def_map : DefMap, map : Hash(String, ResolvedType)) : ResolvedType
 
     def to_s(def_map : DefMap) : String
       String.build { |io| write_to_s(def_map, io) }
@@ -94,6 +95,13 @@ module ClearLS::Semantics
       args = @type_args.try(&.map(&.to_type_ref(def_map, host)))
       DeclTypeRef.new(def_map, @id, @metaclass, host, args)
     end
+
+    def substitute(def_map : DefMap, map : Hash(String, ResolvedType)) : ResolvedType
+      return self if map.empty?
+      args = @type_args || return self
+      substituted = args.map(&.substitute(def_map, map))
+      ResolvedNamed.new(@id, @metaclass, substituted)
+    end
   end
 
   class ResolvedUnion < ResolvedType
@@ -143,6 +151,12 @@ module ClearLS::Semantics
     def to_type_ref(def_map : DefMap, host : DeclHost) : Macros::TypeRef
       UnionTypeRef.new(def_map, @members.map(&.to_type_ref(def_map, host)), @metaclass, host)
     end
+
+    def substitute(def_map : DefMap, map : Hash(String, ResolvedType)) : ResolvedType
+      return self if map.empty?
+      substituted = @members.map(&.substitute(def_map, map))
+      DeclTypeExpr.combine_union(def_map, substituted, @metaclass) || self
+    end
   end
 
   class ResolvedParam < ResolvedType
@@ -170,6 +184,10 @@ module ClearLS::Semantics
     def to_type_ref(def_map : DefMap, host : DeclHost) : Macros::TypeRef
       ParamTypeRef.new(@name)
     end
+
+    def substitute(def_map : DefMap, map : Hash(String, ResolvedType)) : ResolvedType
+      map[@name]? || self
+    end
   end
 
   # Declaration-time type-expression parser over an in-progress `DefMap`.
@@ -181,11 +199,133 @@ module ClearLS::Semantics
   # inside generic arguments), and fails closed on any unsupported syntax or
   # unresolvable member.
   class DeclTypeExpr
-    MAX_ALIAS_DEPTH = 16
-    MAX_PARSE_DEPTH = 32
+    MAX_ALIAS_DEPTH   = 16
+    MAX_PARSE_DEPTH   = 32
+    MAX_GENERIC_DEPTH = 16
 
     def self.parse(text : String, def_map : DefMap, scope : TypeId) : ResolvedType?
       new(text, def_map, scope).run
+    end
+
+    # Resolves generic type parameter bindings inherited by *scope* through
+    # `include Mod(Args)` and `class Sub < Base(Args)` (transitively, with
+    # last-included winning over earlier includes and superclasses, matching
+    # Crystal's ancestor lookup order).
+    def self.inherited_type_param_bindings(
+      def_map : DefMap,
+      scope : TypeId,
+      resolving_ancestors : Set(TypeId) = Set(TypeId).new,
+    ) : Hash(String, ResolvedType)
+      bindings = {} of String => ResolvedType
+      return bindings if scope == DefMap::PROGRAM
+      info = def_map[scope]
+      return bindings if info.include_refs.empty? && info.superclass_refs.empty?
+      visited = Set{scope}
+      walk_inherited_bindings(def_map, scope, {} of String => ResolvedType, visited, bindings, resolving_ancestors, 0)
+      bindings
+    end
+
+    private def self.walk_inherited_bindings(
+      def_map : DefMap,
+      cur_id : TypeId,
+      cur_local : Hash(String, ResolvedType),
+      visited : Set(TypeId),
+      bindings : Hash(String, ResolvedType),
+      resolving_ancestors : Set(TypeId),
+      depth : Int32,
+    ) : Nil
+      return if depth >= MAX_GENERIC_DEPTH
+      info = def_map[cur_id]
+      ns = info.namespace || DefMap::PROGRAM
+
+      # Included modules (last included first), then superclass.
+      info.include_refs.reverse_each do |(text, _)|
+        walk_parent_binding(def_map, text, cur_id, ns, cur_local, visited, bindings, resolving_ancestors, depth, is_super: false)
+      end
+      info.superclass_refs.each do |(text, _)|
+        walk_parent_binding(def_map, text, cur_id, ns, cur_local, visited, bindings, resolving_ancestors, depth, is_super: true)
+      end
+    end
+
+    private def self.walk_parent_binding(
+      def_map : DefMap,
+      text : String,
+      cur_id : TypeId,
+      fallback_ns : TypeId,
+      cur_local : Hash(String, ResolvedType),
+      visited : Set(TypeId),
+      bindings : Hash(String, ResolvedType),
+      resolving_ancestors : Set(TypeId),
+      depth : Int32,
+      *,
+      is_super : Bool,
+    ) : Nil
+      return unless resolving_ancestors.add?(cur_id)
+      resolved = begin
+        res = new(text, def_map, cur_id,
+          resolving_ancestors: resolving_ancestors,
+          preserve_identity_args: true,
+        ).run
+        if is_super && res.is_a?(ResolvedNamed) && res.id == cur_id && fallback_ns != cur_id
+          res = new(text, def_map, fallback_ns,
+            resolving_ancestors: resolving_ancestors,
+            preserve_identity_args: true,
+          ).run
+        elsif res.nil? && fallback_ns != cur_id
+          res = new(text, def_map, fallback_ns,
+            resolving_ancestors: resolving_ancestors,
+            preserve_identity_args: true,
+          ).run
+        end
+        res
+      ensure
+        resolving_ancestors.delete(cur_id)
+      end
+
+      return unless resolved.is_a?(ResolvedNamed) && !resolved.metaclass?
+      parent_id = resolved.id
+      return unless visited.add?(parent_id)
+
+      parent_info = def_map[parent_id]
+      next_local = {} of String => ResolvedType
+      if args = resolved.type_args
+        parent_info.type_params.each_with_index do |param, i|
+          if arg = args[i]?
+            bound = cur_local.empty? ? arg : arg.substitute(def_map, cur_local)
+            next_local[param] = bound
+            bindings[param] = bound unless bindings.has_key?(param)
+          end
+        end
+      end
+
+      walk_inherited_bindings(def_map, parent_id, next_local, visited, bindings, resolving_ancestors, depth + 1)
+    end
+
+    def self.combine_union(def_map : DefMap, items : Array(ResolvedType), metaclass : Bool = false) : ResolvedType?
+      flat = [] of ResolvedType
+      items.each do |item|
+        if item.is_a?(ResolvedUnion) && !item.metaclass?
+          item.members.each do |m|
+            flat << m unless flat.any? { |existing| existing == m }
+          end
+        else
+          flat << item unless flat.any? { |existing| existing == item }
+        end
+      end
+      return nil if flat.empty?
+      if flat.size == 1
+        only = flat[0]
+        if metaclass && only.is_a?(ResolvedNamed) && !only.metaclass?
+          return ResolvedNamed.new(only.id, true, only.type_args)
+        end
+        return only
+      end
+
+      flat.sort_by! do |m|
+        is_nil = m.is_a?(ResolvedNamed) && !m.metaclass? && m.type_args.nil? && def_map[m.id].full_name == "Nil"
+        {is_nil ? 1 : 0, m.to_s(def_map)}
+      end
+      ResolvedUnion.new(flat, metaclass)
     end
 
     def self.expand_alias(def_map : DefMap, alias_id : TypeId) : ResolvedType?
@@ -199,6 +339,7 @@ module ClearLS::Semantics
     end
 
     @pos = 0
+    @inherited_bindings : Hash(String, ResolvedType)? = nil
 
     def initialize(
       @text : String,
@@ -209,6 +350,8 @@ module ClearLS::Semantics
       @expanding : Hash(TypeId, Int32) = {} of TypeId => Int32,
       @cycles_hit : Set(TypeId) = Set(TypeId).new,
       @parse_depth : Int32 = 0,
+      @resolving_ancestors : Set(TypeId) = Set(TypeId).new,
+      @preserve_identity_args : Bool = false,
     )
     end
 
@@ -345,7 +488,48 @@ module ClearLS::Semantics
         return ResolvedParam.new(path)
       end
 
+      # Inherited generic type parameter (`T` or `T::Nested` from `include Mod(Arg)`
+      # or `class Sub < Base(Arg)`), checked after own direct nested types so local
+      # declarations still win, but before outer namespaces.
+      if !path.starts_with?("::") && !@resolving_ancestors.includes?(@scope)
+        if idx = path.index("::")
+          head = path[0, idx]
+          rest = path[idx + 2..]
+          if !@def_map[@scope].types.has_key?(head) && (bound = inherited_binding(head))
+            if bound.is_a?(ResolvedNamed) && !bound.metaclass?
+              if nested_id = lookup_nested_from(bound.id, rest)
+                return finalize_resolved_id(nested_id, args)
+              end
+            end
+            return nil
+          end
+        elsif args.nil? && !@def_map[@scope].types.has_key?(path)
+          if bound = inherited_binding(path)
+            return bound
+          end
+        end
+      end
+
       id = @def_map.lookup_path_raw(path, @scope) || return nil
+      finalize_resolved_id(id, args)
+    end
+
+    private def inherited_binding(name : String) : ResolvedType?
+      bindings = @inherited_bindings ||= DeclTypeExpr.inherited_type_param_bindings(@def_map, @scope, @resolving_ancestors)
+      bindings[name]?
+    end
+
+    private def lookup_nested_from(root_id : TypeId, rest : String) : TypeId?
+      cur = root_id
+      rest.split("::") do |seg|
+        return nil if seg.empty?
+        cur = @def_map.resolve_alias(cur)
+        cur = @def_map.lookup_path_item(seg, cur, lookup_self: false, lookup_in_namespace: false) || return nil
+      end
+      cur
+    end
+
+    private def finalize_resolved_id(id : TypeId, args : Array(ResolvedType)?) : ResolvedType?
       if @def_map[id].kind.alias?
         base = resolve_alias_node(id) || return nil
         return base if args.nil?
@@ -362,8 +546,9 @@ module ClearLS::Semantics
       return nil if params.empty? || params.size != args.size
       return nil if variadic_generic?(info)
 
-      # Normalize uninstantiated identity `Box(T)` == `Box`.
-      if args.zip(params).all? { |a, p| a.is_a?(ResolvedParam) && a.name == p }
+      # Normalize uninstantiated identity `Box(T)` == `Box` unless preserving
+      # explicit generic arguments while walking ancestor bindings.
+      if !@preserve_identity_args && args.zip(params).all? { |a, p| a.is_a?(ResolvedParam) && a.name == p }
         return ResolvedNamed.new(id, false, nil)
       end
 
@@ -415,26 +600,7 @@ module ClearLS::Semantics
     end
 
     private def make_union(items : Array(ResolvedType)) : ResolvedType?
-      flat = [] of ResolvedType
-      items.each do |item|
-        if item.is_a?(ResolvedUnion) && !item.metaclass?
-          item.members.each do |m|
-            flat << m unless flat.any? { |existing| existing == m }
-          end
-        else
-          flat << item unless flat.any? { |existing| existing == item }
-        end
-      end
-      return nil if flat.empty?
-      return flat[0] if flat.size == 1
-
-      flat.sort_by! { |m| {nil_node?(m) ? 1 : 0, m.to_s(@def_map)} }
-      ResolvedUnion.new(flat, false)
-    end
-
-    private def nil_node?(node : ResolvedType) : Bool
-      node.is_a?(ResolvedNamed) && !node.metaclass? && node.type_args.nil? &&
-        @def_map[node.id].full_name == "Nil"
+      DeclTypeExpr.combine_union(@def_map, items, false)
     end
 
     private def ident_char?(c : Char?) : Bool

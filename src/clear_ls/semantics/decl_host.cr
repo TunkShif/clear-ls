@@ -1196,7 +1196,14 @@ module ClearLS::Semantics
         prefix = text[0, idx]
         name = text[idx + 2..]
         return nil if name.empty?
-        owner = prefix.empty? ? DefMap::PROGRAM : def_map.lookup_path(prefix, scope)
+        owner = if prefix.empty?
+                  DefMap::PROGRAM
+                elsif (resolved = DeclTypeExpr.parse(prefix, def_map, scope)) &&
+                      resolved.is_a?(ResolvedNamed) && !resolved.metaclass?
+                  resolved.id
+                else
+                  def_map.lookup_path(prefix, scope)
+                end
         return nil unless owner
         resolve_constant_in(def_map, owner, name, node_loader, host)
       else

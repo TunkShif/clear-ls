@@ -5642,3 +5642,98 @@ describe "DefMapBuilder stdout capture" do
     buf2.to_s.lines.should eq ["inc:C", "call:\"world\"", "inline:ok", "fin:done"]
   end
 end
+
+describe "DefMapBuilder generic hook type parameters" do
+  it "resolves instantiated module and superclass type params (including T::Nested and T::CONST) and invalidates cache on change" do
+    base_defs = <<-CR
+      class Int64; end
+      class Bool; end
+      class Float64; end
+      class User
+        alias PK = Int64
+        TABLE = "users"
+        class Meta; end
+        def valid?; true; end
+      end
+      class Post
+        alias PK = Int64
+        TABLE = "posts"
+        class Meta; end
+      end
+      module Queryable(T)
+        macro included
+          def self.find(id : {{ T::PK }}) : {{ T }}
+            raise ""
+          end
+          def table_name
+            {{ T::TABLE }}
+          end
+          {% if T.has_method?(:valid?) %}
+            def checked_first : {{ T }}
+              raise ""
+            end
+          {% end %}
+        end
+      end
+      module Outer(X)
+      end
+      module Inner(Y)
+        include Outer(Y)
+        macro included
+          def trans_val : {{ X }}
+            raise ""
+          end
+        end
+      end
+      class GenBase(T)
+        macro inherited
+          def base_val : {{ T }}
+            raise ""
+          end
+        end
+      end
+      CR
+
+    src1 = "#{base_defs}\n" + <<-CR
+      class UserQuery
+        include Queryable(User)
+      end
+      class TransUser
+        include Inner(Bool)
+      end
+      class Sub < GenBase(Float64)
+      end
+      CR
+
+    cache = ExpansionCache.new
+    map1, _, _, _ = build_in_memory({"/proj/main.cr" => src1}, ["/proj/main.cr"], cache: cache)
+    map1.stats.failed.should eq 0
+    uq1 = map1.lookup_path("UserQuery").not_nil!
+    map1.lookup_member(uq1, "self.find").size.should eq 1
+    map1.lookup_member(uq1, "table_name").size.should eq 1
+    map1.lookup_member(uq1, "checked_first").size.should eq 1
+
+    tu = map1.lookup_path("TransUser").not_nil!
+    map1.lookup_member(tu, "trans_val").size.should eq 1
+    sub = map1.lookup_path("Sub").not_nil!
+    map1.lookup_member(sub, "base_val").size.should eq 1
+
+    # Changing `include Queryable(User)` to `include Queryable(Post)` must invalidate
+    # the cached `included` hook expansion via PathRead on `T`.
+    src2 = "#{base_defs}\n" + <<-CR
+      class UserQuery
+        include Queryable(Post)
+      end
+      class TransUser
+        include Inner(Bool)
+      end
+      class Sub < GenBase(Float64)
+      end
+      CR
+    map2, _, _, _ = build_in_memory({"/proj/main.cr" => src2}, ["/proj/main.cr"], cache: cache)
+    map2.stats.failed.should eq 0
+    uq2 = map2.lookup_path("UserQuery").not_nil!
+    map2.lookup_member(uq2, "self.find").size.should eq 1
+    map2.lookup_member(uq2, "checked_first").should be_empty
+  end
+end
