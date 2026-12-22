@@ -124,9 +124,8 @@ changing it. Grammar quirks are in
   return/yield types may leave.
 - `yield *xs` needed its own lowering: without a `Splat` node the yield
   types were unknown (the argument list is not always an `argument_list`).
-  A block's `|*args|` binding collects a tuple of the block's arguments;
-  `splat_binding?` reads the `*` before the name because the HIR keeps no
-  flag for it.
+  A block's `|*args|` binding collects a tuple of the block's arguments
+  (marked by `HIR::Binding#splat?`).
 
 ## Editors and LSP tests
 

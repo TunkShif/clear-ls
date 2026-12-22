@@ -219,7 +219,7 @@ module ClearLS::HIR
         if c.kind.named_expr?
           key = c.field(Syntax::Field::Name)
           value = c.named_children.find { |x| x != key }
-          name = key.try { |k| k.kind.string_node? ? k.named_children.join(&.text) : k.text } || "?"
+          name = key.try { |k| k.kind.string_node? ? Syntax::Literals.string_value(k) : k.text } || "?"
           names << {name, value ? lower(value) : add(ExprKind::Missing, c.range)}
         elsif c.kind.splat?
           # `[*xs, 1]`, `{*t, 1}` (grammar `clear-ls` B1).
@@ -316,7 +316,16 @@ module ClearLS::HIR
       else
         lower_interpolations(node, kids)
       end
-      text = node.kind.integer? || node.kind.float_node? || node.kind.pseudo_constant? ? node.text : nil
+      text = case node.kind
+             when .integer?, .float_node?, .pseudo_constant?
+               node.text
+             when .symbol_node?
+               Syntax::Literals.symbol_value(node)
+             when .string_node?
+               kids.empty? ? Syntax::Literals.string_value(node) : nil
+             else
+               nil
+             end
       add(ExprKind::Literal, node.range, syntax: node.kind, text: text, children: kids)
     end
 
@@ -451,7 +460,7 @@ module ClearLS::HIR
           if a.kind.named_expr?
             value = a.named_children.find { |c| c != a.field(Syntax::Field::Name) }
             key = a.field(Syntax::Field::Name)
-            key_text = key.try { |k| k.kind.string_node? ? k.named_children.join(&.text) : k.text } || "?"
+            key_text = key.try { |k| k.kind.string_node? ? Syntax::Literals.string_value(k) : k.text } || "?"
             named << {key_text, value ? lower(value) : add(ExprKind::Missing, a.range)}
           elsif a.kind.block_argument?
             block = lower_block_argument(a)
@@ -637,14 +646,17 @@ module ClearLS::HIR
         next unless name_node
         text = name_node.text
         bkind = p.kind.block_param? ? BindingKind::BlockParam : kind
+        flags = BindingFlags::None
+        flags |= BindingFlags::Splat if p.kind.splat_param?
+        flags |= BindingFlags::DoubleSplat if p.kind.double_splat_param?
         if text.starts_with?("@@") || text.starts_with?('@')
           # `def initialize(@x)` also binds local `x`.
           prefix = text.starts_with?("@@") ? 2 : 1
           local = text[prefix..]
           range = TextRange.new(name_node.start_byte + prefix, name_node.end_byte)
-          declare(local, bkind, p.range, range, p.field_text(Syntax::Field::Type)) unless local.empty?
+          declare(local, bkind, p.range, range, p.field_text(Syntax::Field::Type), flags | BindingFlags::IvarParam) unless local.empty?
         else
-          declare(text, bkind, p.range, name_node.range, p.field_text(Syntax::Field::Type))
+          declare(text, bkind, p.range, name_node.range, p.field_text(Syntax::Field::Type), flags)
         end
       end
       defaults
@@ -674,9 +686,9 @@ module ClearLS::HIR
     end
 
     # Declares in the current scope (block params and block-local assigns).
-    private def declare(name : String, kind : BindingKind, decl : TextRange, name_range : TextRange, restriction : String?) : BindingId
+    private def declare(name : String, kind : BindingKind, decl : TextRange, name_range : TextRange, restriction : String?, flags = BindingFlags::None) : BindingId
       id = BindingId.new(@bindings.size)
-      b = Binding.new(id, name, kind, @scope, decl, name_range, restriction)
+      b = Binding.new(id, name, kind, @scope, decl, name_range, restriction, flags)
       b.references << Reference.new(name_range, RefKind::Decl)
       @bindings << b
       @scopes[@scope.value].bindings[name] = id

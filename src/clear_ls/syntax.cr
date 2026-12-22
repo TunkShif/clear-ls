@@ -1,4 +1,5 @@
 require "./syntax/grammar"
+require "./syntax/literals"
 require "./syntax/node"
 require "./syntax/scan"
 require "./syntax/tree"

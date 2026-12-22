@@ -353,7 +353,6 @@ module ClearLS::Types
       @jump_values.clear
       @enter_block.clear
       @reentries.clear
-      @param_texts.clear
       @yields_cache.clear
       @overridden_below.clear
       @with_yield.clear
@@ -494,11 +493,10 @@ module ClearLS::Types
              end
         # Splats: the call's tuple / named tuple when summarised for a
         # call; otherwise unknown sizes (`Tuple`, `NamedTuple`).
-        decl = param_decl_text(b)
         given_known = given && !@table.unknown?(given)
-        if decl.starts_with?("**")
+        if b.double_splat?
           ty = given_known ? given.not_nil! : (@table.named?("NamedTuple") || @table.unknown)
-        elsif decl.starts_with?('*')
+        elsif b.splat?
           ty = given_known ? given.not_nil! : (@table.named?("Tuple") || @table.unknown)
         elsif b.kind.block_param?
           ty = block_param_type(r, ty)
@@ -523,13 +521,6 @@ module ClearLS::Types
       declared
     end
 
-    private def param_decl_text(b : HIR::Binding) : String
-      @body.exprs.empty? ? "" : (@param_texts[b.id]? || "")
-    end
-
-    @param_texts = {} of HIR::BindingId => String
-
-    # Param texts from the source (splat markers are not in HIR).
     @source : String? = nil
     # Tree the body was lowered from, when the caller has it; the call CST
     # node a macro expansion needs is found in it by range.
@@ -537,10 +528,6 @@ module ClearLS::Types
 
     def with_source(text : String) : self
       @source = text
-      @body.bindings.each do |b|
-        next unless b.kind.param? || b.kind.block_param?
-        @param_texts[b.id] = text.byte_slice(b.decl_range.start, b.decl_range.size)
-      end
       self
     end
 
@@ -2007,12 +1994,11 @@ module ClearLS::Types
       end
     end
 
-    # `:foo` / `:"foo="` as written.
+    # `:foo` / `:"foo="` as cooked during HIR lowering.
     private def symbol_text(id : HIR::ExprId) : String?
       e = @body.expr(id)
       return nil unless e.kind.literal? && e.syntax.symbol_node?
-      src = @source || return nil
-      src.byte_slice(e.range.start, e.range.size).lchop(':').strip('"')
+      e.text
     end
 
     # Members of *t* that respond (truthy) / don't respond to *name*; nil
@@ -2103,12 +2089,13 @@ module ClearLS::Types
       if e.syntax.implicit_object_call?
         @implicit_args[id] = param_types[0]? || @table.unknown
       end
-      splat_at = args.index { |b| splat_binding?(b) }
+      splat_at = args.index { |b| @body.binding(b).splat? }
       args.each_with_index do |b, i|
-        r = @body.binding(b).restriction
+        binding = @body.binding(b)
+        r = binding.restriction
         assign(b, if r
           parse_type(r)
-        elsif splat_binding?(b)
+        elsif binding.splat?
           # `|*args|` collects the arguments up to the bindings after it
           # (`|*a, b|`: `a` stops before `b`, which takes the last one).
           stop = param_types.size - (args.size - i - 1)
@@ -2121,14 +2108,6 @@ module ClearLS::Types
           param_types[i]? || @table.unknown
         end)
       end
-    end
-
-    # `|*args|`: the binding collects the block's arguments; its name is
-    # right after the `*` (the HIR keeps no flag for it).
-    private def splat_binding?(b : HIR::BindingId) : Bool
-      src = @source || return false
-      start = @body.binding(b).name_range.start
-      start > 0 && src.byte_at(start - 1) == '*'.ord
     end
 
     private def k_in_scope?(b : HIR::BindingId, scope : HIR::ScopeId) : Bool
@@ -2633,8 +2612,7 @@ module ClearLS::Types
         # `nt[:x]` / `nt["x"]` with a literal key.
         if name.in?("[]", "[]?") && e.children.size == 1
           arg = @body.expr(e.children[0])
-          if arg.kind.literal? && (arg.syntax.symbol_node? || arg.syntax.string_node?) && (src = @source)
-            key = src.byte_slice(arg.range.start, arg.range.size).lchop(':').strip('"')
+          if arg.kind.literal? && (arg.syntax.symbol_node? || arg.syntax.string_node?) && (key = arg.text)
             if i = t.names.index(key)
               return t.args[i]
             end

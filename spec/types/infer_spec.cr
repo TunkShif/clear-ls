@@ -2068,4 +2068,36 @@ describe "Types::Infer heredocs" do
       CR
     type_of_local(r, "x").should eq "Int32"
   end
+
+  it "preserves block splats with whitespace, annotated def splats, and cooked symbol/string keys" do
+    r = infer(<<-CR, 1)
+      def two(&)
+        yield 1, "hi"
+      end
+
+      def check
+        two do |* args|
+          a = args
+        end
+        nt = {"a\\"b": 1, x: "ok"}
+        b = nt[:"a\\"b"]
+        c = nt[%(x)]
+        {b, c}
+      end
+      CR
+    type_of_local(r, "a").should eq "Tuple(Int32, String)"
+    type_of_local(r, "b").should eq "Int32"
+    type_of_local(r, "c").should eq "String"
+
+    r2 = infer(<<-CR, 0)
+      annotation Ann; end
+
+      def variadic(@[Ann] *args, @[Ann] **opts)
+        a = args
+        b = opts
+      end
+      CR
+    type_of_local(r2, "a").should eq "Tuple"
+    type_of_local(r2, "b").should eq "NamedTuple"
+  end
 end

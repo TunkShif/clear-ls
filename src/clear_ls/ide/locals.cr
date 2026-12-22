@@ -156,10 +156,7 @@ module ClearLS::IDE
       # renaming it would rename the ivar. Expand the param instead so the
       # ivar is kept: `@x` → `@x` with a local alias is not expressible, so
       # refuse unless only the local is affected.
-      decl = b.references.find(&.kind.decl?)
-      if decl && ivar_param?(decl.range)
-        return nil
-      end
+      return nil if b.ivar_param?
       edits
     end
 
@@ -171,9 +168,5 @@ module ClearLS::IDE
       extend false for fun if in include instance_sizeof is_a? lib macro module next nil nil? of
       offsetof out pointerof private protected require rescue responds_to? return select self sizeof
       struct super then true type typeof uninitialized union unless until verbatim when while with yield)
-
-    private def ivar_param?(range : TextRange) : Bool
-      range.start > 0 && @state.text.byte_at(range.start - 1) == '@'.ord
-    end
   end
 end

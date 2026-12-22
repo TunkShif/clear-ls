@@ -63,6 +63,8 @@ describe IDE::Locals do
   it "rejects invalid new names and ivar-backed params" do
     l, s = locals("def initialize(@name)\n  name\nend")
     l.rename(at(s, "name", nth: 1), "other").should be_nil
+    lc, sc = locals("def initialize(@@count)\n  count\nend")
+    lc.rename(at(sc, "count", nth: 1), "other").should be_nil
     l2, s2 = locals("def m(a)\n  a\nend")
     l2.rename(at(s2, "a", nth: 1), "Bad").should be_nil
     l2.rename(at(s2, "a", nth: 1), "end").should be_nil

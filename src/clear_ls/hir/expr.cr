@@ -19,6 +19,13 @@ module ClearLS::HIR
     MacroVar   # `{% for x in ... %}` (not yet produced)
   end
 
+  @[Flags]
+  enum BindingFlags : UInt8
+    Splat
+    DoubleSplat
+    IvarParam
+  end
+
   # A named local slot.
   #
   # `@x` params bind both the ivar (handled by the item tree) and a local
@@ -33,11 +40,24 @@ module ClearLS::HIR
     # Just the name token.
     getter name_range : TextRange
     getter restriction : String?
+    getter flags : BindingFlags
     # Every place this binding is read or (re)assigned, including the
     # declaration itself.
     getter references = [] of Reference
 
-    def initialize(@id, @name, @kind, @scope, @decl_range, @name_range, @restriction)
+    def initialize(@id, @name, @kind, @scope, @decl_range, @name_range, @restriction, @flags = BindingFlags::None)
+    end
+
+    def splat? : Bool
+      @flags.splat?
+    end
+
+    def double_splat? : Bool
+      @flags.double_splat?
+    end
+
+    def ivar_param? : Bool
+      @flags.ivar_param?
     end
   end
 
