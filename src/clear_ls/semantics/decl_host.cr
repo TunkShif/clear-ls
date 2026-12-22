@@ -271,7 +271,6 @@ module ClearLS::Semantics
     getter? metaclass : Bool
     getter type_args : Array(Macros::TypeRef)?
     @host : DeclHost
-    @ann_parser : Syntax::Parser? = nil
 
     def initialize(@def_map : DefMap, @id : TypeId, @metaclass : Bool, @host : DeclHost, @type_args : Array(Macros::TypeRef)? = nil)
     end
@@ -429,8 +428,7 @@ module ClearLS::Semantics
       when "annotation"
         t = type_arg(args.first?)
         return nil unless t && t.type_args.nil?
-        parser = (@ann_parser ||= Syntax::Parser.new)
-        nodes = DeclTypeRef.annotation_nodes(@def_map, @id, t.id, parser)
+        nodes = DeclTypeRef.annotation_nodes(@def_map, @id, t.id)
         record(host, "annotation", @def_map[t.id].full_name, DeclTypeRef.digest_annotation_opt(@def_map, @id, t.id, nodes.first?))
         (a = nodes.first?) ? Macros::NodeV.new(a, "Annotation") : Macros::NilV.new
       when "annotations"
@@ -439,8 +437,7 @@ module ClearLS::Semantics
                      return nil unless t && t.type_args.nil?
                      t.id
                    end
-        parser = (@ann_parser ||= Syntax::Parser.new)
-        nodes = DeclTypeRef.annotation_nodes(@def_map, @id, match_id, parser)
+        nodes = DeclTypeRef.annotation_nodes(@def_map, @id, match_id)
         record(host, "annotations", match_id.try { |id| @def_map[id].full_name }, DeclTypeRef.digest_annotations(@def_map, @id, match_id, nodes))
         Macros::ArrV.new(nodes.map { |a| Macros::NodeV.new(a, "Annotation").as(V) })
       else
@@ -760,22 +757,17 @@ module ClearLS::Semantics
       def_map : DefMap,
       id : TypeId,
       match_id : TypeId?,
-      parser : Syntax::Parser,
     ) : Array(Syntax::Node)
       nodes = [] of Syntax::Node
       def_map[id].sites.each do |site|
         site.item.annotations.each do |text|
-          tree = parser.parse("@[#{text}]")
-          ann = tree.root.named_children.find(&.kind.annotation_node?) || next
-          nodes << ann if match_id.nil? || annotation_matches?(def_map, id, ann, match_id)
+          entry = Syntax::AnnotationCache.get(text) || next
+          if match_id.nil? || ((name = entry.const_name) && DeclHost.resolve_type(def_map, name, id) == match_id)
+            nodes << entry.node
+          end
         end
       end
       nodes
-    end
-
-    private def self.annotation_matches?(def_map : DefMap, scope : TypeId, ann : Syntax::Node, match_id : TypeId) : Bool
-      c = ann.named_children.find(&.kind.constant?) || return false
-      DeclHost.resolve_type(def_map, c.text, scope) == match_id
     end
 
     # -- deterministic digests for `TypeMetaRead` validation --
@@ -956,13 +948,13 @@ module ClearLS::Semantics
         ann_name = arg || return nil
         match_id = DeclHost.type_id_by_full_name(def_map, ann_name)
         return nil unless match_id
-        nodes = annotation_nodes(def_map, type_id, match_id, Syntax::Parser.new)
+        nodes = annotation_nodes(def_map, type_id, match_id)
         digest_annotation_opt(def_map, type_id, match_id, nodes.first?)
       when "annotations"
         match_id = if a = arg
                      DeclHost.type_id_by_full_name(def_map, a) || return nil
                    end
-        nodes = annotation_nodes(def_map, type_id, match_id, Syntax::Parser.new)
+        nodes = annotation_nodes(def_map, type_id, match_id)
         digest_annotations(def_map, type_id, match_id, nodes)
       else
         nil

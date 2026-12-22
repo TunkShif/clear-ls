@@ -23,7 +23,6 @@ module ClearLS
       alias TId = Types::TyId
 
       protected getter ty : TId
-      @ann_parser : Syntax::Parser? = nil
 
       # *node_loader* loads the CST node for a site (defs, constants):
       # `Typing#def_node` in the server, a test loader in specs.
@@ -590,21 +589,20 @@ module ClearLS
 
       private def annotation_nodes(match : MacroTypeRef? = nil) : Array(Syntax::Node)
         i = info || return [] of Syntax::Node
-        parser = (@ann_parser ||= Syntax::Parser.new)
         nodes = [] of Syntax::Node
         i.sites.each do |site|
           site.item.annotations.each do |text|
-            tree = parser.parse("@[#{text}]")
-            ann = tree.root.named_children.find(&.kind.annotation_node?) || next
-            nodes << ann if match.nil? || annotation_matches?(ann, match)
+            entry = Syntax::AnnotationCache.get(text) || next
+            if match.nil? || ((name = entry.const_name) && annotation_matches?(name, match))
+              nodes << entry.node
+            end
           end
         end
         nodes
       end
 
-      private def annotation_matches?(ann : Syntax::Node, match : MacroTypeRef) : Bool
-        c = ann.named_children.find(&.kind.constant?) || return false
-        resolved = MacroTypeRef.resolve(@table, @def_map, @node_loader, c.text, @ty)
+      private def annotation_matches?(name : String, match : MacroTypeRef) : Bool
+        resolved = MacroTypeRef.resolve(@table, @def_map, @node_loader, name, @ty)
         resolved.is_a?(MacroTypeRef) && resolved == match
       end
 

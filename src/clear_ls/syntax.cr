@@ -1,3 +1,4 @@
+require "./syntax/annotation_cache"
 require "./syntax/grammar"
 require "./syntax/literals"
 require "./syntax/node"
