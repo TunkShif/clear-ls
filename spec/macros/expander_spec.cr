@@ -545,8 +545,27 @@ describe "Macros::Expander failures" do
     expect_failure m("{{run(\"x\")}}"), "m", "unsupported top-level macro method"
   end
 
-  it "fails on yield with arguments" do
-    expect_failure m("{{yield(1)}}"), "m { }", "yield"
+  it "supports yield with arguments substituting block params" do
+    MacroSpec.expand!(m("{{yield 42}}"), "m { |n| {{ n }} + 1 }").strip.should eq "begin\n42 + 1 end"
+  end
+
+  it "parses type expressions with parse_type" do
+    MacroSpec.expand!(m(%( {{ parse_type("Int32 | String").class_name }}:{{ parse_type("Array(Int32)").class_name }} )), "m").strip
+      .should eq %("Union":"Generic")
+  end
+
+  it "expands unescaped {{ }} inside strings within escaped macro directives" do
+    src = <<-CR
+      macro define_adder(suffix)
+        macro add_{{ suffix.id }}(name)
+          \\{% puts "@escaped_{{ suffix.id }} \#{name.id}" %}
+          def cf_{{ suffix.id }}_\\{{ name.id }}; end
+        end
+      end
+      CR
+    out = MacroSpec.expand!(src, "define_adder(gen)")
+    out.should contain(%( {% puts "@escaped_gen \#{name.id}" %}).strip)
+    out.should contain("def cf_gen_{{ name.id }}; end")
   end
 
   it "fails on unknown identifiers" do

@@ -307,7 +307,8 @@ describe DeclHost do
       macro inspect_box
         full={{@type.name}}
         bare={{@type.name(generic_args: false)}}
-        vars={{@type.type_vars.map(&.name).join(",")}}
+        vars={{@type.type_vars.map(&.stringify).join(",")}}
+        vars_cls={{@type.type_vars.first.class_name}}
         is_s={{@type.struct?}}
         is_g={{@type.generic?}}
         is_p={{@type.private?}}
@@ -319,6 +320,7 @@ describe DeclHost do
     box_out.should contain("full=Box(T, U)")
     box_out.should contain("bare=Box")
     box_out.should contain(%(vars="T,U"))
+    box_out.should contain(%(vars_cls="MacroId"))
     box_out.should contain("is_s=true")
     box_out.should contain("is_g=true")
     box_out.should contain("is_p=true")

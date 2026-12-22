@@ -337,7 +337,7 @@ module ClearLS::Semantics
         else
           params = @def_map[@id].type_params
           record(host, "type_vars", nil, DeclTypeRef.digest_strings(@def_map, @id, "type_vars", params))
-          Macros::ArrV.new(params.map { |p| Macros::TypeNodeV.new(ParamTypeRef.new(p)).as(V) })
+          Macros::ArrV.new(params.map { |p| Macros::MacroIdV.new(p).as(V) })
         end
       when "instance"
         if @type_args

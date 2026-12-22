@@ -120,6 +120,7 @@ class BuiltinUser
   property! lazy : String
 end
 
+# cls-decl: M:BookPoint.new <missing>  compiler synthesizes .new from initialize; clear-ls synthesizes constructors in Types::Infer
 record BookPoint, x : Int32, y : Int32
 
 class ShadowGetter

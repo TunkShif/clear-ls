@@ -858,8 +858,9 @@ module ClearLS::Macros
         true
       end
 
+      eval_embedded = !node.kind.macro_expression?
       if splices.empty?
-        write_verbatim_escaped(node.text, node.range)
+        write_verbatim_escaped(node.text, node.range, eval_embedded: eval_embedded)
         return
       end
 
@@ -872,7 +873,7 @@ module ClearLS::Macros
         s_end = clamp_byte(s.end_byte.to_i - base, limit)
         next if s_start < pos
         if s_start > pos
-          write_verbatim_escaped(text.byte_slice(pos, s_start - pos), node.range)
+          write_verbatim_escaped(text.byte_slice(pos, s_start - pos), node.range, eval_embedded: eval_embedded)
         end
         if s.kind.macro_expression?
           emit_expression(s)
@@ -882,14 +883,95 @@ module ClearLS::Macros
         pos = s_end
       end
       if pos < limit
-        write_verbatim_escaped(text.byte_slice(pos, limit - pos), node.range)
+        write_verbatim_escaped(text.byte_slice(pos, limit - pos), node.range, eval_embedded: eval_embedded)
       end
     end
 
-    # Emits escaped macro node source: keeps text verbatim but removes `\`
-    # immediately before `{{`/`{%` inside it.
-    private def write_verbatim_escaped(text : String, range : TextRange? = nil) : Nil
-      write(text.gsub(/\\(?=\{\{|\{%)/, ""), SpanKind::MacroDef, @macro_file, range)
+    # Emits escaped macro node source: keeps text verbatim (removing `\`
+    # immediately before `{{`/`{%`), and when *eval_embedded* is true (inside
+    # escaped `\{% ... %}`), evaluates any unescaped `{{ ... }}` embedded inside
+    # string/literal content (Tree-sitter keeps `{{ ... }}` inside a string
+    # literal as `literal_content` rather than a `macro_expression`, whereas
+    # Crystal's outer macro lexer still expands it).
+    private def write_verbatim_escaped(text : String, range : TextRange? = nil, *, eval_embedded : Bool = false) : Nil
+      unless eval_embedded && text.includes?("{{")
+        write(text.gsub(/\\(?=\{\{|\{%)/, ""), SpanKind::MacroDef, @macro_file, range)
+        return
+      end
+
+      bytes = text.bytesize
+      i = 0
+      seg_start = 0
+      while i < bytes
+        if text.byte_at(i) == '\\'.ord && i + 2 < bytes &&
+           text.byte_at(i + 1) == '{'.ord &&
+           (text.byte_at(i + 2) == '{'.ord || text.byte_at(i + 2) == '%'.ord)
+          if i > seg_start
+            write(text.byte_slice(seg_start, i - seg_start), SpanKind::MacroDef, @macro_file, range)
+          end
+          seg_start = i + 1
+          i += 3
+        elsif i + 1 < bytes && text.byte_at(i) == '{'.ord && text.byte_at(i + 1) == '{'.ord
+          if close = find_escaped_macro_expr_end(text, i + 2)
+            if i > seg_start
+              write(text.byte_slice(seg_start, i - seg_start), SpanKind::MacroDef, @macro_file, range)
+            end
+            inner_src = text.byte_slice(i + 2, close - (i + 2))
+            inner_tree = Syntax::Parser.new.parse(inner_src)
+            if !inner_tree.root.has_error? && (expr = inner_tree.root.named_children.find { |c| !c.kind.comment? })
+              emit_value(eval(expr))
+            else
+              write(text.byte_slice(i, close + 2 - i), SpanKind::MacroDef, @macro_file, range)
+            end
+            i = close + 2
+            seg_start = i
+          else
+            i += 2
+          end
+        else
+          i += 1
+        end
+      end
+      if seg_start < bytes
+        write(text.byte_slice(seg_start, bytes - seg_start), SpanKind::MacroDef, @macro_file, range)
+      end
+    end
+
+    # Finds the byte offset of the closing `}}` for an embedded `{{ ... }}`
+    # starting at *start* (right after `{{`), skipping quoted strings and
+    # nested `{ ... }` pairs.
+    private def find_escaped_macro_expr_end(text : String, start : Int32) : Int32?
+      bytes = text.bytesize
+      i = start
+      depth = 0
+      in_quote : UInt8? = nil
+      while i < bytes
+        b = text.byte_at(i)
+        if q = in_quote
+          if b == '\\'.ord
+            i += 2
+            next
+          elsif b == q
+            in_quote = nil
+          end
+          i += 1
+        elsif b == '"'.ord || b == '\''.ord
+          in_quote = b
+          i += 1
+        elsif b == '{'.ord
+          depth += 1
+          i += 1
+        elsif b == '}'.ord
+          if depth == 0 && i + 1 < bytes && text.byte_at(i + 1) == '}'.ord
+            return i
+          end
+          depth -= 1 if depth > 0
+          i += 1
+        else
+          i += 1
+        end
+      end
+      nil
     end
 
     private def emit_content(node : Syntax::Node, strip_backslash : Bool = false) : Nil
@@ -1319,19 +1401,82 @@ module ClearLS::Macros
       end
     end
 
-    private def emit_yield(node : Syntax::Node) : Nil
-      unless node.named_children.empty?
-        fail!("can't use `yield` with arguments in a macro", node)
-      end
-      if block = @call_block
-        if body = block.body
-          yr = block.yield_range || body.range
-          slice = yr == body.range ? body.text : body.tree.text.byte_slice(yr.start, yr.size)
-          write("begin\n", SpanKind::MacroDef, @macro_file, node.range)
-          write(slice, SpanKind::Exact, @call_file, yr, from_yield: true)
-          write(" end", SpanKind::MacroDef, @macro_file, node.range)
+    private def yield_arg_nodes(node : Syntax::Node) : Array(Syntax::Node)
+      out = [] of Syntax::Node
+      node.named_children.each do |c|
+        next if c.kind.comment?
+        if c.kind.argument_list?
+          c.named_children.each { |a| out << a unless a.kind.comment? }
+        else
+          out << c
         end
       end
+      out
+    end
+
+    private def emit_yield(node : Syntax::Node) : Nil
+      block = @call_block || return
+      body = block.body || return
+      arg_nodes = yield_arg_nodes(node)
+
+      block_vars = {} of String => Value
+      arg_nodes.each_with_index do |arg_node, i|
+        val = eval(arg_node)
+        if param = block.params[i]?
+          block_vars[param] = val
+        end
+      end
+
+      yr = block.yield_range || body.range
+      slice = yr == body.range ? body.text : body.tree.text.byte_slice(yr.start, yr.size)
+
+      if block_vars.empty?
+        write("begin\n", SpanKind::MacroDef, @macro_file, node.range)
+        write(slice, SpanKind::Exact, @call_file, yr, from_yield: true)
+        write(" end", SpanKind::MacroDef, @macro_file, node.range)
+        return
+      end
+
+      # Mirror Crystal's ReplaceBlockVarsTransformer: replace `{{ var }}`
+      # macro expressions whose inner node is a bound block parameter.
+      replacements = [] of {Int32, Int32, Value}
+      base = yr.start.to_i
+      limit = slice.bytesize
+      body.walk do |c|
+        if c.kind.macro_expression?
+          inners = c.named_children.reject(&.kind.comment?)
+          if inners.size == 1 && inners[0].kind.identifier?
+            if val = block_vars[inners[0].text]?
+              s = clamp_byte(c.start_byte.to_i - base, limit)
+              e = clamp_byte(c.end_byte.to_i - base, limit)
+              replacements << {s, e, val}
+              next false
+            end
+          end
+        end
+        true
+      end
+
+      write("begin\n", SpanKind::MacroDef, @macro_file, node.range)
+      if replacements.empty?
+        write(slice, SpanKind::Exact, @call_file, yr, from_yield: true)
+      else
+        pos = 0
+        replacements.each do |(s, e, val)|
+          next if s < pos
+          if s > pos
+            sub_r = TextRange.new((yr.start + pos).to_u32, (yr.start + s).to_u32)
+            write(slice.byte_slice(pos, s - pos), SpanKind::Exact, @call_file, sub_r, from_yield: true)
+          end
+          emit_value(val)
+          pos = e
+        end
+        if pos < limit
+          sub_r = TextRange.new((yr.start + pos).to_u32, yr.end)
+          write(slice.byte_slice(pos, limit - pos), SpanKind::Exact, @call_file, sub_r, from_yield: true)
+        end
+      end
+      write(" end", SpanKind::MacroDef, @macro_file, node.range)
     end
 
     private def emit_if(node : Syntax::Node) : Nil
@@ -1521,11 +1666,7 @@ module ClearLS::Macros
       when .if?, .unless?, .conditional?, .modifier_if?, .modifier_unless?, .elsif?
         eval_if(node)
       when .yield?
-        if node.named_children.empty?
-          eval_yield(node)
-        else
-          fail!("can't use `yield` with arguments in a macro", node)
-        end
+        eval_yield(node)
       when .begin?
         last : Value = NopV.new
         node.named_children.each do |c|
@@ -1696,9 +1837,24 @@ module ClearLS::Macros
     private def eval_yield(node : Syntax::Node) : Value
       if block = @call_block
         if body = block.body
-          last : Value = NopV.new
-          eval_children(body) { |c| last = eval(c) }
-          return last
+          arg_nodes = yield_arg_nodes(node)
+          saved = [] of {String, Value?}
+          arg_nodes.each_with_index do |arg_node, i|
+            val = eval(arg_node)
+            if param = block.params[i]?
+              saved << {param, @vars[param]?}
+              @vars[param] = val
+            end
+          end
+          begin
+            last : Value = NopV.new
+            eval_children(body) { |c| last = eval(c) }
+            return last
+          ensure
+            saved.reverse_each do |(k, prev)|
+              prev ? (@vars[k] = prev) : @vars.delete(k)
+            end
+          end
         end
       end
       NopV.new
@@ -1907,7 +2063,6 @@ module ClearLS::Macros
       "file_exists?",
       "host_flag?",
       "p!",
-      "parse_type",
       "pp!",
       "read_dir",
       "read_file",
@@ -1962,6 +2117,20 @@ module ClearLS::Macros
         b = args[1]?.try { |v| string_arg(v) }
         fail!("compare_versions expects string literals", node) unless a && b
         NumV.new(compare_versions(a, b, node).to_i64)
+      when "parse_type"
+        fail!("wrong number of arguments for 'parse_type' (given #{args.size}, expected 1)", node) unless args.size == 1
+        arg = args[0]
+        fail!("argument to parse_type must be a StringLiteral, not #{arg.class_desc}", node) unless arg.is_a?(StrV)
+        type_str = arg.value
+        fail!("argument to parse_type cannot be an empty value", node) if type_str.blank?
+        parsed = Syntax::Parser.new.parse("__x : #{type_str}")
+        if parsed.root.has_error?
+          fail!("invalid type in parse_type: #{type_str}", node)
+        end
+        decl = parsed.root.named_children.find(&.kind.type_declaration?)
+        type_node = decl.try(&.field(Syntax::Field::Type))
+        fail!("invalid type in parse_type: #{type_str}", node) unless type_node
+        convert(type_node)
       else
         if UNSUPPORTED_TOP_LEVEL.includes?(name)
           fail!("unsupported top-level macro method #{name}", node)

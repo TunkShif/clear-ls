@@ -2705,6 +2705,13 @@ module ClearLS::Semantics
         return def_map.expansions.node_at(exp_ref[0], exp_ref[1])
       end
       return nil if site.item.origin.compiler?
+      # Range-only parses drop preceding annotations. Load from the full file
+      # tree when the item carries annotations so `Def#annotation` sees them.
+      if (site.item.kind.def? || site.item.kind.macro?) && !site.item.annotations.empty?
+        if full = full_file_node(site.file, site.item.range)
+          return full
+        end
+      end
       parse_node_at(site.file, site.item.range)
     end
 
