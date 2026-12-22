@@ -63,7 +63,6 @@ module ClearLS::Items
     @macro_calls = [] of MacroCall
     @inline_macros = [] of InlineMacro
     @order_stack = [0_u32]
-    @parser : Syntax::Parser? = nil
     @fragment_owner : ItemKind? = nil
 
     def initialize(@tree : Syntax::Tree, @fragment_owner : ItemKind? = nil)
@@ -938,23 +937,20 @@ module ClearLS::Items
       pieces << current unless current.empty?
 
       if pieces.size > 1
-        separate = pieces.map { |p| parser.parse_ranges(@tree.text, p, @tree.line_index) }
-        has_err = begin
-          separate.any?(&.has_error?)
-        ensure
-          separate.each(&.dispose)
+        has_err = pieces.any? do |p|
+          Syntax::Parser.with_ranges(@tree.text, p, @tree.line_index, &.has_error?)
         end
         if has_err
-          joined = parser.parse_ranges(@tree.text, pieces.flatten, @tree.line_index)
-          begin
-            unless joined.has_error?
+          joined_ok = Syntax::Parser.with_ranges(@tree.text, pieces.flatten, @tree.line_index) do |joined|
+            if joined.has_error?
+              false
+            else
               lower_body(joined.root, dest, owner, vis: vis)
               lower_macro_splits(body, dest, owner, vis)
-              return
+              true
             end
-          ensure
-            joined.dispose
           end
+          return if joined_ok
         end
       end
 
@@ -998,11 +994,8 @@ module ClearLS::Items
     private def flush_macro_ranges(ranges : Array(TextRange), dest : Array(Item), owner : Item?,
                                    pending_ann : Array(String), vis : Visibility) : Array(String)
       return pending_ann if ranges.empty?
-      tree = parser.parse_ranges(@tree.text, ranges, @tree.line_index)
-      begin
+      Syntax::Parser.with_ranges(@tree.text, ranges, @tree.line_index) do |tree|
         lower_body(tree.root, dest, owner, pending_ann, vis: vis)
-      ensure
-        tree.dispose
       end
     end
 
@@ -1131,10 +1124,6 @@ module ClearLS::Items
 
     private def string_value(node : Syntax::Node) : String
       node.named_children.select(&.kind.literal_content?).join(&.text)
-    end
-
-    private def parser : Syntax::Parser
-      @parser ||= Syntax::Parser.new
     end
   end
 end

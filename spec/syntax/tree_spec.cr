@@ -296,3 +296,60 @@ describe "Syntax::Node trivia filtering" do
     err.trivia?.should be_false
   end
 end
+
+describe "Syntax::Parser pooling" do
+  it "reuses pooled parsers sequentially and hands distinct parsers to nested borrows" do
+    first_id = Syntax::Parser.borrow(&.object_id)
+    second_id = Syntax::Parser.borrow(&.object_id)
+    second_id.should eq first_id
+
+    outer_id = 0_u64
+    inner_id = 0_u64
+    Syntax::Parser.borrow do |outer|
+      outer_id = outer.object_id
+      Syntax::Parser.borrow do |inner|
+        inner_id = inner.object_id
+      end
+    end
+    outer_id.should_not eq inner_id
+    Syntax::Parser.pool_size.should be >= 2
+  end
+
+  it "disposes transient trees deterministically in with_tree and with_ranges" do
+    before = Syntax::Tree.live_count
+    kind = Syntax::Parser.with_tree("def foo; 1; end\n") do |tree|
+      Syntax::Tree.live_count.should eq before + 1
+      tree.root.named_child(0).not_nil!.kind
+    end
+    kind.should eq Kind::MethodDef
+    Syntax::Tree.live_count.should eq before
+
+    expect_raises(Exception, "boom") do
+      Syntax::Parser.with_ranges("def a; 1; end\ndef b; 2; end\n", [TextRange.new(0_u32, 13_u32)]) do |tree|
+        Syntax::Tree.live_count.should eq before + 1
+        tree.root.named_child(0).not_nil!.kind.should eq Kind::MethodDef
+        raise "boom"
+      end
+    end
+    Syntax::Tree.live_count.should eq before
+  end
+
+  it "supports concurrent parallel borrows and caps pool size" do
+    workers = 4
+    ctx = Fiber::ExecutionContext::Parallel.new("parser-pool-spec", workers)
+    done = Channel(Bool).new(workers)
+    workers.times do |w|
+      ctx.spawn do
+        ok = true
+        25.times do |i|
+          Syntax::Parser.with_tree("def f_#{w}_#{i}; #{i}; end\n") do |tree|
+            ok &&= !tree.has_error? && tree.root.named_child(0).try(&.kind.method_def?) == true
+          end
+        end
+        done.send(ok)
+      end
+    end
+    workers.times { done.receive.should be_true }
+    Syntax::Parser.pool_size.should be <= Syntax::Parser::MAX_POOL
+  end
+end

@@ -199,12 +199,7 @@ module ClearLS::Syntax
       @branch_lock.synchronize do
         branches = @branches ||= {} of UInt32 => Tree
         branches[body.start_byte] ||= begin
-          p = Parser.new
-          t = begin
-            p.parse_ranges(@text, parts.map(&.range), @line_index)
-          ensure
-            p.dispose
-          end
+          t = Parser.parse_ranges(@text, parts.map(&.range), @line_index)
           t.host = body
           t
         end
@@ -244,21 +239,99 @@ module ClearLS::Syntax
     end
   end
 
-  # Wraps a `TSParser`. Not thread-safe; use one parser per thread.
+  # Wraps a `TSParser`. Not thread-safe; use one parser per thread or check
+  # one out via `.borrow` / `.parse` / `.with_tree`.
   class Parser
+    MAX_POOL = 16
+
+    @@live_parsers = Atomic(Int64).new(0_i64)
+    @@pool = [] of Parser
+    @@pool_lock = Mutex.new
+
+    def self.live_count : Int64
+      @@live_parsers.get
+    end
+
+    def self.pool_size : Int32
+      @@pool_lock.synchronize { @@pool.size }
+    end
+
+    # Checks out a reusable `Parser` from the process-wide pool, yields it,
+    # and returns it (or disposes it if the pool is full). Thread-safe and
+    # re-entrancy-safe: concurrent or nested borrows receive distinct parsers.
+    def self.borrow(&)
+      parser = @@pool_lock.synchronize { @@pool.pop? } || new
+      begin
+        yield parser
+      ensure
+        unless parser.disposed?
+          dispose_excess = false
+          @@pool_lock.synchronize do
+            if @@pool.size < MAX_POOL
+              @@pool << parser
+            else
+              dispose_excess = true
+            end
+          end
+          parser.dispose if dispose_excess
+        end
+      end
+    end
+
+    # Parses *text* using a pooled parser; the caller owns the returned `Tree`.
+    def self.parse(text : String) : Tree
+      borrow(&.parse(text))
+    end
+
+    # Parses *ranges* of *text* using a pooled parser; the caller owns the returned `Tree`.
+    def self.parse_ranges(text : String, ranges : Array(TextRange), line_index : LineIndex = LineIndex.new(text)) : Tree
+      borrow(&.parse_ranges(text, ranges, line_index))
+    end
+
+    # Parses *text* using a pooled parser, yields the transient `Tree`, and
+    # deterministically disposes it on scope exit. The parser is returned to
+    # the pool before yielding, so nested borrows inside the block reuse it.
+    def self.with_tree(text : String, &)
+      tree = parse(text)
+      begin
+        yield tree
+      ensure
+        tree.dispose
+      end
+    end
+
+    # Like `.with_tree`, for `parse_ranges`.
+    def self.with_ranges(text : String, ranges : Array(TextRange), line_index : LineIndex = LineIndex.new(text), &)
+      tree = parse_ranges(text, ranges, line_index)
+      begin
+        yield tree
+      ensure
+        tree.dispose
+      end
+    end
+
     @raw : LibTreeSitter::TSParser*
     @disposed = false
 
     def initialize
       @raw = LibTreeSitter.ts_parser_new
       unless LibTreeSitter.ts_parser_set_language(@raw, Grammar.language)
+        LibTreeSitter.ts_parser_delete(@raw)
+        @raw = Pointer(LibTreeSitter::TSParser).null
+        @disposed = true
         raise "incompatible tree-sitter-crystal ABI #{Grammar.abi_version}"
       end
+      @@live_parsers.add(1)
+    end
+
+    def disposed? : Bool
+      @disposed
     end
 
     def dispose : Nil
       return if @disposed
       @disposed = true
+      @@live_parsers.sub(1)
       LibTreeSitter.ts_parser_delete(@raw)
       @raw = Pointer(LibTreeSitter::TSParser).null
     end
