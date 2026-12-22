@@ -1222,8 +1222,7 @@ module ClearLS::Macros
         case name
         when "target" then return convert_var_or_expr(n.field(Syntax::Field::Lhs))
         when "value"  then return node_child(recv, Syntax::Field::Rhs)
-        when "op"
-          return MacroIdV.new(n.text[/[+\-*\/%|&^]+(?==)/]? || "")
+        when "op"     then return MacroIdV.new(Converter.op_assign_operator(n))
         end
       when "Block"
         case name

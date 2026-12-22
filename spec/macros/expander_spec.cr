@@ -1891,4 +1891,40 @@ describe "Macro type hierarchy and AST node dispatch parity" do
       %({ {1, 2}, 3 }|{ {1, 2} => "ok" })
     )
   end
+
+  it "reads CST operators for op_assign and ranges and short-circuits ||= / &&=" do
+    op_src = <<-CR
+      macro op_of(expr)
+        {{ expr.op.stringify }}
+      end
+      CR
+    range_src = <<-CR
+      macro range_excl(r)
+        {{ r.excludes_end? }}
+      end
+      CR
+    MacroSpec.expand!(op_src, %(op_of(h["a+="] -= 1))).strip.should eq %("-")
+    MacroSpec.expand!(op_src, %(op_of(x <<= 2))).strip.should eq %("<<")
+    MacroSpec.expand!(op_src, %(op_of(x >>= 1))).strip.should eq %(">>")
+    MacroSpec.expand!(range_src, %(range_excl("...".."z"))).strip.should eq "false"
+    MacroSpec.expand!(range_src, %(range_excl("..."..{{ "z" }}))).strip.should eq "false"
+    MacroSpec.expand!(range_src, %(range_excl("a"..."z"))).strip.should eq "true"
+
+    exec = expand_inline(<<-CR)
+      {% begin %}
+        {% h = {"a+=" => 10} %}
+        {% h["a+="] -= 3 %}
+        {% x = 1; x <<= 3; x >>= 1 %}
+        {% a = nil; a ||= 42 %}
+        {% b = 10; b ||= (raise "boom") %}
+        {% c = nil; c &&= (raise "boom") %}
+        {% d = 5; d &&= 99 %}
+        {% r1 = ("...".."z").excludes_end? %}
+        {% r2 = ("a"..."z").excludes_end? %}
+        {{ h["a+="] }},{{ x }},{{ a }},{{ b }},{{ c }},{{ d }},{{ r1 }},{{ r2 }}
+      {% end %}
+      CR
+    exec.ok?.should be_true
+    exec.text.not_nil!.strip.should eq "7,4,42,10,nil,99,false,true"
+  end
 end

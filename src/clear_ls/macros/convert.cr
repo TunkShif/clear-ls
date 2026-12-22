@@ -76,7 +76,7 @@ module ClearLS::Macros
         to = node.field(Syntax::Field::End)
         f : Value = from ? convert(from) : NopV.new
         t : Value = to ? convert(to) : NopV.new
-        RangeV.new(f, t, node.text.includes?("..."))
+        RangeV.new(f, t, self.class.range_exclusive?(node))
       when .identifier?
         name = node.text
         is_var = @host.local?(name) || self.class.local_in_ancestors?(node, name)
@@ -515,6 +515,14 @@ module ClearLS::Macros
 
     def self.named_value(node : Syntax::Node) : Syntax::Node
       node.named_child(1) || node.named_child(0).not_nil!
+    end
+
+    def self.op_assign_operator(node : Syntax::Node) : String
+      node.named_children.find(&.kind.operator?).try(&.text.rchop('=')) || ""
+    end
+
+    def self.range_exclusive?(node : Syntax::Node) : Bool
+      node.field_text(Syntax::Field::Operator) == "..."
     end
 
     def named_key(node : Syntax::Node) : String

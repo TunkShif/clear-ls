@@ -554,7 +554,7 @@ module ClearLS::Macros
         to = node.field(Syntax::Field::End)
         f : Value = from ? convert_arg(from) : NopV.new
         t : Value = to ? convert_arg(to) : NopV.new
-        RangeV.new(f, t, node.text.includes?("..."))
+        RangeV.new(f, t, Converter.range_exclusive?(node))
       else
         convert(node)
       end
@@ -1368,7 +1368,7 @@ module ClearLS::Macros
         to = node.field(Syntax::Field::End)
         f : Value = from ? eval(from) : NopV.new
         t : Value = to ? eval(to) : NopV.new
-        RangeV.new(f, t, node.text.includes?("..."))
+        RangeV.new(f, t, Converter.range_exclusive?(node))
       when .identifier?
         name = node.text
         @vars[name]? || eval_top_level(name, [] of Value, node)
@@ -1665,12 +1665,25 @@ module ClearLS::Macros
     private def eval_op_assign(node : Syntax::Node) : Value
       lhs = node.field(Syntax::Field::Lhs).not_nil!
       rhs_node = node.field(Syntax::Field::Rhs).not_nil!
+      op_text = Converter.op_assign_operator(node)
       current = eval(lhs)
-      rhs = eval(rhs_node)
-      op_text = node.text[/[+\-*\/%|&^]+(?==)/]? || "+"
-      value = interpret(current, op_text, [rhs], nil, nil, node)
-      assign_to(lhs, value, node)
-      value
+      case op_text
+      when "||"
+        return current if current.truthy?
+        value = eval(rhs_node)
+        assign_to(lhs, value, node)
+        value
+      when "&&"
+        return current unless current.truthy?
+        value = eval(rhs_node)
+        assign_to(lhs, value, node)
+        value
+      else
+        rhs = eval(rhs_node)
+        value = interpret(current, op_text, [rhs], nil, nil, node)
+        assign_to(lhs, value, node)
+        value
+      end
     end
 
     private def index_call_op(node : Syntax::Node) : String
