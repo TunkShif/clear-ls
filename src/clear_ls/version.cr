@@ -1,3 +1,3 @@
 module ClearLS
-  VERSION = "0.28.6"
+  VERSION = "0.29.0"
 end

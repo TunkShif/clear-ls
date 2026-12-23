@@ -188,7 +188,7 @@ macro-parity: bin/probes/macro_eval_batch bin/probes/macro_book_probe
 # Copies each fixture project to a temp dir and drives the release binary
 # from headless Neovim; prints results for review (no assertions).
 NVIM ?= nvim
-NVIM_CHECKS ?= smoke calls chains compiler workspace cache editing snippets multiroot navigation annotations ffi facts factbodies macros constants constructors macrocalls recovery progress typeparams metaclass heredocs entries
+NVIM_CHECKS ?= smoke calls chains compiler workspace cache editing snippets multiroot navigation annotations ffi facts factbodies macros constants constructors macrocalls defmacros recovery progress typeparams metaclass heredocs entries
 
 nvim-check: release
 	@for c in $(NVIM_CHECKS); do echo "== $$c"; tools/nvim/run.sh $$c || exit 1; done

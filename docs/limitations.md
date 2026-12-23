@@ -4,12 +4,16 @@
   compiler reads from disk.
 - References, rename and call/type hierarchy stay within the project that
   the request starts from.
-- A macro call used as a value (`Slice[1, 2]`, `pp!`) is evaluated lazily on
-  demand during type inference (best-effort). Reflection sees the whole
-  program rather than what was declared so far, with no "defined before"
-  check. Macros needing `@def`, `@type.instance_vars`, `@type.class_vars`,
-  `run`/`env`/`system`/`read_file`, or unsupported evaluator methods stay
-  untyped.
+- A macro call used as a value (`Slice[1, 2]`, `pp!`) and inline macro
+  templates inside summarized `def` bodies (`{% begin %}`, `{{ @type }}`,
+  `{% for %}`, `{% if %}` on `@type`/`@def`/generic params/`Tuple` &
+  `NamedTuple` `T`) are evaluated lazily on demand during type inference
+  (best-effort). Reflection sees the whole program rather than what was
+  declared so far, with no "defined before" check. Macros needing
+  `@type.instance_vars`, `@type.class_vars`, `run`/`env`/`system`/`read_file`,
+  or unsupported evaluator methods stay untyped. Editing directly inside a
+  `def` body that contains non-`flag?` inline macros still treats those
+  blocks as opaque (`Missing`).
 - Declaration macros, inline declaration macros (`{% for %}`, `{% begin %}`,
   `{% if %}`), and hooks (`inherited`, `included`, `extended`, `method_added`,
   `finished`) are expanded in program order by clear-ls itself (plain no-block

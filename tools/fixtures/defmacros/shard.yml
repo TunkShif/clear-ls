@@ -1,0 +1,5 @@
+name: defmacros
+version: 0.1.0
+targets:
+  defmacros:
+    main: src/app.cr

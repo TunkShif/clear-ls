@@ -154,6 +154,20 @@ changing it. Grammar quirks are in
   starting with `"self."` selects metaclass `self`; param-referencing
   RHSes wrap with the enclosing def's parameter list; bare local RHSes
   emit `: T` or `?` in `assigned_ivars` to avoid shadowing `self.name`).
+- **Inline `def`-body macro expansion (`Infer#summary` / `IDE::MacroTypeRef`, #60).**
+  Inside both `def self.x` and instance `def x`, Crystal binds `@type` to
+  the *instance* type (`c.self_type`), while the lowered HIR body of a class
+  method still runs on `body_self` (the metaclass). `struct Tuple` and
+  `struct NamedTuple` declare no `(*T)`/`(**T)` in stdlib source—Crystal
+  injects `T` as a `TupleLiteral` (`TupV`) / `NamedTupleLiteral` (`NTupV`)
+  of `TypeNode`s; resolve this in `MacroTypeRef.resolve` *before* checking
+  inherited generic bindings (otherwise `Indexable`'s `T => Union(?)`
+  shadows `Tuple`'s `T`). Also intercept stdlib `Tuple#[](int_lit)` and
+  `NamedTuple#[](sym_or_str_lit)` (`Infer#structural_literal_index`) before
+  `return_type_of`: once `NamedTuple#fetch` expands its `{% for key in T %}`
+  loop, summarizing `NamedTuple#[]` first creates a `Pending` cycle through
+  `fetch` whose only non-pending branch is `raise KeyError` (`NoReturn`),
+  bypassing the post-summary `partially_unknown?` contract fallback.
 
 ## Editors and LSP tests
 

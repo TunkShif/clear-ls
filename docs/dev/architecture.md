@@ -501,6 +501,20 @@ big tables via `truncated_value`.
   `file`; file-level bodies skip type-body calls (`getter`, `record`),
   `Summaries#expansion` cuts recursive expansions to Pending and failures
   answer unknown.
+- **Inline `def`-body macro expansion (`Infer#summary`, #60):** when
+  summarizing a `method_def` whose body (or `rescue`/`else`/`ensure`)
+  contains non-plain inline macro directives (`{% begin %}`, `{{ }}`,
+  `{% for %}`, `{% %}`, `{% verbatim %}`, or non-`flag?` `{% if %}`),
+  `Infer#summary` lazily calls `IDE::Typing#expand_def_body`
+  (`Macros::Expander#expand_def_body` over `MacroHost` with `@type` bound to
+  the instance receiver `c.self_type`, `@def` bound to the `method_def` node,
+  `@top_level`, `owner_ns` fallback, `c.match.bindings` +
+  `free_var_bindings`, and compiler-injected `Tuple`/`NamedTuple` `T` as
+  `TupV`/`NTupV`), parses and lowers the expanded def with bounded per-body
+  step/output caps (`20_000` steps / `64 KiB`), and caches results in
+  `@def_body_expansions` and `Summaries#get`. Failures (e.g.
+  `@type.instance_vars`, `run`, budget caps) fall back cleanly to the
+  unexpanded body.
 - `Infer#method_groups_all`, metaclass receiver: after the `self.`
   defs and the `extend`ed modules, `macro_sites` adds the macro items
   of the receiver's instance ancestors (and `Object`'s for a module),
@@ -605,16 +619,19 @@ the archived [roadmap](../archive/roadmap.md)):
   `def f(@x)` params become `Origin::Assigned` / `Origin::Param` ivar items
   (typed by `Infer.assigned_ivar_type`), so editing such a line rebuilds the
   DefMap.
-- Inside method bodies, macro code is analysed only in plain
-  `{% if/unless/elsif/else %}` branches. A branch with `{{ }}`, `{% for %}`
-  or `{% %}` inside, `{% for %}`, `{% begin %}` and `{{ }}` in method bodies
-  stay opaque (`Missing`), and so do `macro` def bodies. (At declaration
-  level, `{% for %}`, `{% begin %}`, `{% if %}`, and `{{ }}` expand in
-  `DefMapBuilder`, failing closed on unsupported syntax or budget limits.)
-  With a condition other than `flag?` (`@type == Bool`, `compare_versions`),
-  no method-body branch flows into what follows. A local assigned only in an
-  inactive branch is one binding with the others, so a read after the
-  `{% end %}` is a local with no type (the compiler sees a call).
+- Inside method bodies being edited directly (`Typing#infer_body`), macro
+  code is analysed only in plain `{% if/unless/elsif/else %}` branches (a
+  branch with `{{ }}`, `{% for %}` or `{% %}` inside, `{% for %}`,
+  `{% begin %}` and `{{ }}` stay `Missing`, and so do `macro` def bodies).
+  At call sites, `Infer#summary` lazily expands inline macro templates inside
+  summarized `def` bodies (`@type`, `@def`, generic/forall params,
+  `Tuple`/`NamedTuple` `T`), failing closed on `@type.instance_vars`,
+  `@type.class_vars`, external builtins (`run`/`env`/`read_file`), or budget
+  caps. (At declaration level, `{% for %}`, `{% begin %}`, `{% if %}`, and
+  `{{ }}` expand in `DefMapBuilder`.) With a non-`flag?` condition during
+  direct body analysis, no branch flows into what follows; a local assigned
+  only in an inactive branch is one binding with the others, so a read after
+  the `{% end %}` is a local with no type (the compiler sees a call).
 - Unannotated defs are typed by the matched def's body only: an
   override in a subclass of the receiver type is not joined in
   (`virtual_return` does that for abstract defs only), so `h.storage`
