@@ -169,7 +169,7 @@ module ClearLS::IDE
         else
           [] of String
         end
-      rescue
+      rescue File::Error | IO::Error
         [] of String
       end
     end
@@ -202,19 +202,19 @@ module ClearLS::IDE
       names.uniq.map do |n|
         version = begin
           YAML.parse(File.read(File.join(@project.root, "lib", n, "shard.yml")))["version"]?.try(&.as_s?)
-        rescue
+        rescue File::Error | IO::Error | YAML::ParseException
           nil
         end
         {n, version}
       end
-    rescue YAML::ParseException
+    rescue File::Error | IO::Error | YAML::ParseException
       [] of {String, String?}
     end
 
     # `description` of the installed shard's `shard.yml`.
     private def shard_description(name : String) : String?
       YAML.parse(File.read(File.join(@project.root, "lib", name, "shard.yml")))["description"]?.try(&.as_s?).try(&.strip.presence)
-    rescue
+    rescue File::Error | IO::Error | YAML::ParseException
       nil
     end
 

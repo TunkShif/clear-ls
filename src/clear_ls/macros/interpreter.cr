@@ -1,10 +1,14 @@
+require "log"
 require "semantic_version"
+require "../base/cooperative"
 require "./span_map"
 require "./value"
 require "./convert"
 require "./methods"
 
 module ClearLS::Macros
+  Log = ::Log.for("clear-ls.macros")
+
   # Caller-side context. Stage 1 defaults; stage 2/3 subclass it.
   class Host
     # `@type`; nil → the expansion fails (stage 3 returns a TypeNode).
@@ -72,34 +76,15 @@ module ClearLS::Macros
     # whose args are direct children, a bare `identifier` call). Its
     # file/line give `__FILE__`/`__LINE__` defaults.
     def expand(macro_def : Syntax::Node, call : Syntax::Node, file : String, *, caller_host : Host? = nil) : Result
-      interp : Interpreter? = nil
-      begin
-        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, caller_host: caller_host, stdout_io: @stdout_io)
-        Result.new(text: interp.run(macro_def), failure: nil)
-      rescue SkipFile
-        Result.new(text: interp.not_nil!.current_output, failure: nil, skipped_file: true)
-      rescue f : Failed
-        Result.new(text: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
-      rescue ex : Exception
-        Result.new(text: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
-      end
+      interp = Interpreter.new(@host, call, file, @step_limit, @max_output, caller_host: caller_host, stdout_io: @stdout_io)
+      text, failure, skipped = with_boundary(interp) { interp.run(macro_def) }
+      Result.new(text: text, failure: failure, skipped_file: skipped)
     end
 
     def expand_with_spans(macro_def : Syntax::Node, call : Syntax::Node, file : String, call_file : FileId, macro_file : FileId = call_file, *, caller_host : Host? = nil) : SpanResult
-      recorder : SpanRecorder? = nil
-      interp : Interpreter? = nil
-      begin
-        recorder = SpanRecorder.new
-        interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file, caller_host: caller_host, stdout_io: @stdout_io)
-        text = interp.run(macro_def)
-        SpanResult.new(text: text, span_map: recorder.finish(call_file, call.range), failure: nil)
-      rescue SkipFile
-        SpanResult.new(text: interp.not_nil!.current_output, span_map: recorder.not_nil!.finish(call_file, call.range), failure: nil, skipped_file: true)
-      rescue f : Failed
-        SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
-      rescue ex : Exception
-        SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
-      end
+      recorder = SpanRecorder.new
+      interp = Interpreter.new(@host, call, file, @step_limit, @max_output, recorder: recorder, call_file: call_file, macro_file: macro_file, caller_host: caller_host, stdout_io: @stdout_io)
+      run_with_spans(interp, recorder, call_file, call.range) { interp.run(macro_def) }
     end
 
     # Expands one inline macro node (`{% %}`, `{{ }}`, `{% for %}`,
@@ -113,24 +98,11 @@ module ClearLS::Macros
       *,
       vars : Hash(String, Value)? = nil,
     ) : SpanResult
-      recorder : SpanRecorder? = nil
-      interp : Interpreter? = nil
       saved = vars.try(&.dup)
-      begin
-        recorder = SpanRecorder.new
-        interp = Interpreter.new(@host, node, file, @step_limit, @max_output,
-          recorder: recorder, call_file: source_file, macro_file: source_file, vars: vars, stdout_io: @stdout_io)
-        text = interp.run_inline(node)
-        SpanResult.new(text: text, span_map: recorder.finish(source_file, node.range), failure: nil, skipped_file: false)
-      rescue SkipFile
-        SpanResult.new(text: interp.not_nil!.current_output, span_map: recorder.not_nil!.finish(source_file, node.range), failure: nil, skipped_file: true)
-      rescue f : Failed
-        restore_vars(vars, saved)
-        SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
-      rescue ex : Exception
-        restore_vars(vars, saved)
-        SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
-      end
+      recorder = SpanRecorder.new
+      interp = Interpreter.new(@host, node, file, @step_limit, @max_output,
+        recorder: recorder, call_file: source_file, macro_file: source_file, vars: vars, stdout_io: @stdout_io)
+      run_with_spans(interp, recorder, source_file, node.range, vars: vars, saved: saved) { interp.run_inline(node) }
     end
 
     # Expands a hook macro (`inherited`, `included`, `extended`,
@@ -148,22 +120,56 @@ module ClearLS::Macros
       *,
       args : Array(Value) = [] of Value,
     ) : SpanResult
-      recorder : SpanRecorder? = nil
-      interp : Interpreter? = nil
       anchor = trigger_node || macro_def
-      begin
-        recorder = SpanRecorder.new
-        interp = Interpreter.new(@host, anchor, file, @step_limit, @max_output,
-          recorder: recorder, call_file: trigger_file, macro_file: macro_file, stdout_io: @stdout_io)
-        text = interp.run_hook(macro_def, args)
-        SpanResult.new(text: text, span_map: recorder.finish(trigger_file, trigger_range), failure: nil, skipped_file: false)
-      rescue SkipFile
-        SpanResult.new(text: interp.not_nil!.current_output, span_map: recorder.not_nil!.finish(trigger_file, trigger_range), failure: nil, skipped_file: true)
-      rescue f : Failed
-        SpanResult.new(text: nil, span_map: nil, failure: Failure.new(f.message || "expansion failed", f.range, f.in_caller))
-      rescue ex : Exception
-        SpanResult.new(text: nil, span_map: nil, failure: Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false))
+      recorder = SpanRecorder.new
+      interp = Interpreter.new(@host, anchor, file, @step_limit, @max_output,
+        recorder: recorder, call_file: trigger_file, macro_file: macro_file, stdout_io: @stdout_io)
+      run_with_spans(interp, recorder, trigger_file, trigger_range) { interp.run_hook(macro_def, args) }
+    end
+
+    private def run_with_spans(
+      interp : Interpreter,
+      recorder : SpanRecorder,
+      origin_file : FileId,
+      origin_range : TextRange,
+      *,
+      vars : Hash(String, Value)? = nil,
+      saved : Hash(String, Value)? = nil,
+      & : -> String
+    ) : SpanResult
+      text, failure, skipped = with_boundary(interp, vars: vars, saved: saved) { yield }
+      if text
+        SpanResult.new(text: text, span_map: recorder.finish(origin_file, origin_range), failure: nil, skipped_file: skipped)
+      else
+        SpanResult.new(text: nil, span_map: nil, failure: failure, skipped_file: false)
       end
+    end
+
+    # Single interpreter crash-isolation boundary: turns `SkipFile` into a
+    # partial expansion, `Failed` into a user macro failure, re-raises
+    # cooperative cancellation, and logs unexpected internal exceptions
+    # instead of silently swallowing them.
+    private def with_boundary(
+      interp : Interpreter,
+      *,
+      vars : Hash(String, Value)? = nil,
+      saved : Hash(String, Value)? = nil,
+      & : -> String
+    ) : {String?, Failure?, Bool}
+      text = yield
+      {text, nil, false}
+    rescue SkipFile
+      {interp.current_output, nil, true}
+    rescue ex : Cooperative::Abort
+      restore_vars(vars, saved)
+      raise ex
+    rescue f : Failed
+      restore_vars(vars, saved)
+      {nil, Failure.new(f.message || "expansion failed", f.range, f.in_caller), false}
+    rescue ex : Exception
+      restore_vars(vars, saved)
+      Log.warn { "macro internal error in #{interp.file}:#{interp.line}: #{ex.class.name}: #{ex.message}" }
+      {nil, Failure.new("internal error: #{ex.class.name}: #{ex.message}", nil, false), false}
     end
 
     private def restore_vars(vars : Hash(String, Value)?, saved : Hash(String, Value)?) : Nil
@@ -370,7 +376,19 @@ module ClearLS::Macros
       end
     end
 
-    private def bind(macro_def : Syntax::Node) : Nil
+    private struct ParamSpec
+      getter pre_splat : Array(Param)
+      getter post_splat : Array(Param)
+      getter splat_name : String?
+      getter splat_extern_name : String?
+      getter double_name : String?
+      getter block_name : String?
+
+      def initialize(@pre_splat, @post_splat, @splat_name, @splat_extern_name, @double_name, @block_name)
+      end
+    end
+
+    private def parse_params(macro_def : Syntax::Node) : ParamSpec
       params_node = macro_def.field(Syntax::Field::Params)
       pre_splat = [] of Param
       post_splat = [] of Param
@@ -398,6 +416,83 @@ module ClearLS::Macros
           block_name = p.named_children.find(&.kind.identifier?).try(&.text)
         end
       end
+
+      ParamSpec.new(pre_splat, post_splat, splat_name, splat_extern_name, double_name, block_name)
+    end
+
+    private def bind_params(
+      spec : ParamSpec,
+      positional : Array(T),
+      named : Array({String, Syntax::Node}),
+      block_node : Syntax::Node?,
+      error_node : Syntax::Node,
+      *,
+      in_caller : Bool,
+      &convert_pos : T -> Value
+    ) : Nil forall T
+      if entry = named.find { |(key, _)| key == spec.splat_name || key == spec.splat_extern_name }
+        fail!("named argument '#{entry[0]}' targets a splat parameter", error_node, in_caller: in_caller)
+      end
+
+      if block_node
+        @call_block = make_block(block_node)
+        @call_block_range = block_node.range
+      end
+
+      # Positional binding.
+      ai = 0
+      spec.pre_splat.each do |param|
+        if ai < positional.size
+          # `m(1, x: 2)` with `macro m(x, **opts)` is an error in Crystal,
+          # even though `**opts` could otherwise absorb the named arg.
+          if named.any? { |(k, _)| k == param.extern_name }
+            fail!("argument for parameter '#{param.extern_name}' already specified", error_node, in_caller: in_caller)
+          end
+          @vars[param.name] = yield positional[ai]
+          ai += 1
+        elsif (entry = named.find { |(k, _)| k == param.extern_name })
+          named.delete(entry)
+          @vars[param.name] = convert_arg(entry[1])
+        elsif default = param.default
+          @vars[param.name] = convert_default(default)
+        else
+          fail!("wrong number of arguments (expected #{spec.pre_splat.size}+, got #{positional.size})", error_node, in_caller: in_caller)
+        end
+      end
+
+      if splat_name = spec.splat_name
+        @vars[splat_name] = TupV.new(positional[ai..].map { |a| yield a })
+        ai = positional.size
+      elsif ai < positional.size
+        fail!("wrong number of arguments (expected #{spec.pre_splat.size}, got #{positional.size})", error_node, in_caller: in_caller)
+      end
+
+      # Post-splat params: named args or defaults only.
+      spec.post_splat.each do |param|
+        if (entry = named.find { |(k, _)| k == param.extern_name })
+          named.delete(entry)
+          @vars[param.name] = convert_arg(entry[1])
+        elsif default = param.default
+          @vars[param.name] = convert_default(default)
+        else
+          fail!("missing argument #{param.extern_name}", error_node, in_caller: in_caller)
+        end
+      end
+
+      # Leftover named args → double splat, else error.
+      if double_name = spec.double_name
+        @vars[double_name] = NTupV.new(named.map { |e| NamedV.new(e[0], convert_arg(e[1])) })
+      elsif !named.empty?
+        fail!("no parameter named '#{named.first[0]}'", error_node, in_caller: in_caller)
+      end
+
+      if block_name = spec.block_name
+        @vars[block_name] = block_node ? NodeV.new(block_node, "Block") : NopV.new.as(Value)
+      end
+    end
+
+    private def bind(macro_def : Syntax::Node) : Nil
+      spec = parse_params(macro_def)
 
       # Fail closed if the call's arguments contain parse errors (e.g.
       # keyword named-argument keys like `m(as: 3)` or `m as: 3` that
@@ -441,65 +536,7 @@ module ClearLS::Macros
         block_node = @call.field(Syntax::Field::Block)
       end
 
-      if entry = named.find { |(key, _)| key == splat_name || key == splat_extern_name }
-        fail!("named argument '#{entry[0]}' targets a splat parameter", @call, in_caller: true)
-      end
-
-      if block_node
-        @call_block = make_block(block_node)
-        @call_block_range = block_node.range
-      end
-
-      # Positional binding.
-      ai = 0
-      pre_splat.each do |param|
-        if ai < positional.size
-          # `m(1, x: 2)` with `macro m(x, **opts)` is an error in Crystal,
-          # even though `**opts` could otherwise absorb the named arg.
-          if named.any? { |(k, _)| k == param.extern_name }
-            fail!("argument for parameter '#{param.extern_name}' already specified", @call, in_caller: true)
-          end
-          @vars[param.name] = convert_arg(positional[ai])
-          ai += 1
-        elsif (entry = named.find { |(k, _)| k == param.extern_name })
-          named.delete(entry)
-          @vars[param.name] = convert_arg(entry[1])
-        elsif default = param.default
-          @vars[param.name] = convert_default(default)
-        else
-          fail!("wrong number of arguments (expected #{pre_splat.size}+, got #{positional.size})", @call, in_caller: true)
-        end
-      end
-
-      if splat_name
-        @vars[splat_name] = TupV.new(positional[ai..].map { |a| convert_arg(a) })
-        ai = positional.size
-      elsif ai < positional.size
-        fail!("wrong number of arguments (expected #{pre_splat.size}, got #{positional.size})", @call, in_caller: true)
-      end
-
-      # Post-splat params: named args or defaults only.
-      post_splat.each do |param|
-        if (entry = named.find { |(k, _)| k == param.extern_name })
-          named.delete(entry)
-          @vars[param.name] = convert_arg(entry[1])
-        elsif default = param.default
-          @vars[param.name] = convert_default(default)
-        else
-          fail!("missing argument #{param.extern_name}", @call, in_caller: true)
-        end
-      end
-
-      # Leftover named args → double splat, else error.
-      if double_name
-        @vars[double_name] = NTupV.new(named.map { |e| NamedV.new(e[0], convert_arg(e[1])) })
-      elsif !named.empty?
-        fail!("no parameter named '#{named.first[0]}'", @call, in_caller: true)
-      end
-
-      if block_name
-        @vars[block_name] = block_node ? NodeV.new(block_node, "Block") : NopV.new.as(Value)
-      end
+      bind_params(spec, positional, named, block_node, @call, in_caller: true) { |n| convert_arg(n) }
     end
 
     private def convert_arg(node : Syntax::Node) : Value
@@ -564,70 +601,12 @@ module ClearLS::Macros
       convert(node)
     end
 
-    # Hook arguments are already macro values. Positional binding matches
-    # `bind`, including defaults, `*splat`, `**double_splat`, and `&block`.
-    # Hooks pass no named args and no block, so `**opts` is `{}` and `&block` is `Nop`.
+    # Hook arguments are already macro values. Positional binding shares
+    # `bind_params` with `bind`, including defaults, `*splat`, `**double_splat`,
+    # and `&block`. Hooks pass no named args and no block, so `**opts` is `{}`
+    # and `&block` is `Nop`.
     private def bind_hook_args(macro_def : Syntax::Node, args : Array(Value)) : Nil
-      params_node = macro_def.field(Syntax::Field::Params)
-      pre_splat = [] of Param
-      post_splat = [] of Param
-      splat_name : String? = nil
-      has_splat = false
-      double_name : String? = nil
-      block_name : String? = nil
-
-      (params_node.try(&.named_children) || [] of Syntax::Node).each do |p|
-        case p.kind
-        when .param?
-          name = p.field_text(Syntax::Field::Name) || p.named_child(0).try(&.text) || "_"
-          ext = p.field_text(Syntax::Field::ExternName) || name
-          default = p.field(Syntax::Field::Default)
-          param = Param.new(name, ext, default)
-          has_splat ? post_splat << param : pre_splat << param
-        when .splat_param?
-          has_splat = true
-          splat_name = p.named_children.find(&.kind.identifier?).try(&.text)
-        when .double_splat_param?
-          double_name = p.named_children.find(&.kind.identifier?).try(&.text)
-        when .block_param?
-          block_name = p.named_children.find(&.kind.identifier?).try(&.text)
-        end
-      end
-
-      ai = 0
-      pre_splat.each do |param|
-        if ai < args.size
-          @vars[param.name] = args[ai]
-          ai += 1
-        elsif default = param.default
-          @vars[param.name] = convert_default(default)
-        else
-          fail!("wrong number of arguments (expected #{pre_splat.size}+, got #{args.size})", macro_def)
-        end
-      end
-
-      if has_splat
-        @vars[splat_name] = TupV.new(args[ai..]) if splat_name
-        ai = args.size
-      elsif ai < args.size
-        fail!("wrong number of arguments (expected #{pre_splat.size}, got #{args.size})", macro_def)
-      end
-
-      post_splat.each do |param|
-        if default = param.default
-          @vars[param.name] = convert_default(default)
-        else
-          fail!("missing argument #{param.extern_name}", macro_def)
-        end
-      end
-
-      if double_name
-        @vars[double_name] = NTupV.new([] of NamedV)
-      end
-
-      if block_name
-        @vars[block_name] = NopV.new.as(Value)
-      end
+      bind_params(parse_params(macro_def), args, [] of {String, Syntax::Node}, nil, macro_def, in_caller: false) { |v| v }
     end
 
     private def make_block(node : Syntax::Node) : CallBlock
@@ -1928,7 +1907,7 @@ module ClearLS::Macros
       va = SemanticVersion.parse(a)
       vb = SemanticVersion.parse(b)
       va <=> vb
-    rescue ex : Exception
+    rescue ex : ArgumentError
       fail!("invalid version in compare_versions: #{ex.message}", node)
     end
   end

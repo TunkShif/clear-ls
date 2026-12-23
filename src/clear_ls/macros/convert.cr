@@ -330,9 +330,7 @@ module ClearLS::Macros
 
     def self.parse_int(text : String) : Int64
       t = text.sub(/_[a-z]+\d*\z/i, "").delete('_')
-      t.to_i64(prefix: true)
-    rescue
-      0_i64
+      t.to_i64?(prefix: true) || 0_i64
     end
 
     # Normalizes base prefixes (`0xff`, `0b1010`, `0o755`) and digit
@@ -382,9 +380,7 @@ module ClearLS::Macros
 
     def self.parse_float(text : String) : Float64
       t = text.sub(/_f\d+\z/i, "").delete('_')
-      t.to_f64
-    rescue
-      0.0_f64
+      t.to_f64? || 0.0_f64
     end
 
     # Cooked value of a `string` node (no interpolation): handles `"..."`,

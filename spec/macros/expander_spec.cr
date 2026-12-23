@@ -572,8 +572,38 @@ describe "Macros::Expander failures" do
     expect_failure m("{{bogus}}"), "m", "undefined macro variable or method"
   end
 
-  it "turns uncaught exceptions into an internal-error failure" do
-    expect_failure m("{{ \"a\".gsub(/(/, \"b\") }}"), "m", "internal error: ArgumentError"
+  it "fails cleanly on invalid regex, arithmetic overflow/div-by-zero, and bad char codepoints" do
+    expect_failure m("{{ \"a\".gsub(/(/, \"b\") }}"), "m", "invalid regex"
+    expect_failure m("{{ 100_i64 ** 100 }}"), "m", "Arithmetic overflow"
+    expect_failure m("{{ 1 // 0 }}"), "m", "division by zero"
+    expect_failure m("{{ 'a' + 2_000_000 }}"), "m", "invalid char codepoint"
+  end
+
+  it "turns unexpected internal exceptions into an internal-error failure" do
+    res = MacroSpec.expand(m("{{ Foo }}"), "m", CrashingHost.new)
+    res.ok?.should be_false
+    res.failure.not_nil!.message.should contain("internal error: RuntimeError: boom")
+  end
+
+  it "matches bind semantics in hook binding for bare splats and extern-named splats" do
+    # #56: bare `*` separator rejects extra positional args; `*ext args` binds internal name `args`.
+    bare_tree = Syntax::Parser.parse("macro method_added(*, opt = 1)\n  {{opt}}\nend")
+    bare_def = bare_tree.root.named_child(0).not_nil!
+    res = Macros::Expander.new.expand_hook_with_spans(
+      bare_def, bare_def, "test.cr", FileId.new(0_u32), bare_def.range,
+      args: [Macros::NumV.new(1_i64).as(Macros::Value)],
+    )
+    res.ok?.should be_false
+    res.failure.not_nil!.message.should contain("wrong number of arguments")
+
+    ext_tree = Syntax::Parser.parse("macro method_added(*ext args)\n  {{args.size}}\nend")
+    ext_def = ext_tree.root.named_child(0).not_nil!
+    res2 = Macros::Expander.new.expand_hook_with_spans(
+      ext_def, ext_def, "test.cr", FileId.new(0_u32), ext_def.range,
+      args: [Macros::NumV.new(1_i64).as(Macros::Value), Macros::NumV.new(2_i64).as(Macros::Value)],
+    )
+    res2.ok?.should be_true, res2.failure.try(&.message)
+    res2.text.not_nil!.strip.should eq "2"
   end
 
   it "fails on has_attribute?" do
@@ -583,6 +613,12 @@ end
 
 # Fake TypeRef/host for the TypeNode plumbing; the DefMap-backed
 # MacroTypeRef is covered in spec/types/macro_call_spec.cr.
+private class CrashingHost < Macros::Host
+  def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+    raise RuntimeError.new("boom")
+  end
+end
+
 private class FakeTypeRef < Macros::TypeRef
   def initialize(@name : String, @subcount = 0)
   end

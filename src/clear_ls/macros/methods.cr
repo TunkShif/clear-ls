@@ -88,7 +88,7 @@ module ClearLS::Macros
         # only universal methods
       when RegexV
         if name == "=~" || name == "==="
-          re = to_regex(recv)
+          re = to_regex(recv, node)
           return case (a = args.first?)
           when StrV     then BoolV.new(!!(re =~ a.value))
           when MacroIdV then BoolV.new(!!(re =~ a.text))
@@ -291,6 +291,8 @@ module ClearLS::Macros
         else            fail!("unsupported operator #{op}", node)
         end
       end
+    rescue ex : DivisionByZeroError | OverflowError | ArgumentError
+      fail!(ex.message || "arithmetic error", node)
     end
 
     # ------------------------------------------------------------------
@@ -354,7 +356,7 @@ module ClearLS::Macros
       when ">="  then BoolV.new(s >= str0.call)
       when "=~"
         if (a = args.first?).is_a?(RegexV)
-          BoolV.new(!!(s =~ to_regex(a)))
+          BoolV.new(!!(s =~ to_regex(a, node)))
         else
           BoolV.new(false)
         end
@@ -377,7 +379,7 @@ module ClearLS::Macros
       when "gsub"
         case (a = arg0.call)
         when RegexV
-          re = to_regex(a)
+          re = to_regex(a, node)
           if block
             res = s.gsub(re) do |match_str, md|
               step!(node)
@@ -405,7 +407,7 @@ module ClearLS::Macros
           ArrV.new(s.split.map { |p| StrV.new(p).as(Value) }, MacroIdV.new("::String"))
         else
           a = arg0.call
-          parts = a.is_a?(RegexV) ? s.split(to_regex(a)) : s.split(char_or_str.call(a))
+          parts = a.is_a?(RegexV) ? s.split(to_regex(a, node)) : s.split(char_or_str.call(a))
           ArrV.new(parts.map { |p| StrV.new(p).as(Value) }, MacroIdV.new("::String"))
         end
       when "strip" then StrV.new(s.strip)
@@ -451,7 +453,7 @@ module ClearLS::Macros
           sliced = chars[range]?
           sliced ? StrV.new(sliced.join) : NilV.new
         when RegexV
-          re = to_regex(i)
+          re = to_regex(i, node)
           (m = re.match(s)) ? StrV.new(m[0]) : NilV.new
         else
           s.includes?(string_text(i)) ? StrV.new(string_text(i)) : NilV.new
@@ -461,7 +463,7 @@ module ClearLS::Macros
       end
     end
 
-    private def to_regex(v : RegexV) : Regex
+    private def to_regex(v : RegexV, node : Syntax::Node? = nil) : Regex
       text = v.text
       options = Regex::Options.new(0)
       if text.starts_with?('/') && (close = text.rindex('/')) && close > 0
@@ -477,6 +479,8 @@ module ClearLS::Macros
         source = text
       end
       Regex.new(source, options)
+    rescue ex : ArgumentError
+      fail!("invalid regex: #{ex.message}", node)
     end
 
     private def interpret_char(recv : CharV, name : String, args : Array(Value), node : Syntax::Node?) : Value
@@ -488,7 +492,11 @@ module ClearLS::Macros
       when "+"
         str = args.first?
         if str.is_a?(NumV)
-          CharV.new((c.ord + str.num.to_i).chr)
+          begin
+            CharV.new((c.ord + str.num.to_i).chr)
+          rescue ex : ArgumentError
+            fail!("invalid char codepoint: #{ex.message}", node)
+          end
         else
           buf = BoundedOutput.new(@max_output.to_i64, @max_output)
           buf << c
