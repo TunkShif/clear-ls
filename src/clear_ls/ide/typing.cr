@@ -144,7 +144,7 @@ module ClearLS::IDE
     # By file, revision and body range (bounded LRU). Not the start alone:
     # a file body starts where its first item does, so a file opening with
     # `def` would share the def's entry.
-    @results = {} of {FileId, UInt64, TextRange} => Types::Infer
+    @results = {} of {FileId, UInt64, TextRange} => Types::InferResult
     @max_results : Int32
 
     getter summaries : Types::Summaries
@@ -220,7 +220,7 @@ module ClearLS::IDE
       if calls = per_body[body.range]?
         return calls
       end
-      inf = @results[{state.id, state.revision, body.range}]? || run(state, body)
+      inf = @results[{state.id, state.revision, body.range}]? || run(state, body).to_result
       calls = BodyCalls.new
       body.exprs.each do |e|
         next unless e.kind.call?
@@ -252,40 +252,43 @@ module ClearLS::IDE
       {name, TextRange.new(start.to_u32, stop.to_u32)}
     end
 
-    # Inference for the body containing *offset* in *state*.
-    #
-    # *cache*: false for throwaway patched copies (completion, signature
-    # help). They share the real file's id and a derived revision, so two
-    # different patches of one revision would hit each other's results.
-    def infer_at(state : FileState, bodies : Bodies, offset : UInt32, cache = true) : {HIR::Body, Types::Infer}?
+    # Cached inference result for the body containing *offset* in *state*.
+    def infer_at(state : FileState, bodies : Bodies, offset : UInt32) : {HIR::Body, Types::InferResult}?
       body = bodies.at(offset) || return nil
-      return {body, run(state, body)} unless cache
       {body, infer_body(state, body)}
     end
 
-    # Cached inference of *body* (one of *state*'s `Bodies`), compacted to
-    # drop transient solver state and bounded by an LRU. The summaries it
-    # read are kept with it: an edit that drops one of them drops the
-    # result (`#invalidate_summaries`), even in a file this one only calls
-    # into.
-    def infer_body(state : FileState, body : HIR::Body) : Types::Infer
+    # Live, uncached `Types::Infer` solver for the body containing *offset*
+    # (patched copies in completion/signature help, or callers that replay
+    # `env_before`/`binding_type_at`/`resolve_call`).
+    def infer_at_live(state : FileState, bodies : Bodies, offset : UInt32) : {HIR::Body, Types::Infer}?
+      body = bodies.at(offset) || return nil
+      {body, run(state, body)}
+    end
+
+    # Cached inference of *body* (one of *state*'s `Bodies`), stored as an
+    # immutable `Types::InferResult` (dropping transient solver state) and
+    # bounded by an LRU. The summaries it read are kept with it: an edit
+    # that drops one of them drops the result (`#invalidate_summaries`),
+    # even in a file this one only calls into.
+    def infer_body(state : FileState, body : HIR::Body) : Types::InferResult
       key = {state.id, state.revision, body.range}
       if cached = @results.delete(key)
         @results[key] = cached
         return cached
       end
       inf, reads = @summaries.open_scope { run(state, body) }
-      inf = inf.compact!
+      res = inf.to_result
       if @max_results > 0
         if @results.size >= @max_results
           if evicted = @results.shift?
             @result_reads.delete(evicted[0])
           end
         end
-        @results[key] = inf
+        @results[key] = res
         @result_reads[key] = reads
       end
-      inf
+      res
     end
 
     # Summaries each cached `@results` entry read (`set` is empty after
@@ -485,6 +488,15 @@ module ClearLS::IDE
     private def body_is_def?(state : FileState, body : HIR::Body) : Bool
       node = state.tree.node_at(body.range.start, body.range.end) || return false
       node.kind.method_def? || node.kind.abstract_method_def?
+    end
+
+    def constant_type(site : Semantics::Site, owner : Semantics::TypeId) : Types::TyId
+      Types::Infer.constant_type(@def_map, @table, site, owner,
+        summaries: @summaries,
+        source_loader: ->(s : Semantics::Site) { def_node(s) },
+        macro_expander: ->(s : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
+          expand_macro(s, call, file, locals, scope)
+        end)
     end
 
     def ivar_type(owner : Semantics::TypeId?, name : String, class_var : Bool, ctx : Types::DefContext) : Types::TyId

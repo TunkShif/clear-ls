@@ -2164,4 +2164,55 @@ describe "Types::Infer heredocs" do
     _ = state_a
     _ = state_b
   end
+
+  it "separates cached InferResult from transient Infer solver and types constants without body inference" do
+    # #56: IDE::Typing#@results stores immutable Types::InferResult (no compact!).
+    src = <<-CR
+      BIG = [1, 2, 3]
+
+      class Base; end
+      class Sub < Base; end
+
+      def narrowed : Base
+        Sub.new
+      end
+
+      def caller_def
+        p = -> { 1 }
+        x = p.call
+        y = narrowed
+        {x, y}
+      end
+      CR
+    vfs = ClearLS::VFS.new
+    pre = vfs.open("file:///prelude.cr", PRELUDE, 1_i64)
+    state = vfs.open("file:///main.cr", src, 1_i64)
+    def_map = ClearLS::Semantics::DefMap.new
+    def_map.add_file(pre.id, ClearLS::Items::Lower.lower(pre.tree))
+    def_map.add_file(state.id, ClearLS::Items::Lower.lower(state.tree))
+    typing = ClearLS::IDE::Typing.new(def_map, vfs)
+
+    # Constant typing works directly without inferring any body.
+    const_site = def_map[ClearLS::Semantics::DefMap::PROGRAM].members["BIG"].first
+    typing.table.to_s(typing.constant_type(const_site, ClearLS::Semantics::DefMap::PROGRAM)).should eq "Array(Int32)"
+
+    # Cached body returns InferResult with queryable types, resolutions, builtins, and narrowed_return.
+    bodies = ClearLS::IDE::Bodies.new(state)
+    narrow_offset = src.index!("Sub.new").to_u32
+    _, narrow_res = typing.infer_at(state, bodies, narrow_offset).not_nil!
+    narrow_res.should be_a(ClearLS::Types::InferResult)
+    narrow_site = def_map[ClearLS::Semantics::DefMap::PROGRAM].members["narrowed"].first
+    narrowed_t = narrow_res.narrowed_return(narrow_site, ClearLS::Semantics::DefMap::PROGRAM).not_nil!
+    typing.table.to_s(narrowed_t).should eq "Sub"
+
+    caller_offset = src.index!("p.call").to_u32
+    body, res = typing.infer_at(state, bodies, caller_offset).not_nil!
+    res.should be_a(ClearLS::Types::InferResult)
+    x_binding = body.bindings.find(&.name.== "x").not_nil!
+    typing.table.to_s(res.binding_type(x_binding.id)).should eq "Int32"
+    proc_call = body.exprs.find { |e| e.kind.call? && e.name == "call" }.not_nil!
+    res.builtin_typed?(proc_call.id).should be_true
+    narrow_call = body.exprs.find { |e| e.kind.call? && e.name == "narrowed" }.not_nil!
+    res.resolutions[narrow_call.id]?.should_not be_nil
+  end
 end

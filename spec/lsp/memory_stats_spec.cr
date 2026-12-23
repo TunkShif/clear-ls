@@ -76,7 +76,7 @@ describe "clearLs/memoryStats" do
     end
   end
 
-  it "compacts cached Infer results and bounds Typing#@results with an LRU" do
+  it "caches immutable InferResult values and bounds Typing#@results with an LRU" do
     vfs = VFS.new
     state = vfs.open("file:///demo.cr", "def a\n  x = 1\n  x\nend\n\ndef b\n  y = \"hi\"\n  y\nend\n\ndef c\n  z = true\n  z\nend\n", 1)
     map = Semantics::DefMap.new
@@ -88,7 +88,7 @@ describe "clearLs/memoryStats" do
     bc = bodies.at(state.text.index("z = ").not_nil!.to_u32).not_nil!
 
     ia = typing.infer_body(state, ba)
-    ia.cfg?.should be_nil
+    ia.should be_a(Types::InferResult)
     ia.return_type.should_not eq typing.table.no_return
 
     ib = typing.infer_body(state, bb)

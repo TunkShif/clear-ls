@@ -21,7 +21,7 @@ module ClearLS::IDE
     def initialize(@state : FileState, @bodies : Bodies, @typing : Typing)
     end
 
-    private def alias_display(body : HIR::Body, inf : Types::Infer) : AliasDisplay?
+    private def alias_display(body : HIR::Body, inf : Types::InferResult) : AliasDisplay?
       return nil unless @aliases
       AliasDisplay.new(body, inf, @typing, inf.ctx.ns)
     end
@@ -47,8 +47,7 @@ module ClearLS::IDE
       owner_path = full_name.rpartition("::")[0]
       map = @typing.def_map
       owner = owner_path.empty? ? Semantics::DefMap::PROGRAM : (map.lookup_path("::" + owner_path) || return nil)
-      _, inf = @typing.infer_at(@state, @bodies, offset) || return nil
-      t = inf.constant_type(site, owner)
+      t = @typing.constant_type(site, owner)
       return nil if table.unknown?(t)
       md = String.build do |io|
         io << "```crystal
@@ -105,7 +104,7 @@ module ClearLS::IDE
     # Flow-sensitive: a read has the type at its program point, a write
     # the assigned type; params and block args (no expression) their
     # declared/joined type.
-    private def local_type(body : HIR::Body, b : HIR::Binding, ref : HIR::Reference, inf : Types::Infer) : {HIR::Expr?, Types::TyId}
+    private def local_type(body : HIR::Body, b : HIR::Binding, ref : HIR::Reference, inf : Types::InferResult) : {HIR::Expr?, Types::TyId}
       expr = body.exprs.find { |e| e.range == ref.range && e.binding == b.id }
       t = expr.try { |e| inf.types[e.id]? } || inf.binding_type(b.id)
       t = inf.binding_type(b.id) if table.unknown?(t) && !(ref.kind.read? && expr)
@@ -150,7 +149,10 @@ module ClearLS::IDE
       call || return nil
       _, inf = @typing.infer_at(@state, @bodies, offset) || return nil
       call.name || return nil
-      res = inf.resolutions[call.id]? || inf.resolve_call(call)
+      res = inf.resolutions[call.id]? || begin
+        _, live = @typing.infer_at_live(@state, @bodies, offset) || return nil
+        live.resolve_call(call)
+      end
       # Viable overloads; the whole family when none fits (unfinished or
       # wrong calls), so navigation still works.
       matches = res.candidates.empty? ? res.family : res.matches
@@ -667,7 +669,7 @@ class method: `self` is `" << owner << ".class`"
 
     # The inference of the def's own body (`def_node` is the def); nil
     # when it has none or the position landed elsewhere.
-    private def def_infer(def_node : Syntax::Node) : {HIR::Body, Types::Infer}?
+    private def def_infer(def_node : Syntax::Node) : {HIR::Body, Types::InferResult}?
       body, inf = @typing.infer_at(@state, @bodies, def_node.start_byte + 1) || return nil
       return nil unless body.range == def_node.range
       {body, inf}
@@ -806,7 +808,7 @@ class method: `self` is `" << owner << ".class`"
       value.kind.call? && value.name == "new" && value.receiver.try { |r| body.expr(r).kind.const? } || false
     end
 
-    private def each_body_in(range : TextRange, kinds : InlayHintKinds, & : HIR::Body, Types::Infer ->) : Nil
+    private def each_body_in(range : TextRange, kinds : InlayHintKinds, & : HIR::Body, Types::InferResult ->) : Nil
       starts = [] of UInt32
       @state.tree.walk_code do |n|
         next false if n.end_byte < range.start || n.start_byte > range.end

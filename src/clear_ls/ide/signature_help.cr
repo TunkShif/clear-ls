@@ -96,7 +96,7 @@ module ClearLS::IDE
       PatchedParse.with_tree(@state, patched, ctx.open_paren, edit_start, edit_end) do |tree, _|
         state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x4000_0000_0000_0000_u64, @state.version, tree)
         bodies = Bodies.new(state)
-        body, inf = @typing.infer_at(state, bodies, ctx.open_paren, cache: false) || return nil
+        body, inf = @typing.infer_at_live(state, bodies, ctx.open_paren) || return nil
         call = body.exprs.find { |e| e.kind.call? && e.name_range.try(&.start) == ctx.name_start } || return nil
         yield call, inf
       end

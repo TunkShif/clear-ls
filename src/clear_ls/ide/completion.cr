@@ -383,7 +383,7 @@ module ClearLS::IDE
 
     private def implicit_receiver_type(state : FileState, call : Syntax::Node) : {Types::TyId, Types::Infer}?
       bodies = Bodies.new(state)
-      _, inf = @typing.infer_at(state, bodies, call.start_byte, cache: false) || return nil
+      _, inf = @typing.infer_at_live(state, bodies, call.start_byte) || return nil
       body = bodies.at(call.start_byte) || return nil
       expr = body.exprs.find { |e| e.range == call.range && e.kind.call? } || return nil
       t = inf.implicit_receiver_type(expr.id) || return nil
@@ -393,7 +393,7 @@ module ClearLS::IDE
     # Type of the receiver expression in the patched copy.
     private def receiver_type(state : FileState, recv : Syntax::Node) : {Types::TyId, Types::Infer}?
       bodies = Bodies.new(state)
-      _, inf = @typing.infer_at(state, bodies, recv.start_byte, cache: false) || return nil
+      _, inf = @typing.infer_at_live(state, bodies, recv.start_byte) || return nil
       body = bodies.at(recv.start_byte) || return nil
       expr = body.exprs.find { |e| e.range == recv.range && !e.kind.seq? } || return nil
       t = inf.type_of(expr.id)
@@ -711,7 +711,7 @@ module ClearLS::IDE
         if state
           bodies = Bodies.new(state)
           if body = bodies.at(at)
-            _, inf = @typing.infer_at(state, bodies, at, cache: false) || {nil, nil}
+            _, inf = @typing.infer_at_live(state, bodies, at) || {nil, nil}
             with_self = inf.try(&.with_self_at(at))
             body.visible_bindings(at).each do |b|
               next unless b.name.starts_with?(prefix) && b.name != PLACEHOLDER && seen.add?(b.name)
@@ -882,7 +882,7 @@ module ClearLS::IDE
         written = others.flat_map { |c| c.fields(Syntax::Field::Cond).select(&.named?).map(&.text) }.to_set
         state = FileState.new(@state.id, @state.uri, @state.revision ^ 0x1000_0000_0000_0000_u64, @state.version, tree)
         bodies = Bodies.new(state)
-        _, inf = @typing.infer_at(state, bodies, subject.start_byte, cache: false) || return nil
+        _, inf = @typing.infer_at_live(state, bodies, subject.start_byte) || return nil
         body = bodies.at(subject.start_byte) || return nil
         expr = body.exprs.find { |e| e.range == subject.range && !e.kind.seq? } || return nil
         t = inf.type_of(expr.id)
@@ -1030,7 +1030,7 @@ module ClearLS::IDE
     # every resolved def has no block.
     private def do_block_params(state : FileState, call_node : Syntax::Node) : Array(String?)?
       bodies = Bodies.new(state)
-      _, inf = @typing.infer_at(state, bodies, call_node.start_byte, cache: false) || return [] of String?
+      _, inf = @typing.infer_at_live(state, bodies, call_node.start_byte) || return [] of String?
       body = bodies.at(call_node.start_byte) || return [] of String?
       call = body.exprs.find { |e| e.kind.call? && e.range == call_node.range } || return [] of String?
       res = inf.resolutions[call.id]? || inf.resolve_call(call)

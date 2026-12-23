@@ -10,6 +10,61 @@ module ClearLS::Types
   # Where a def lives, for return-type parsing and `self`.
   record DefContext, ns : Semantics::TypeId, self_type : TyId, type_params : Array(String)
 
+  # Immutable cached output of `Infer#run` (stored in `IDE::Typing#@results`).
+  # Carries only queryable results so transient CFG/worklist/solver state,
+  # CST/source references, and closures are eligible for GC as soon as
+  # inference finishes.
+  class InferResult
+    getter types : Hash(HIR::ExprId, TyId)
+    getter binding_types : Hash(HIR::BindingId, TyId)
+    getter dead_binding_types : Hash(HIR::BindingId, TyId)
+    getter resolutions : Hash(HIR::ExprId, CallResolution)
+    getter builtin_calls : Set(HIR::ExprId)
+    getter return_type : TyId
+    getter ctx : DefContext
+
+    def initialize(
+      @table : TypeTable,
+      @ctx : DefContext,
+      @types : Hash(HIR::ExprId, TyId),
+      @binding_types : Hash(HIR::BindingId, TyId),
+      @dead_binding_types : Hash(HIR::BindingId, TyId),
+      @resolutions : Hash(HIR::ExprId, CallResolution),
+      @builtin_calls : Set(HIR::ExprId),
+      @return_type : TyId,
+    )
+    end
+
+    def type_of(id : HIR::ExprId) : TyId
+      @types[id]? || @table.unknown
+    end
+
+    # Join of every type assigned to *b* in this body.
+    def binding_type(b : HIR::BindingId) : TyId
+      @binding_types[b]? || @dead_binding_types[b]? || @table.unknown
+    end
+
+    def builtin_typed?(id : HIR::ExprId) : Bool
+      @builtin_calls.includes?(id)
+    end
+
+    # The `initialize` overloads a `Foo.new(...)` reaches through
+    # generated constructors (nil for other calls).
+    def initialize_resolution(call : HIR::Expr) : CallResolution?
+      return nil unless call.name == "new"
+      res = @resolutions[call.id]? || return nil
+      inits = res.candidates.select(&.item.name.== "initialize")
+      return nil if inits.empty?
+      CallResolution.new(res.kind, inits, res.family.select(&.site.item.name.== "initialize"))
+    end
+
+    # The type a call gets from this def's body when it is narrower than
+    # its return annotation; nil otherwise.
+    def narrowed_return(site : Semantics::Site, owner : Semantics::TypeId) : TyId?
+      Infer.narrowed_return(@table, @ctx, @return_type, site, owner)
+    end
+  end
+
   # Flow-sensitive local type inference over one body.
   #
   # Forward dataflow on the body's `Flow::CFG`: the state is an environment
@@ -321,47 +376,18 @@ module ClearLS::Types
       end
     end
 
-    @cached_return_type : TyId? = nil
-
     def return_type : TyId
-      if cached = @cached_return_type
-        return cached
-      end
       srcs = cfg.returns.select { |s| @live_out.includes?(s.block.value) }
       return @table.no_return if srcs.empty?
       ts = srcs.map { |s| s.expr.try { |x| source_value(x) } || nil_t }
       union_or_unknown(ts.uniq)
     end
 
-    # Drops transient solver state, CST/source references, and native parsers
-    # once `run` completes. Call only for results cached in `IDE::Typing#@results`
-    # (never for uncached callers that replay `env_before`/`binding_type_at`).
-    def compact! : self
-      @cached_return_type = return_type if @cfg
-      @cfg = nil
-      @in.clear
-      @end_env.clear
-      @live_out.clear
-      @visits.clear
-      @pending.clear
-      @rank.clear
-      @by_rank.clear
-      @reached.clear
-      @env.clear
-      @captured.clear
-      @captured_types.clear
-      @jump_values.clear
-      @enter_block.clear
-      @reentries.clear
-      @yields_cache.clear
-      @overridden_below.clear
-      @with_yield.clear
-      @const_cache.clear
-      @ivar_cache.clear
-      @tree = nil
-      @source = nil
-      @resolver = nil
-      self
+    # Extracts an immutable `InferResult` holding only queryable outputs so
+    # this transient solver (CFG, worklist, caches, CST/source references,
+    # and closures) can be collected once `run` completes.
+    def to_result : InferResult
+      InferResult.new(@table, @ctx, @types, @binding_types, @dead_binding_types, @resolutions, @builtin_calls, return_type)
     end
 
     # The type a call gets from this def's body when it is narrower than
@@ -369,21 +395,25 @@ module ClearLS::Types
     # otherwise. Run on the def's own body inference, so its type params
     # (`T`) are meaningful and stay open.
     def narrowed_return(site : Semantics::Site, owner : Semantics::TypeId) : TyId?
+      Infer.narrowed_return(@table, @ctx, return_type, site, owner)
+    end
+
+    def self.narrowed_return(table : TypeTable, ctx : DefContext, body_return : TyId,
+                             site : Semantics::Site, owner : Semantics::TypeId) : TyId?
       item = site.item
       return nil unless item.kind.def?
       sig = item.signature || return nil
       return nil if sig.is_abstract
       text = sig.return_type || return nil
-      declared = parse_type(text)
-      return nil if declared == @table.void
-      return nil unless narrowed_by_body?(declared)
+      declared = TypeExprParser.parse(text, table, ctx.ns, ctx.type_params)
+      return nil if declared == table.void
+      return nil unless narrowed_by_body?(table, declared)
       name = item.name
       key = sig.receiver ? "self.#{name}" : name
-      return nil unless owner == Semantics::DefMap::PROGRAM || !overridden_below?(owner, key)
-      body = return_type
-      return nil if @table.unknown?(body) || body == @table.no_return || bare_generic?(body)
-      return nil unless subtypes?(body, declared) && !subtype?(declared, body)
-      body
+      return nil unless owner == Semantics::DefMap::PROGRAM || !overridden_below?(table.def_map, owner, key)
+      return nil if table.unknown?(body_return) || body_return == table.no_return || bare_generic?(table, body_return)
+      return nil unless subtypes?(table, body_return, declared) && !subtype?(table, declared, body_return)
+      body_return
     end
 
     # Entry state of a reachable or analysed-unreachable block.
@@ -1229,6 +1259,25 @@ module ClearLS::Types
       const_value_type(site, owner)
     end
 
+    # Stateless entry point for hovering a constant without inferring a
+    # surrounding body.
+    def self.constant_type(
+      map : Semantics::DefMap,
+      table : TypeTable,
+      site : Semantics::Site,
+      owner : Semantics::TypeId,
+      *,
+      summaries : Summaries? = nil,
+      source_loader : SourceLoader? = nil,
+      macro_expander : MacroExpander? = nil,
+    ) : TyId
+      return table.unknown unless site.item.kind.constant?
+      enum_owner(map, owner, site).try { |eo| return table.named(eo) }
+      value = site.item.detail || return table.unknown
+      t = value_text_type(value, table, owner, source_loader: source_loader)
+      table.unknown?(t) ? const_expr_type(map, table, site, owner, summaries, source_loader, macro_expander) : t
+    end
+
     private def flags_enum?(id : Semantics::TypeId) : Bool
       map[id].sites.any? { |s| s.item.annotations.any? { |a| a == "Flags" || a == "::Flags" } }
     end
@@ -1246,6 +1295,10 @@ module ClearLS::Types
     # The enum that declares *site* when *site* is one of its members
     # (lookup may find it through an ancestor of *from*).
     private def enum_owner(from : Semantics::TypeId, site : Semantics::Site) : Semantics::TypeId?
+      Infer.enum_owner(map, from, site)
+    end
+
+    protected def self.enum_owner(map : Semantics::DefMap, from : Semantics::TypeId, site : Semantics::Site) : Semantics::TypeId?
       map.ancestors(from).find do |a|
         map[a].kind.enum? && map[a].members[site.item.name]?.try(&.includes?(site))
       end
@@ -1284,7 +1337,7 @@ module ClearLS::Types
     # literal value, closed off after the last complete top-level entry:
     # `Slice(UInt64).literal(1, 2, 3, ...)` → `Slice(UInt64).literal(1, 2)`,
     # `{"a" => 1, ...}` → `{"a" => 1}`.
-    private def truncated_value_src(text : String) : String?
+    private def self.truncated_value_src(text : String) : String?
       stripped = text.strip
       if stripped.starts_with?("begin") && stripped.ends_with?("end")
         # `begin; data = Array(T).new(n); put(...) x1000; data; end`: keep
@@ -1300,9 +1353,21 @@ module ClearLS::Types
     # Infers a constant's value expression (`%w(a b)`, `[1, 2]`, calls) as
     # a tiny body in the owner's namespace, through the summary cache.
     private def const_expr_type(site : Semantics::Site, owner : Semantics::TypeId) : TyId
-      cache = @summaries || return @table.unknown
-      loader = @source_loader || return @table.unknown
-      self_t = owner == Semantics::DefMap::PROGRAM ? @table.unknown : @table.metaclass(@table.named(owner))
+      Infer.const_expr_type(map, @table, site, owner, @summaries, @source_loader, @macro_expander)
+    end
+
+    protected def self.const_expr_type(
+      map : Semantics::DefMap,
+      table : TypeTable,
+      site : Semantics::Site,
+      owner : Semantics::TypeId,
+      summaries : Summaries?,
+      source_loader : SourceLoader?,
+      macro_expander : MacroExpander?,
+    ) : TyId
+      cache = summaries || return table.unknown
+      loader = source_loader || return table.unknown
+      self_t = owner == Semantics::DefMap::PROGRAM ? table.unknown : table.metaclass(table.named(owner))
       # Big data tables (`POW10_SPLIT = [...]` with thousands of entries)
       # are typed from a prefix: their first elements decide the element
       # type in practice, and lowering them all costs hundreds of ms.
@@ -1320,18 +1385,18 @@ module ClearLS::Types
                   node.field(Syntax::Field::Rhs) || next nil
                 end
           ctx = DefContext.new(owner, self_t, map[owner].type_params)
-          inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, @table)
+          inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, table)
           inner.source_loader = loader
           inner.summaries = cache
           inner.summarising = true
-          inner.macro_expander = @macro_expander
+          inner.macro_expander = macro_expander
           inner.file = site.file
           inner.with_tree(rhs.tree).run
           Summaries::Summary.new(inner.return_type, [] of TyId)
         ensure
           truncated_tree.try(&.dispose)
         end
-      end.returns.tap { |t| return @table.unknown if t == @table.pending }
+      end.returns.tap { |t| return table.unknown if t == table.pending }
     end
 
     def self.value_text_type(value : String, table : TypeTable, ns : Semantics::TypeId,
@@ -2042,18 +2107,26 @@ module ClearLS::Types
 
     # Nominal subtyping via DefMap ancestors (generic args ignored).
     def subtype?(a : TyId, b : TyId) : Bool
+      Infer.subtype?(@table, a, b)
+    end
+
+    def self.subtype?(table : TypeTable, a : TyId, b : TyId) : Bool
       return true if a == b
-      ta, tb = @table[a], @table[b]
-      return @table.members(b).any? { |m| subtype?(a, m) } if tb.kind.union?
+      ta, tb = table[a], table[b]
+      return table.members(b).any? { |m| subtype?(table, a, m) } if tb.kind.union?
       return false unless ta.kind.named? && tb.kind.named?
       return ta.args.empty? || tb.args.empty? || ta.args == tb.args if ta.def_id == tb.def_id
-      map.ancestors(ta.def_id.not_nil!).includes?(tb.def_id.not_nil!)
+      table.def_map.ancestors(ta.def_id.not_nil!).includes?(tb.def_id.not_nil!)
     end
 
     # Whether every member of *a* fits *b* (a union body against a wider
     # annotation: `def f : Number; rand < 0.5 ? 1 : 1.0; end`).
     private def subtypes?(a : TyId, b : TyId) : Bool
-      @table.members(a).all? { |m| subtype?(m, b) }
+      Infer.subtypes?(@table, a, b)
+    end
+
+    protected def self.subtypes?(table : TypeTable, a : TyId, b : TyId) : Bool
+      table.members(a).all? { |m| subtype?(table, m, b) }
     end
 
     # Whether a member of *t* names a generic type without its arguments
@@ -2061,8 +2134,13 @@ module ClearLS::Types
     # ignores generic args, so such a type would wrongly pass the return
     # narrowing check.
     private def bare_generic?(t : TyId) : Bool
-      @table.members(t).any? do |m|
-        ty = @table[m]
+      Infer.bare_generic?(@table, t)
+    end
+
+    protected def self.bare_generic?(table : TypeTable, t : TyId) : Bool
+      map = table.def_map
+      table.members(t).any? do |m|
+        ty = table[m]
         ty.kind.named? && ty.args.empty? && (id = ty.def_id) && !map[id].type_params.empty?
       end
     end
@@ -3594,22 +3672,26 @@ module ClearLS::Types
     # non-nil member has subtypes (`Base?` with `Foo < Base`). A concrete
     # leaf type cannot be narrowed (`Foo?` keeps its annotation).
     private def narrowed_by_body?(declared : TyId) : Bool
-      ty = @table[declared]
+      Infer.narrowed_by_body?(@table, declared)
+    end
+
+    protected def self.narrowed_by_body?(table : TypeTable, declared : TyId) : Bool
+      ty = table[declared]
       if ty.kind.union?
-        non_nil = @table.members(declared).reject { |m| @table.nil_type?(m) }
+        non_nil = table.members(declared).reject { |m| table.nil_type?(m) }
         return true if non_nil.size >= 2
-        return non_nil.any? { |m| named_with_subtypes?(m) }
+        return non_nil.any? { |m| named_with_subtypes?(table, m) }
       end
-      named_with_subtypes?(declared)
+      named_with_subtypes?(table, declared)
     end
 
     # A named type with subtypes in this program: something narrower than
     # the annotation exists.
-    private def named_with_subtypes?(t : TyId) : Bool
-      ty = @table[t]
+    private def self.named_with_subtypes?(table : TypeTable, t : TyId) : Bool
+      ty = table[t]
       return false unless ty.kind.named?
       id = ty.def_id || return false
-      !map.subtypes(id).empty?
+      !table.def_map.subtypes(id).empty?
     end
 
     # Whether a descendant of the receiver's type overrides the called
@@ -3633,10 +3715,14 @@ module ClearLS::Types
     private def overridden_below?(recv_id : Semantics::TypeId, key : String) : Bool
       k = {recv_id, key}
       @overridden_below.fetch(k) do
-        visible = map.lookup_member(recv_id, key)
-        @overridden_below[k] = map.descendants(recv_id).any? do |d|
-          map.lookup_member(d, key).any? { |s| s.item.kind.def? && !visible.includes?(s) }
-        end
+        @overridden_below[k] = Infer.overridden_below?(map, recv_id, key)
+      end
+    end
+
+    protected def self.overridden_below?(map : Semantics::DefMap, recv_id : Semantics::TypeId, key : String) : Bool
+      visible = map.lookup_member(recv_id, key)
+      map.descendants(recv_id).any? do |d|
+        map.lookup_member(d, key).any? { |s| s.item.kind.def? && !visible.includes?(s) }
       end
     end
 
