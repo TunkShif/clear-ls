@@ -61,7 +61,7 @@ class Person
     __t(@values)
     __t(@unknown_addr)
     __t(@typed_addr)
-    __t(@lib_age) # cls: ?  rule 6 comes from compiler facts only
+    __t(@lib_age)
     __t(@out_age) # cls: ?  rule 7 comes from compiler facts only
     __t(@maybe)
     __t(@either)

@@ -187,7 +187,7 @@ hit them:
 |---|---|---|---|---|
 | J1 | `@age = 0`, `@addr = Address.new`, `@vals = Array(Int32).new` | literal / `T.new` type | `?` | **fixed (step 8)**: `Origin::Assigned` ivar items from def bodies; literals include collections and `c ? a : b` of literals |
 | J2 | `@nick = nick` with `nick = "x"`, `@p3 = obj` with `obj : Int64` | param restriction / default | `?` | **fixed (step 8)** |
-| J3 | `@x = Address.make`, `@x = LibX.compute`, `LibX.get(out @x)` | class method / fun / `out` type | `?` | `Type.m` with a declared return or ending in `new` **fixed (step 8)**; lib funs and `out` are left to compiler facts (decision 5, accepted) |
+| J3 | `@x = Address.make`, `@x = LibX.compute`, `LibX.get(out @x)` | class method / fun / `out` type | `?` | `Type.m` and lib funs **fixed** (step 8 + #54 unified `ivar_init_expr_type` fallback); `out` is left to compiler facts (decision 5, accepted) |
 | J4 | an ivar assigned outside every `initialize` | `T \| Nil` | — | **fixed (step 8)**: Nil unless every `initialize` assigns it; class vars assigned in defs are nilable |
 
 Compiler facts already fill these after a successful check and take

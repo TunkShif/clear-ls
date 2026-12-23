@@ -1749,17 +1749,19 @@ module ClearLS::Types
         end
         return table.union(types.uniq) unless types.empty?
         unless assigned.empty?
-          return assigned_ivar_type(map, table, anc, name, class_var, assigned, summaries: summaries, source_loader: source_loader)
+          return assigned_ivar_type(map, table, anc, name, class_var, assigned,
+            summaries: summaries, source_loader: source_loader, macro_expander: macro_expander)
         end
       end
       table.unknown
     end
 
-    # Infers a class-level `@x = expr` / `@@x = expr` or untyped accessor /
-    # `record` default through `Summaries#ivar_init`, matching `const_expr_type`.
-    # Class-body `@x = expr` and `property`/`getter` defaults evaluate with
-    # metaclass `self` (as in Crystal and `Typing#run`'s `type_body_self`);
-    # built-in `record` field defaults evaluate in `initialize` with instance `self`.
+    # Infers a class-level or def-body `@x = expr` / `@@x = expr` or untyped
+    # accessor / `record` default through `Summaries#ivar_init`, matching
+    # `const_expr_type`. Class-body `@x = expr` and `property`/`getter`
+    # defaults evaluate with metaclass `self`; built-in `record` defaults and
+    # instance-def assignments evaluate with instance `self` (`def self.*`
+    # assignments use metaclass `self`).
     private def self.ivar_init_expr_type(
       site : Semantics::Site,
       text : String,
@@ -1770,13 +1772,38 @@ module ClearLS::Types
       summaries : Summaries?,
       source_loader : SourceLoader?,
       macro_expander : MacroExpander?,
+      *,
+      def_self : Bool = false,
+      enclosing_sig : Items::Signature? = nil,
     ) : TyId
       return literal_expr_type(text, table, anc) unless summaries
       return table.unknown if text.bytesize > MAX_CONST_BYTES
       info = map[anc]
       inst_t = table.named(anc, info.type_params.map { |p| table.type_param(p) })
-      self_t = record_initializer?(site, info, class_var) ? inst_t : table.metaclass(inst_t)
+      self_t = if def_self
+                 site.item.doc.try(&.starts_with?("self.")) ? table.metaclass(inst_t) : inst_t
+               else
+                 record_initializer?(site, info, class_var) ? inst_t : table.metaclass(inst_t)
+               end
       summaries.ivar_init(site, self_t) do
+        wrapped = if def_src = enclosing_def_init_source(site, text, enclosing_sig)
+                    tparams = info.type_params + enclosing_sig.not_nil!.free_vars
+                    Syntax::Parser.with_tree(def_src) do |tree|
+                      next nil.as(Summaries::Summary?) if tree.has_error?
+                      def_node = tree.root.named_children.first?
+                      next nil.as(Summaries::Summary?) unless def_node && def_node.kind.method_def?
+                      ctx = DefContext.new(anc, self_t, tparams)
+                      inner = Infer.new(HIR::LowerBody.lower(def_node), ctx, table)
+                      inner.source_loader = source_loader
+                      inner.summaries = summaries
+                      inner.summarising = false
+                      inner.macro_expander = macro_expander
+                      inner.file = site.file
+                      inner.with_tree(tree).run
+                      Summaries::Summary.new(inner.return_type, [] of TyId).as(Summaries::Summary?)
+                    end
+                  end
+        next wrapped if wrapped
         with_initializer_rhs(text) do |rhs, tree|
           ctx = DefContext.new(anc, self_t, info.type_params)
           inner = Infer.new(HIR::LowerBody.lower(rhs), ctx, table)
@@ -1789,6 +1816,52 @@ module ClearLS::Types
           Summaries::Summary.new(inner.return_type, [] of TyId)
         end
       end.returns.tap { |t| return table.unknown if t == table.pending }
+    end
+
+    private def self.enclosing_def_signature(map : Semantics::DefMap, owner : Semantics::TypeId, site : Semantics::Site) : Items::Signature?
+      def_name = site.item.doc || return nil
+      sites = map[owner].members[def_name]? || return nil
+      def_site = sites.find { |s| s.item.kind.def? && s.file == site.file && s.item.range.covers?(site.item.range) }
+      def_site.try(&.item.signature)
+    end
+
+    # When a def-body ivar assignment RHS references a parameter name of its
+    # enclosing def, wraps it in a synthetic `def __ivar_init(...)` so
+    # parameter restrictions, chained defaults, and method shadowing apply.
+    private def self.enclosing_def_init_source(site : Semantics::Site, text : String, sig : Items::Signature?) : String?
+      return nil unless sig && !sig.params.empty?
+      is_param = site.item.origin.param?
+      relevant = sig.params.select { |p| !is_param || p.range.start < site.item.range.start }
+      return nil if relevant.empty?
+      mentions = relevant.any? do |p|
+        name = p.name.try(&.lchop("@@").lchop('@'))
+        name && !name.empty? && text.includes?(name)
+      end
+      return nil unless mentions
+      parts = [] of String
+      relevant.each do |p|
+        local = p.name.try(&.lchop("@@").lchop('@'))
+        case p.kind
+        in .splat?
+          parts << (local && !local.empty? ? "*#{local}" : "*")
+        in .double_splat?
+          next unless local && !local.empty?
+          parts << "**#{local}"
+        in .block?
+          next unless local && !local.empty?
+          s = "&#{local}"
+          s += " : #{p.restriction}" if p.restriction
+          parts << s
+        in .positional?
+          next unless local && !local.empty?
+          s = local
+          s += " : #{p.restriction}" if p.restriction
+          s += " = #{p.default}" if p.default
+          parts << s
+        end
+      end
+      return nil if parts.empty?
+      "def __ivar_init(#{parts.join(", ")})\n#{text}\nend\n"
     end
 
     private def self.record_initializer?(site : Semantics::Site, info : Semantics::TypeInfo, class_var : Bool) : Bool
@@ -1825,11 +1898,13 @@ module ClearLS::Types
     # doesn't assign it (or the type has none, for ivars only set later).
     def self.assigned_ivar_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
                                 name : String, class_var : Bool, sites : Array(Semantics::Site),
-                                *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil) : TyId
+                                *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil,
+                                macro_expander : MacroExpander? = nil) : TyId
       info = map[owner]
       types = [] of TyId
       sites.each do |site|
-        t = assigned_value_type(map, table, owner, site.item.detail || "", summaries: summaries, source_loader: source_loader)
+        t = assigned_value_type(map, table, owner, site, class_var,
+          summaries: summaries, source_loader: source_loader, macro_expander: macro_expander)
         return table.unknown if table.unknown?(t)
         types << t
       end
@@ -1851,34 +1926,42 @@ module ClearLS::Types
       table.union(types.uniq)
     end
 
-    private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId, text : String,
-                                         *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil) : TyId
+    private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
+                                         site : Semantics::Site, class_var : Bool,
+                                         *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil,
+                                         macro_expander : MacroExpander? = nil) : TyId
+      text = site.item.detail || ""
       tparams = map[owner].type_params
       if text.starts_with?(": ")
         return TypeExprParser.parse(text[2..], table, owner, tparams)
       end
       v = (text.starts_with?("= ") ? text[2..] : text).strip
+      return table.unknown if v.empty? || v == "?"
       t = value_text_type(v, table, owner, tparams, source_loader: source_loader)
       return t unless table.unknown?(t)
+      if summaries
+        enclosing_sig = enclosing_def_signature(map, owner, site)
+        return ivar_init_expr_type(site, v, map, table, owner, class_var, summaries, source_loader, macro_expander,
+          def_self: true, enclosing_sig: enclosing_sig)
+      end
       t = literal_expr_type(v, table, owner)
       return t unless table.unknown?(t)
-      # `Type.method(...)` (rule 4): a class method with a declared return,
-      # or `new`.
+      # Fallback without summaries: `Type.method(...)` with a declared return
+      # or `new` (skipping bare generics whose type args need full inference).
       if call = parse_type_call(v, table, owner, tparams)
         tt, method = call
         tr = table[tt]
         return table.unknown unless tr.kind.named?
         id = tr.def_id.not_nil!
         if method == "new"
-          summaries.try &.note_call_name("new")
-          summaries.try &.note_call_name("initialize")
-          return custom_new?(table, tt, v, source_loader: source_loader) ? table.unknown : tt
+          bare = tr.args.empty? && !map[id].type_params.empty?
+          return table.unknown if bare || custom_new?(table, tt, v, source_loader: source_loader)
+          return tt
         end
-        summaries.try &.note_call_name(method)
         class_sites = map.lookup_class_member(id, method)
-        class_sites.each do |(site, site_owner)|
-          next unless site.item.kind.def?
-          r = site.item.signature.try(&.return_type) || next
+        class_sites.each do |(csite, site_owner)|
+          next unless csite.item.kind.def?
+          r = csite.item.signature.try(&.return_type) || next
           ret = TypeExprParser.parse(r, table, site_owner, map[site_owner].type_params, tt)
           if site_owner == id && !tr.args.empty? && tr.args.size == map[id].type_params.size
             ret = Subst.apply(table, ret, map[id].type_params.zip(tr.args).to_h)
@@ -1887,8 +1970,8 @@ module ClearLS::Types
         end
         # Constructor-like class method without a return type whose body
         # ends in `new(...)` (the book's rule 4 body case).
-        class_sites.each do |(site, _)|
-          return tt if site.item.kind.def? && class_method_news?(site, source_loader)
+        class_sites.each do |(csite, _)|
+          return tt if csite.item.kind.def? && class_method_news?(csite, source_loader)
         end
       end
       table.unknown

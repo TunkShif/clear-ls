@@ -1856,6 +1856,134 @@ describe "Types::Infer op_assign and multi-target ivar/cvar assignments" do
   end
 end
 
+describe "Types::Infer unified def-body assigned ivar/cvar inference" do
+  # Regression coverage for #54 (and composition with #52, #53, #59).
+  it "infers constants, bare generic constructors, fallback expressions, unannotated helpers, lazy/multi assigns, and param expressions" do
+    r = infer(<<-CR, line_of_def: -1)
+      DEFAULT_PORT = 3000
+
+      struct Config
+        property size : Int32 = 1
+      end
+
+      module App
+        def self.config
+          Config.new
+        end
+
+        def self.env_or_nil : String?
+          nil
+        end
+      end
+
+      module ModelMethods
+        def create(name : String)
+          new(name)
+        end
+      end
+
+      class User
+        extend ModelMethods
+        def initialize(@name : String)
+        end
+      end
+
+      class Box(T)
+        def initialize(@val : T)
+        end
+      end
+
+      def make_options
+        Config.new
+      end
+
+      def make_pair
+        {42, "pair"}
+      end
+
+      class Server
+        def initialize(a = 1, b = a + 1, @opts = make_options)
+          @port = DEFAULT_PORT
+          @box = Box.new(1)
+          @env = App.env_or_nil || "development"
+          @cfg = App.config
+          @user = User.create("alice")
+          @sum = a + b
+          @p1, @p2 = make_pair
+        end
+
+        def ensure_lazy
+          @lazy_cfg ||= App.config
+        end
+
+        def inspect_all
+          {
+            port: @port,
+            box:  @box,
+            env:  @env,
+            cfg:  @cfg,
+            opts: @opts,
+            user: @user,
+            sum:  @sum,
+            p1:   @p1,
+            p2:   @p2,
+            lazy: @lazy_cfg,
+          }
+        end
+      end
+
+      def run_server
+        res = Server.new.inspect_all
+        res
+      end
+      CR
+    type_of_local(r, "res").should eq "NamedTuple(port: Int32, box: Box(Int32), env: String, cfg: Config, opts: Config, user: User, sum: Int32, p1: Int32, p2: String, lazy: Config?)"
+  end
+
+  it "cuts recursive assigned-ivar cycles cleanly and avoids local-variable shadowing false positives" do
+    r = infer(<<-CR, line_of_def: -1)
+      class Cyclic
+        def initialize
+          @x = self.foo
+        end
+
+        def foo
+          @x
+        end
+
+        def read
+          v = @x
+          v
+        end
+      end
+
+      class Shadowed
+        def port : String
+          "8080"
+        end
+
+        def initialize
+          port = 3000
+          @port = port
+        end
+
+        def read
+          p = @port
+          p
+        end
+      end
+
+      def run_edge
+        c = Cyclic.new.read
+        s = Shadowed.new.read
+        {c, s}
+      end
+      CR
+    type_of_local(r, "c").should eq "?"
+    type_of_local(r, "s").should eq "?"
+  end
+end
+
 describe "Types::Infer inherited extend modules" do
   it "resolves extended module methods inherited through superclasses with true owner namespace" do
     r = infer(<<-CR, line_of_def: -1)
@@ -2385,7 +2513,7 @@ describe "Types::Infer heredocs" do
 
     # Query A *after* constructing B: previously B overwrote Infer.news_check globally.
     typing_a.table.to_s(typing_a.ivar_type(holder_a, "@w", false, ctx_a)).should eq "Widget"
-    typing_b.table.unknown?(typing_b.ivar_type(holder_b, "@w", false, ctx_b)).should be_true
+    typing_b.table.to_s(typing_b.ivar_type(holder_b, "@w", false, ctx_b)).should eq "Int32"
     _ = state_a
     _ = state_b
   end

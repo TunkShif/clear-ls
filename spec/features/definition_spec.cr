@@ -331,4 +331,39 @@ describe "typeDefinition on lazily initialized ivars" do
       lines.should contain 1
     end
   end
+
+  # Regression coverage for #54.
+  it "jumps to Config for @config = App.config assigned in initialize" do
+    files = {"src/app.cr" => <<-CR}
+      struct Config
+        property size : Int32 = 1
+      end
+
+      module App
+        def self.config
+          Config.new
+        end
+      end
+
+      class CLI
+        def initialize
+          @config = App.config
+        end
+
+        def run
+          c = @config
+          c
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      td = c.request("textDocument/typeDefinition", {
+        textDocument: {uri: u},
+        position:     c.pos("src/app.cr", "c = @config", 4),
+      })
+      lines = td.as_a.map { |x| x["range"]["start"]["line"].as_i + 1 }
+      lines.should contain 1
+    end
+  end
 end

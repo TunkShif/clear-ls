@@ -760,3 +760,55 @@ describe "hover on op_assign and multi-target assigned ivars" do
     end
   end
 end
+
+describe "hover on def-body assigned ivars via unified Infer fallback" do
+  # Regression coverage for #54.
+  it "infers constants, bare generics, fallback operators, and unannotated class helpers in initialize" do
+    files = {"src/app.cr" => <<-CR}
+      DEFAULT_PORT = 3000
+
+      struct Config
+        property size : Int32 = 1
+      end
+
+      module App
+        def self.config
+          Config.new
+        end
+
+        def self.fetch_env : String?
+          nil
+        end
+      end
+
+      class Holder(T)
+        def initialize(@val : T)
+        end
+      end
+
+      class Server
+        def initialize
+          @port = DEFAULT_PORT
+          @box = Holder.new(1)
+          @env = App.fetch_env || "development"
+          @cfg = App.config
+        end
+
+        def inspect_all
+          p = @port
+          b = @box
+          e = @env
+          c = @cfg
+          {p, b, e, c}
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "p = @port").should contain "p : Int32\n"
+      c.hover!("src/app.cr", "b = @box").should contain "b : Holder(Int32)\n"
+      c.hover!("src/app.cr", "e = @env").should contain "e : String\n"
+      c.hover!("src/app.cr", "c = @cfg").should contain "c : Config\n"
+    end
+  end
+end

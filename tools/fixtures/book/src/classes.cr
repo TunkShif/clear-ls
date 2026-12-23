@@ -20,7 +20,7 @@ class Person
     __t(@lucky_number)
     __t(@@count)
     __t(@from_cm)
-    __t(@from_lib) # cls: ?  ivar rule 6 (lib fun result) comes from compiler facts only
+    __t(@from_lib)
     __t(@out_v) # cls: ?  ivar rule 7 (out) comes from compiler facts only
     __t(self)
   end
