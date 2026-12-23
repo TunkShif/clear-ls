@@ -1273,7 +1273,7 @@ module ClearLS::Types
       value = site.item.detail || return @table.unknown
       key = {owner.value, site.item.name}
       @const_cache[key] ||= begin
-        t = Infer.value_text_type(value, @table, owner)
+        t = Infer.value_text_type(value, @table, owner, source_loader: @source_loader)
         @table.unknown?(t) ? const_expr_type(site, owner) : t
       end
     end
@@ -1335,7 +1335,8 @@ module ClearLS::Types
     end
 
     def self.value_text_type(value : String, table : TypeTable, ns : Semantics::TypeId,
-                             type_params : Enumerable(String) = [] of String) : TyId
+                             type_params : Enumerable(String) = [] of String,
+                             *, source_loader : SourceLoader? = nil) : TyId
       v = value.strip
       return table.unknown if v.empty?
       case v
@@ -1377,7 +1378,7 @@ module ClearLS::Types
           # left to the full inference of the value.
           ty = table[t]
           bare = ty.kind.named? && ty.args.empty? && !table.def_map[ty.def_id.not_nil!].type_params.empty?
-          return bare || custom_new?(table, t, v) ? table.unknown : t
+          return bare || custom_new?(table, t, v, source_loader: source_loader) ? table.unknown : t
         end
       end
 
@@ -1478,7 +1479,8 @@ module ClearLS::Types
     # unknown, other overloads may match (the `self.new(pull :
     # JSON::PullParser)` that `json/from_json.cr` adds to stdlib types):
     # not custom.
-    private def self.custom_new?(table : TypeTable, t : TyId, text : String) : Bool
+    private def self.custom_new?(table : TypeTable, t : TyId, text : String,
+                                 *, source_loader : SourceLoader? = nil) : Bool
       cur = table[t].def_id
       map = table.def_map
       resolver = CallResolver.new(table)
@@ -1494,7 +1496,7 @@ module ClearLS::Types
           custom = if r = s.item.signature.try(&.return_type)
                      TypeExprParser.parse(r, table, id, map[id].type_params, t) != t
                    else
-                     !class_method_news?(s)
+                     !class_method_news?(s, source_loader)
                    end
           return true if custom
         end
@@ -1595,11 +1597,11 @@ module ClearLS::Types
             end
             if d = site.item.detail
               t = if site.item.initializer?
-                    v = value_text_type(d, table, anc, info.type_params)
+                    v = value_text_type(d, table, anc, info.type_params, source_loader: source_loader)
                     table.unknown?(v) ? ivar_init_expr_type(site, d, map, table, anc, class_var, summaries, source_loader, macro_expander) : v
                   else
                     v = TypeExprParser.parse(d, table, anc, info.type_params)
-                    table.unknown?(v) ? value_text_type(d, table, anc, info.type_params) : v
+                    table.unknown?(v) ? value_text_type(d, table, anc, info.type_params, source_loader: source_loader) : v
                   end
               types << t unless table.unknown?(t)
             end
@@ -1618,7 +1620,7 @@ module ClearLS::Types
         end
         return table.union(types.uniq) unless types.empty?
         unless assigned.empty?
-          return assigned_ivar_type(map, table, anc, name, class_var, assigned, summaries: summaries)
+          return assigned_ivar_type(map, table, anc, name, class_var, assigned, summaries: summaries, source_loader: source_loader)
         end
       end
       table.unknown
@@ -1694,11 +1696,11 @@ module ClearLS::Types
     # doesn't assign it (or the type has none, for ivars only set later).
     def self.assigned_ivar_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
                                 name : String, class_var : Bool, sites : Array(Semantics::Site),
-                                *, summaries : Summaries? = nil) : TyId
+                                *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil) : TyId
       info = map[owner]
       types = [] of TyId
       sites.each do |site|
-        t = assigned_value_type(map, table, owner, site.item.detail || "", summaries: summaries)
+        t = assigned_value_type(map, table, owner, site.item.detail || "", summaries: summaries, source_loader: source_loader)
         return table.unknown if table.unknown?(t)
         types << t
       end
@@ -1720,13 +1722,13 @@ module ClearLS::Types
     end
 
     private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId, text : String,
-                                         *, summaries : Summaries? = nil) : TyId
+                                         *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil) : TyId
       tparams = map[owner].type_params
       if text.starts_with?(": ")
         return TypeExprParser.parse(text[2..], table, owner, tparams)
       end
       v = (text.starts_with?("= ") ? text[2..] : text).strip
-      t = value_text_type(v, table, owner, tparams)
+      t = value_text_type(v, table, owner, tparams, source_loader: source_loader)
       return t unless table.unknown?(t)
       t = literal_expr_type(v, table, owner)
       return t unless table.unknown?(t)
@@ -1740,7 +1742,7 @@ module ClearLS::Types
         if method == "new"
           summaries.try &.note_call_name("new")
           summaries.try &.note_call_name("initialize")
-          return custom_new?(table, tt, v) ? table.unknown : tt
+          return custom_new?(table, tt, v, source_loader: source_loader) ? table.unknown : tt
         end
         summaries.try &.note_call_name(method)
         class_sites = map.lookup_class_member(id, method)
@@ -1756,7 +1758,7 @@ module ClearLS::Types
         # Constructor-like class method without a return type whose body
         # ends in `new(...)` (the book's rule 4 body case).
         class_sites.each do |(site, _)|
-          return tt if site.item.kind.def? && class_method_news?(site)
+          return tt if site.item.kind.def? && class_method_news?(site, source_loader)
         end
       end
       table.unknown
@@ -1801,12 +1803,14 @@ module ClearLS::Types
       end
     end
 
-    # Constructor-like class methods are recognised by the caller-provided
-    # source check below (set by `Typing`); without it, not at all.
-    class_property news_check : Proc(Semantics::Site, Bool)? = nil
-
-    private def self.class_method_news?(site : Semantics::Site) : Bool
-      @@news_check.try(&.call(site)) || false
+    # Constructor-like class methods (`def self.build; new; end`) are recognised
+    # from the def's CST loaded via *source_loader* (no global callback).
+    private def self.class_method_news?(site : Semantics::Site, source_loader : SourceLoader?) : Bool
+      node = source_loader.try(&.call(site)) || return false
+      body = node.field(Syntax::Field::Body) || return false
+      last = body.named_children.reject(&.kind.comment?).last? || return false
+      (last.kind.call? && last.field(Syntax::Field::Receiver).nil? && last.field_text(Syntax::Field::Method) == "new") ||
+        (last.kind.identifier? && last.text == "new")
     end
 
     # -- assignment ---------------------------------------------------------------
@@ -3686,7 +3690,7 @@ module ClearLS::Types
         sig.params.each_with_index do |p, i|
           next if bound.includes?(i) || !p.kind.positional? || p.restriction
           d = p.default || next
-          dt = Infer.value_text_type(d, @table, m.owner)
+          dt = Infer.value_text_type(d, @table, m.owner, source_loader: @source_loader)
           next if @table.unknown?(dt)
           args[i] = dt
           defaults[i] = dt

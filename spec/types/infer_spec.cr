@@ -2100,4 +2100,68 @@ describe "Types::Infer heredocs" do
     type_of_local(r2, "a").should eq "Tuple"
     type_of_local(r2, "b").should eq "NamedTuple"
   end
+
+  it "recognises constructor-like class methods via per-instance source_loader without global state" do
+    # #56: two independent workspaces must not pollute each other's class_method_news? lookup.
+    src_a = <<-CR
+      class Widget
+        def self.build
+          new
+        end
+      end
+
+      class Holder
+        def initialize
+          @w = Widget.build
+        end
+
+        def read
+          x = @w
+          x
+        end
+      end
+      CR
+    src_b = <<-CR
+      class Widget
+        def self.build
+          42
+        end
+      end
+
+      class Holder
+        def initialize
+          @w = Widget.build
+        end
+
+        def read
+          x = @w
+          x
+        end
+      end
+      CR
+
+    build_typing = ->(src : String, uri : String) do
+      vfs = ClearLS::VFS.new
+      pre = vfs.open("file:///prelude.cr", PRELUDE, 1_i64)
+      state = vfs.open(uri, src, 1_i64)
+      def_map = ClearLS::Semantics::DefMap.new
+      def_map.add_file(pre.id, ClearLS::Items::Lower.lower(pre.tree))
+      def_map.add_file(state.id, ClearLS::Items::Lower.lower(state.tree))
+      {state, ClearLS::IDE::Typing.new(def_map, vfs)}
+    end
+
+    state_a, typing_a = build_typing.call(src_a, "file:///ws_a/main.cr")
+    state_b, typing_b = build_typing.call(src_b, "file:///ws_b/main.cr")
+
+    holder_a = typing_a.def_map.lookup_path("Holder").not_nil!
+    holder_b = typing_b.def_map.lookup_path("Holder").not_nil!
+    ctx_a = ClearLS::Types::DefContext.new(holder_a, typing_a.self_type(holder_a), [] of String)
+    ctx_b = ClearLS::Types::DefContext.new(holder_b, typing_b.self_type(holder_b), [] of String)
+
+    # Query A *after* constructing B: previously B overwrote Infer.news_check globally.
+    typing_a.table.to_s(typing_a.ivar_type(holder_a, "@w", false, ctx_a)).should eq "Widget"
+    typing_b.table.unknown?(typing_b.ivar_type(holder_b, "@w", false, ctx_b)).should be_true
+    _ = state_a
+    _ = state_b
+  end
 end
