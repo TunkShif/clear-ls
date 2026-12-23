@@ -21,6 +21,11 @@ module ClearLS::Macros
       nil
     end
 
+    # `@def`; nil → the expansion fails.
+    def at_def : Value?
+      nil
+    end
+
     # `flag?(:x)`; nil → fail.
     def flag?(name : String) : Bool?
       nil
@@ -103,6 +108,23 @@ module ClearLS::Macros
       interp = Interpreter.new(@host, node, file, @step_limit, @max_output,
         recorder: recorder, call_file: source_file, macro_file: source_file, vars: vars, stdout_io: @stdout_io)
       run_with_spans(interp, recorder, source_file, node.range, vars: vars, saved: saved) { interp.run_inline(node) }
+    end
+
+    # Expands inline macro constructs (`{% begin %}`, `{{ }}`, `{% for %}`,
+    # `{% if %}`/`{% unless %}`, `{% %}`, `{% verbatim %}`) inside a regular
+    # `method_def`'s body and `rescue`/`else`/`ensure` clauses, returning the
+    # complete `def ... end` source with the original header preserved.
+    def expand_def_body(def_node : Syntax::Node, file : String) : Result
+      interp = Interpreter.new(@host, def_node, file, @step_limit, @max_output, stdout_io: @stdout_io)
+      text, failure, skipped = with_boundary(interp) { interp.run_def_body(def_node) }
+      if skipped
+        return Result.new(
+          text: nil,
+          failure: Failure.new("skip_file is not allowed inside a def body", def_node.range, false),
+          skipped_file: false,
+        )
+      end
+      Result.new(text: text, failure: failure, skipped_file: false)
     end
 
     # Expands a hook macro (`inherited`, `included`, `extended`,
@@ -299,6 +321,79 @@ module ClearLS::Macros
       bind_hook_args(macro_def, args)
       write_macro_def_body(macro_def)
       @io.to_s
+    end
+
+    # Expands inline macro constructs inside a regular `method_def`'s body and
+    # `rescue`/`else`/`ensure` clauses, preserving the original def header and
+    # all non-macro Crystal source verbatim.
+    def run_def_body(def_node : Syntax::Node) : String
+      fail!("expected method_def", def_node) unless def_node.kind.method_def?
+      @macro_range = def_node.range
+
+      regions = [] of Syntax::Node
+      def_node.field(Syntax::Field::Body).try { |b| regions << b }
+      def_node.fields(Syntax::Field::Rescue).each { |r| regions << r if r.named? }
+      def_node.field(Syntax::Field::Else).try { |e| regions << e }
+      def_node.field(Syntax::Field::Ensure).try { |e| regions << e }
+
+      splices = [] of Syntax::Node
+      regions.each do |region|
+        region.walk do |n|
+          next false if n.kind.method_def? || n.kind.macro_def?
+          if MACRO_NODES.includes?(n.kind)
+            splices << n
+            next false
+          end
+          true
+        end
+      end
+      splices.sort_by!(&.start_byte) if splices.size > 1
+
+      src = def_node.tree.text
+      pos = def_node.start_byte
+      splices.each do |s|
+        next if s.start_byte < pos
+        if s.start_byte > pos
+          write(src.byte_slice(pos, s.start_byte - pos))
+        end
+        fail!("cannot expand macro (parse error in body)", s) if s.has_error?
+        # Each top-level inline macro directive inside a def body has its own
+        # macro variable scope in Crystal (unlike sibling `{% %}` inside one
+        # `{% begin %}` block); keep `@temp_counter` monotonic so separate
+        # blocks in the same def never collide on `%fresh` names.
+        @vars.clear
+        @fresh.clear
+        run_def_macro_node(s)
+        pos = s.end_byte
+      end
+      if pos < def_node.end_byte
+        write(src.byte_slice(pos, def_node.end_byte - pos))
+      end
+      @io.to_s
+    end
+
+    private def run_def_macro_node(node : Syntax::Node) : Nil
+      step!(node)
+      case node.kind
+      when .macro_for?
+        emit_for(node)
+      when .macro_if?, .macro_unless?
+        emit_if(node)
+      when .macro_expression?
+        emit_expression(node)
+      when .macro_statement?
+        node.named_children.each { |s| exec_stmt(s) }
+      when .macro_begin?
+        node.field(Syntax::Field::Body).try { |b| write_body(b) }
+      when .macro_verbatim?
+        if inner = node.field(Syntax::Field::Body)
+          write(inner.text, SpanKind::MacroDef, @macro_file, inner.range)
+        end
+      when .macro_var?
+        write(fresh_name(node), SpanKind::CallSite, @call_file, @call.range)
+      else
+        fail!("unsupported inline macro node #{node.type}", node)
+      end
     end
 
     def from_caller?(node : Syntax::Node) : Bool
@@ -1509,7 +1604,7 @@ module ClearLS::Macros
       when "@top_level"
         @host.at_top_level || fail!("can't use @top_level here (no top-level context)", node)
       when "@def"
-        fail!("can't use @def in this expansion", node)
+        @host.at_def || fail!("can't use @def in this expansion", node)
       else
         NodeV.new(node, "InstanceVar")
       end

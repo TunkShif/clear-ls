@@ -113,6 +113,23 @@ private def expand_hook(
     macro_def, trigger, "hook.cr", trigger_file, trigger_range, macro_file, args: args)
 end
 
+private class DefBodyTestHost < Macros::Host
+  def initialize(@type_name : String, @def_node : Syntax::Node)
+  end
+
+  def at_type : Macros::Value?
+    Macros::TypeNodeV.new(NameRef.new(@type_name))
+  end
+
+  def at_def : Macros::Value?
+    Macros::NodeV.new(@def_node, "Def")
+  end
+
+  def flag?(name : String) : Bool?
+    name == "unix"
+  end
+end
+
 private def norm(res : Macros::SpanResult | Macros::Result) : String
   res.ok?.should be_true, res.failure.try(&.message)
   MacroSpec.normalize(res.text.not_nil!)
@@ -1962,5 +1979,60 @@ describe "Macro type hierarchy and AST node dispatch parity" do
       CR
     exec.ok?.should be_true
     exec.text.not_nil!.strip.should eq "7,4,42,10,nil,99,false,true"
+  end
+
+  it "expands inline macro templates inside def bodies with @type and @def" do
+    src = <<-CR
+      def self.make(x : Int32 = 1)
+        {% begin %}
+          {% if flag?(:unix) %}
+            {{ @type }}::Helper.new({{ @def.name.stringify }}, {{ @def.args.size }}, x)
+          {% else %}
+            nil
+          {% end %}
+        {% end %}
+      rescue ex
+        "{{ @type }}" + {{ @type.stringify }}
+      end
+      CR
+    def_node = find_def(src, "make")
+    host = DefBodyTestHost.new("User", def_node)
+    res = Macros::Expander.new(host).expand_def_body(def_node, "def_body.cr")
+    res.ok?.should be_true, res.failure.try(&.message)
+    expanded = res.text.not_nil!
+    # Normal Crystal string outside `{% begin %}` stays untouched; `{{ @type.stringify }}` expands.
+    expanded.should contain %(def self.make(x : Int32 = 1))
+    expanded.should contain %(User::Helper.new("make", 1, x))
+    expanded.should contain %("{{ @type }}" + "User")
+
+    # Separate top-level directives inside a def body do not leak macro vars,
+    # while distinct `{% begin %}` blocks get distinct `%fresh` variable names.
+    fresh_src = <<-CR
+      def two_begins
+        {% begin %}
+          %v = 1
+          %v
+        {% end %}
+        {% begin %}
+          %v = 2
+          %v
+        {% end %}
+      end
+      CR
+    fresh_res = Macros::Expander.new.expand_def_body(find_def(fresh_src, "two_begins"), "fresh.cr")
+    fresh_res.ok?.should be_true
+    fresh_text = fresh_res.text.not_nil!
+    fresh_text.should contain "__temp_0 = 1"
+    fresh_text.should contain "__temp_1 = 2"
+
+    # `skip_file` and budget overflow fail closed inside def bodies.
+    skip_src = "def bad\n  {% skip_file %}\nend"
+    skip_res = Macros::Expander.new.expand_def_body(find_def(skip_src, "bad"), "skip.cr")
+    skip_res.ok?.should be_false
+
+    loop_src = "def big\n  {% for i in 0...50 %}x = {{ i }}\n{% end %}\nend"
+    cap_res = Macros::Expander.new(step_limit: 20).expand_def_body(find_def(loop_src, "big"), "cap.cr")
+    cap_res.ok?.should be_false
+    cap_res.failure.not_nil!.message.should contain "steps"
   end
 end
