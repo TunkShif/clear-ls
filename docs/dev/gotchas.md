@@ -126,6 +126,34 @@ changing it. Grammar quirks are in
   types were unknown (the argument list is not always an `argument_list`).
   A block's `|*args|` binding collects a tuple of the block's arguments
   (marked by `HIR::Binding#splat?`).
+- **Metaclass dispatch (`MethodMatch#class_method`).** Never use
+  `sig.try(&.receiver)` alone to test for metaclass dispatch: `extend`ed
+  module class methods (`module ClassMethods; def create; new; end`) have
+  `sig.receiver == nil`. Carry `class_method : Bool` on `MethodMatch`,
+  key `Summaries#get` by `body_self` (so a module both `include`d and
+  `extend`ed on the same type gets distinct summaries), and resolve
+  generic `extend` bindings via `TypeTable#class_generic_bindings_for`
+  separately from instance `include_refs`.
+- **Parameter default flow (`HIR::ParamDefault` / `Flow::OpKind::BindDefault`).**
+  Keep each default's evaluation in its optional `goto(def_b, after)`
+  branch so a raising default (`NoReturn`) does not kill later defaults or
+  the body, and emit `BindDefault` in `after` so the bypass edge's
+  `Unknown` seed does not absorb the default type on merge. Don't seed
+  `Unknown` into `@binding_types` in `seed_params` (or `final_binding_types`
+  joins `Unknown | T` → `Unknown`), don't bind `Nil`-only defaults in
+  standalone mode (`def f(x = nil)` would make `if x` infeasible), and
+  encode omitted defaulted args distinctly from `Unknown` args in
+  `Summaries#get` (`OMITTED_ARG`).
+- **Def-body ivar/cvar assignments (`Origin::OpAssigned` & `ivar_init_expr_type`).**
+  `||=` / `&&=` read before writing, so `Items::Lower#assigned_ivars`
+  emits `Origin::OpAssigned` and `Infer.assigned_ivar_type` excludes it
+  from `all_init` (keeping `Nil` inside `initialize`). Def-body RHS
+  expressions outside `value_text_type` fall back to cached
+  `Infer.ivar_init_expr_type` (`InitKey` includes `fact_key` alongside
+  `start`/`name_start` for multi-target and macro-expanded sites; `doc`
+  starting with `"self."` selects metaclass `self`; param-referencing
+  RHSes wrap with the enclosing def's parameter list; bare local RHSes
+  emit `: T` or `?` in `assigned_ivars` to avoid shadowing `self.name`).
 
 ## Editors and LSP tests
 
@@ -219,7 +247,7 @@ changing it. Grammar quirks are in
   `items/item.cr`/`cond.cr`) needs the codec in `cache/pack.cr` updated;
   `spec/cache/pack_spec.cr` compares every ivar and fails if not. Bump
   `Cache::SCHEMA` for layout changes, and the patch version.
-- **Persistent expansion packs (`SCHEMA = 8`, `PackKind::Expansions`).**
+- **Persistent expansion packs (`PackKind::Expansions`, `SCHEMA >= 8`).**
   Never write `FileId`, `TypeId`, or `ExpansionStore` IDs to disk:
   `PersistedExpansionKey` and `PersistedSpanMap` use pack-relative paths,
   with `nil` path encoding `DefMapBuilder::VIRTUAL_FILE_ID`. Only persist
