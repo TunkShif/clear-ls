@@ -396,15 +396,19 @@ module ClearLS::IDE
 
       def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
         return nil if @typing.table[@scope].kind.unknown?
-        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope, staged: @staged_constants)
+        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope, staged: @staged_constants, file_path: file_path_loader)
       end
 
       private def type_ref(ty : Types::TyId) : Macros::TypeRef
-        MacroTypeRef.new(@typing.table, @typing.def_map, node_loader, ty)
+        MacroTypeRef.new(@typing.table, @typing.def_map, node_loader, ty, file_path: file_path_loader)
       end
 
       private def node_loader : Semantics::Site -> Syntax::Node?
         ->(site : Semantics::Site) { @typing.def_node(site) }
+      end
+
+      private def file_path_loader : FileId -> String?
+        ->(file : FileId) { @typing.file_path(file) }
       end
     end
 
@@ -488,6 +492,10 @@ module ClearLS::IDE
     private def body_is_def?(state : FileState, body : HIR::Body) : Bool
       node = state.tree.node_at(body.range.start, body.range.end) || return false
       node.kind.method_def? || node.kind.abstract_method_def?
+    end
+
+    def file_path(file : FileId) : String?
+      VFS.path_for(@vfs.uri(file))
     end
 
     def constant_type(site : Semantics::Site, owner : Semantics::TypeId) : Types::TyId

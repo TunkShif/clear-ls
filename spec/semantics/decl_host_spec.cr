@@ -1571,4 +1571,43 @@ describe "DeclTypeExpr, UnionTypeRef, and instantiated DeclTypeRef" do
     DeclHost.validate_reads?(host.reads, map, Set(String).new, nil, loader).should be_true
     Syntax::AnnotationCache.parse_count.should eq after_expand
   end
+
+  it "preserves constant declaration file and line metadata for container and scalar constants" do
+    # #56: __FILE__/__DIR__/__LINE__ in constants resolve at the constant's declaring site,
+    # not ("", 1) or the macro call site's location.
+    f_defs = FileId.new(0_u32)
+    f_call = FileId.new(1_u32)
+    defs_src = <<-CR
+      # line 1
+      class Config
+        PATHS = [__DIR__, __FILE__]
+        META = {file: __FILE__, line: __LINE__}
+        SINGLE_DIR = __DIR__
+        SINGLE_LINE = __LINE__
+      end
+      CR
+    trees, loader = parse_and_loader({f_defs => defs_src})
+    map = DefMap.new
+    map.add_file(f_defs, Items::Lower.lower(trees[f_defs]))
+    cfg = map.lookup_path("Config").not_nil!
+
+    paths = {f_defs => "/proj/src/config.cr", f_call => "/proj/src/caller.cr"}
+    host = DeclHost.new(map, cfg, f_call, node_loader: loader, file_path: ->(fid : FileId) { paths[fid]? })
+    res = expand_snippet(<<-CR, "inspect_loc", host, f_call)
+      macro inspect_loc
+        paths={{PATHS}}
+        meta={{META}}
+        single_dir={{SINGLE_DIR}}
+        single_line={{SINGLE_LINE}}
+        via_type={{@type.constant(:PATHS)}}
+      end
+      CR
+    res.ok?.should be_true, res.failure.try(&.message)
+    out = res.text.not_nil!
+    out.should contain(%(paths=["/proj/src", "/proj/src/config.cr"]))
+    out.should contain(%(meta={file: "/proj/src/config.cr", line: 4}))
+    out.should contain(%(single_dir="/proj/src"))
+    out.should contain(%(single_line=6))
+    out.should contain(%(via_type=["/proj/src", "/proj/src/config.cr"]))
+  end
 end

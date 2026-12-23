@@ -27,7 +27,9 @@ module ClearLS
       # *node_loader* loads the CST node for a site (defs, constants):
       # `Typing#def_node` in the server, a test loader in specs.
       def initialize(@table : Types::TypeTable, @def_map : Semantics::DefMap,
-                     @node_loader : Semantics::Site -> Syntax::Node?, ty : TId)
+                     @node_loader : Semantics::Site -> Syntax::Node?, ty : TId,
+                     *,
+                     @file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) })
         @ty = MacroTypeRef.normalize(@table, @def_map, ty)
       end
 
@@ -121,7 +123,7 @@ module ClearLS
           if site = @def_map.direct_constant_site(id, name)
             committed = @def_map.constant_values[{id, name}]?
             val_node = committed ? nil : @node_loader.call(site).try { |n| MacroTypeRef.constant_value_node(n) }
-            val = MacroTypeRef.stage_constant(id, name, committed, val_node, @table, @def_map, @node_loader, staged)
+            val = MacroTypeRef.stage_constant(id, name, site, committed, val_node, @table, @def_map, @node_loader, staged, file_path: @file_path)
             case val
             when Macros::Value then val
             when Syntax::Node  then interp.convert(val)
@@ -163,22 +165,23 @@ module ClearLS
                        node_loader : Semantics::Site -> Syntax::Node?,
                        text : String, scope_t : TId,
                        *,
-                       staged : Hash({Semantics::TypeId, String}, Macros::Value)? = nil) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+                       staged : Hash({Semantics::TypeId, String}, Macros::Value)? = nil,
+                       file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) }) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
         scope_def = table[scope_t].def_id || Semantics::DefMap::PROGRAM
         params = table[scope_t].def_id.try { |d| def_map[d].type_params } || [] of String
         params.each_with_index do |p, i|
           next unless p == text
           arg = table[scope_t].args[i]?
-          return new(table, def_map, node_loader, arg || table.type_param(p))
+          return new(table, def_map, node_loader, arg || table.type_param(p), file_path: file_path)
         end
         if owner = def_map.shadowing_constant_owner(text, scope_def)
-          return resolve_constant_in(table, def_map, node_loader, owner, text, staged)
+          return resolve_constant_in(table, def_map, node_loader, owner, text, staged, file_path)
         end
         ty = Types::TypeExprParser.parse(text, table, scope_def, params)
         unless deep_unknown?(table, ty)
-          return new(table, def_map, node_loader, ty)
+          return new(table, def_map, node_loader, ty, file_path: file_path)
         end
-        resolve_constant(table, def_map, node_loader, text, scope_def, staged)
+        resolve_constant(table, def_map, node_loader, text, scope_def, staged, file_path)
       end
 
       # Rebinds stored `DeclTypeRef`/`ParamTypeRef` nodes inside a committed
@@ -189,11 +192,12 @@ module ClearLS
         table : Types::TypeTable,
         def_map : Semantics::DefMap,
         node_loader : Semantics::Site -> Syntax::Node?,
+        file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) },
       ) : Macros::Value
         case val
         when Macros::TypeNodeV
           if ty = rebind_type_ref(val.ref, table, def_map)
-            Macros::TypeNodeV.new(new(table, def_map, node_loader, ty))
+            Macros::TypeNodeV.new(new(table, def_map, node_loader, ty, file_path: file_path))
           else
             val
           end
@@ -201,23 +205,23 @@ module ClearLS
           arr : Macros::ArrV? = nil
           Macros.guard_container(val) do
             arr = Macros::ArrV.new(
-              val.elems.map { |e| rebind_value(e, table, def_map, node_loader) },
-              val.of.try { |o| rebind_value(o, table, def_map, node_loader) },
+              val.elems.map { |e| rebind_value(e, table, def_map, node_loader, file_path) },
+              val.of.try { |o| rebind_value(o, table, def_map, node_loader, file_path) },
             )
           end
           arr.not_nil!
         when Macros::TupV
           tup : Macros::TupV? = nil
           Macros.guard_container(val) do
-            tup = Macros::TupV.new(val.elems.map { |e| rebind_value(e, table, def_map, node_loader) })
+            tup = Macros::TupV.new(val.elems.map { |e| rebind_value(e, table, def_map, node_loader, file_path) })
           end
           tup.not_nil!
         when Macros::HashV
           hash : Macros::HashV? = nil
           Macros.guard_container(val) do
             hash = Macros::HashV.new(
-              val.entries.map { |e| Macros::PairV.new(rebind_value(e.key, table, def_map, node_loader), rebind_value(e.value, table, def_map, node_loader)) },
-              val.of.try { |o| Macros::PairV.new(rebind_value(o.key, table, def_map, node_loader), rebind_value(o.value, table, def_map, node_loader)) },
+              val.entries.map { |e| Macros::PairV.new(rebind_value(e.key, table, def_map, node_loader, file_path), rebind_value(e.value, table, def_map, node_loader, file_path)) },
+              val.of.try { |o| Macros::PairV.new(rebind_value(o.key, table, def_map, node_loader, file_path), rebind_value(o.value, table, def_map, node_loader, file_path)) },
             )
           end
           hash.not_nil!
@@ -225,7 +229,7 @@ module ClearLS
           ntup : Macros::NTupV? = nil
           Macros.guard_container(val) do
             ntup = Macros::NTupV.new(
-              val.entries.map { |e| Macros::NamedV.new(e.name, rebind_value(e.value, table, def_map, node_loader)) },
+              val.entries.map { |e| Macros::NamedV.new(e.name, rebind_value(e.value, table, def_map, node_loader, file_path)) },
             )
           end
           ntup.not_nil!
@@ -233,8 +237,8 @@ module ClearLS
           range : Macros::RangeV? = nil
           Macros.guard_container(val) do
             range = Macros::RangeV.new(
-              rebind_value(val.from, table, def_map, node_loader),
-              rebind_value(val.to, table, def_map, node_loader),
+              rebind_value(val.from, table, def_map, node_loader, file_path),
+              rebind_value(val.to, table, def_map, node_loader, file_path),
               val.exclusive,
             )
           end
@@ -243,7 +247,7 @@ module ClearLS
           interp_v : Macros::StringInterpV? = nil
           Macros.guard_container(val) do
             interp_v = Macros::StringInterpV.new(
-              val.pieces.map { |p| p.is_a?(Macros::Value) ? rebind_value(p, table, def_map, node_loader).as(String | Macros::Value) : p },
+              val.pieces.map { |p| p.is_a?(Macros::Value) ? rebind_value(p, table, def_map, node_loader, file_path).as(String | Macros::Value) : p },
             )
           end
           interp_v.not_nil!
@@ -288,31 +292,33 @@ module ClearLS
       def self.stage_constant(
         owner : Semantics::TypeId,
         name : String,
+        site : Semantics::Site,
         committed : Macros::Value?,
         val_node : Syntax::Node?,
         table : Types::TypeTable,
         def_map : Semantics::DefMap,
         node_loader : Semantics::Site -> Syntax::Node?,
         staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
-      ) : Macros::Value | Syntax::Node | Nil
+        *,
+        file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) },
+      ) : Macros::Value | Nil
         key = {owner, name}
         if staged && (existing = staged[key]?)
           return existing
         end
         if committed
-          copy = rebind_value(committed, table, def_map, node_loader)
+          copy = rebind_value(committed, table, def_map, node_loader, file_path)
           staged[key] = copy if staged && copy.mutable_container?
           return copy
         end
         return nil unless val_node
-        if staged && Semantics::DeclHost.container_syntax_node?(val_node)
-          converted = Macros::Converter.new(Macros::Host.new, "", 1).convert(val_node)
-          if converted.mutable_container?
-            staged[key] = converted
-            return converted
-          end
+        file = file_path.call(site.file) || ""
+        line = val_node.lines[0].to_i + 1
+        converted = Macros::Converter.new(Macros::Host.new, file, line).convert(val_node)
+        if staged && Semantics::DeclHost.container_syntax_node?(val_node) && converted.mutable_container?
+          staged[key] = converted
         end
-        val_node
+        converted
       end
 
       # True when *ty* or any nested arg is Unknown (`Array(Foo)` with
@@ -330,6 +336,7 @@ module ClearLS
         text : String,
         scope_def : Semantics::TypeId,
         staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
+        file_path : FileId -> String?,
       ) : Macros::Value | Syntax::Node | Nil
         if idx = text.rindex("::")
           prefix = text[0, idx]
@@ -337,11 +344,11 @@ module ClearLS
           return nil if name.empty?
           owner = prefix.empty? ? Semantics::DefMap::PROGRAM : def_map.lookup_path(prefix, scope_def)
           return nil unless owner
-          resolve_constant_in(table, def_map, node_loader, owner, name, staged)
+          resolve_constant_in(table, def_map, node_loader, owner, name, staged, file_path)
         else
           cur = scope_def.as(Semantics::TypeId?)
           while c = cur
-            if res = resolve_constant_in(table, def_map, node_loader, c, text, staged)
+            if res = resolve_constant_in(table, def_map, node_loader, c, text, staged, file_path)
               return res
             end
             cur = def_map[c].namespace
@@ -357,11 +364,12 @@ module ClearLS
         owner : Semantics::TypeId,
         name : String,
         staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
+        file_path : FileId -> String?,
       ) : Macros::Value | Syntax::Node | Nil
         declaring_owner, site = def_map.lookup_constant_site(owner, name) || return nil
         committed = def_map.constant_values[{declaring_owner, name}]?
         val_node = committed ? nil : node_loader.call(site).try { |n| constant_value_node(n) }
-        stage_constant(declaring_owner, name, committed, val_node, table, def_map, node_loader, staged)
+        stage_constant(declaring_owner, name, site, committed, val_node, table, def_map, node_loader, staged, file_path: file_path)
       end
 
       def self.bare(table : Types::TypeTable, def_map : Semantics::DefMap, id : Semantics::TypeId) : TId
@@ -379,7 +387,7 @@ module ClearLS
       end
 
       private def tref(ty : TId) : V
-        Macros::TypeNodeV.new(MacroTypeRef.new(@table, @def_map, @node_loader, ty))
+        Macros::TypeNodeV.new(MacroTypeRef.new(@table, @def_map, @node_loader, ty, file_path: @file_path))
       end
 
       private def def_id : Semantics::TypeId?
@@ -602,7 +610,7 @@ module ClearLS
       end
 
       private def annotation_matches?(name : String, match : MacroTypeRef) : Bool
-        resolved = MacroTypeRef.resolve(@table, @def_map, @node_loader, name, @ty)
+        resolved = MacroTypeRef.resolve(@table, @def_map, @node_loader, name, @ty, file_path: @file_path)
         resolved.is_a?(MacroTypeRef) && resolved == match
       end
 

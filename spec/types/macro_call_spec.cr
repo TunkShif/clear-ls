@@ -1080,4 +1080,40 @@ describe "IDE::MacroTypeRef declaration-time constant accumulation" do
     inf.with_tree(tree).run
     table.to_s(inf.binding_type(body.bindings.select(&.name.== "v").last.id)).should eq "String"
   end
+
+  it "preserves constant declaration file and line metadata in IDE::MacroTypeRef" do
+    # #56: MacroTypeRef.stage_constant resolves __FILE__/__DIR__/__LINE__ at the constant site.
+    vfs = ClearLS::VFS.new
+    pre = vfs.open("file:///prelude.cr", PRELUDE, 1_i64)
+    defs = vfs.open("file:///proj/defs.cr", <<-CR, 1_i64)
+      # line 1
+      class Cfg
+        PATHS = [__DIR__, __FILE__]
+        LINE_NO = __LINE__
+      end
+      CR
+    caller = vfs.open("file:///proj/caller.cr", <<-CR, 1_i64)
+      macro read_cfg
+        {% if Cfg::PATHS[0] == "/proj" && Cfg::PATHS[1] == "/proj/defs.cr" && Cfg::LINE_NO == 4 %}
+          "ok"
+        {% else %}
+          0
+        {% end %}
+      end
+
+      def check
+        v = read_cfg
+        v
+      end
+      CR
+    map = Semantics::DefMap.new
+    map.add_file(pre.id, Items::Lower.lower(pre.tree))
+    map.add_file(defs.id, Items::Lower.lower(defs.tree))
+    map.add_file(caller.id, Items::Lower.lower(caller.tree))
+    typing = IDE::Typing.new(map, vfs)
+    bodies = IDE::Bodies.new(caller)
+    body, res = typing.infer_at(caller, bodies, caller.text.index!("v = read_cfg").not_nil!.to_u32).not_nil!
+    v_binding = body.bindings.find(&.name.== "v").not_nil!
+    typing.table.to_s(res.binding_type(v_binding.id)).should eq "String"
+  end
 end

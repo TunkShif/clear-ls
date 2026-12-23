@@ -694,6 +694,7 @@ module ClearLS::Semantics
         flags: @flags,
         crystal_version: @crystal_version,
         node_loader: loader,
+        file_path: @file_path,
       )
       caller_host : DeclHost? = nil
       if eval_scope != scope_ns && new_call_node.text.includes?("{{")
@@ -704,6 +705,7 @@ module ClearLS::Semantics
           flags: @flags,
           crystal_version: @crystal_version,
           node_loader: loader,
+          file_path: @file_path,
         )
       end
       call_file_arg = parent_span_map ? VIRTUAL_FILE_ID : file
@@ -1791,6 +1793,7 @@ module ClearLS::Semantics
             flags: @flags,
             crystal_version: @crystal_version,
             node_loader: @node_loader,
+            file_path: @file_path,
           )
           if eval_scope != ns && call_node.text.includes?("{{")
             caller_host = DeclHost.new(
@@ -1800,6 +1803,7 @@ module ClearLS::Semantics
               flags: @flags,
               crystal_version: @crystal_version,
               node_loader: @node_loader,
+              file_path: @file_path,
             )
           end
           file_str = @file_path.call(real_call_file) || ""
@@ -2317,6 +2321,7 @@ module ClearLS::Semantics
             flags: @flags,
             crystal_version: @crystal_version,
             node_loader: @node_loader,
+            file_path: @file_path,
           )
           file_str = @file_path.call(real_file) || ""
           call_file_arg = parent_span_map ? VIRTUAL_FILE_ID : file
@@ -2492,6 +2497,7 @@ module ClearLS::Semantics
             flags: @flags,
             crystal_version: @crystal_version,
             node_loader: @node_loader,
+            file_path: @file_path,
           )
           file_str = @file_path.call(real_trigger_file) || ""
           trigger_file_arg = parent_span_map ? VIRTUAL_FILE_ID : trigger_file

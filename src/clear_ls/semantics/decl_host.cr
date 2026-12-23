@@ -847,7 +847,7 @@ module ClearLS::Semantics
           raw = node_loader.call(site)
           val_node = raw ? constant_value_node(raw) : nil
           digest = digest_node_opt(def_map, id, "constant", val_node)
-          val = val_node && host ? host.stage_constant_node(id, name, val_node).as(Macros::Value | Syntax::Node | Nil) : nil
+          val = val_node && host ? host.stage_constant_node(id, name, site, val_node).as(Macros::Value | Syntax::Node | Nil) : nil
           {val, digest}
         end
       elsif child = def_map[id].types[name]?
@@ -972,6 +972,7 @@ module ClearLS::Semantics
     getter flags : Set(String)
     getter reads = [] of HostRead
     getter node_loader : Site -> Syntax::Node?
+    getter file_path : FileId -> String?
     @staged_constants = {} of {TypeId, String} => {Macros::Value, UInt64}
 
     def initialize(
@@ -981,6 +982,7 @@ module ClearLS::Semantics
       @flags : Set(String) = Set(String).new,
       @crystal_version : String? = nil,
       @node_loader : Site -> Syntax::Node? = ->(_s : Site) { nil.as(Syntax::Node?) },
+      @file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) },
     )
     end
 
@@ -1007,16 +1009,18 @@ module ClearLS::Semantics
       copy
     end
 
-    def stage_constant_node(owner : TypeId, name : String, val_node : Syntax::Node) : Macros::Value | Syntax::Node
+    def stage_constant_node(owner : TypeId, name : String, site : Site, val_node : Syntax::Node) : Macros::Value
       key = {owner, name}
       if existing = @staged_constants[key]?
         return existing[0]
       end
-      return val_node unless DeclHost.container_syntax_node?(val_node)
-      converted = Macros::Converter.new(self, "", 1).convert(val_node)
-      return val_node unless converted.mutable_container?
-      init_digest = Macros.value_digest(converted)
-      @staged_constants[key] = {converted, init_digest}
+      file = @file_path.call(site.file) || ""
+      line = val_node.lines[0].to_i + 1
+      converted = Macros::Converter.new(self, file, line).convert(val_node)
+      if DeclHost.container_syntax_node?(val_node) && converted.mutable_container?
+        init_digest = Macros.value_digest(converted)
+        @staged_constants[key] = {converted, init_digest}
+      end
       converted
     end
 
@@ -1225,7 +1229,7 @@ module ClearLS::Semantics
       raw = node_loader.call(site) || return nil
       val_node = DeclTypeRef.constant_value_node(raw) || return nil
       digest = StableHash.hash("C\0#{def_map[declaring_owner].full_name}\0#{name}\0#{val_node.text}")
-      val = host ? host.stage_constant_node(declaring_owner, name, val_node).as(Macros::TypeRef | Macros::Value | Syntax::Node | Nil) : nil
+      val = host ? host.stage_constant_node(declaring_owner, name, site, val_node).as(Macros::TypeRef | Macros::Value | Syntax::Node | Nil) : nil
       {val, digest}
     end
   end
