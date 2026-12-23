@@ -110,6 +110,11 @@ module ClearLS::Types
     # the caller; returns nil when the file cannot be read.
     alias SourceLoader = Proc(Semantics::Site, Syntax::Node?)
     alias MacroExpander = Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), TyId, String?)
+    # Expands inline macro templates inside a regular `method_def` body for a
+    # concrete receiver scope: (def site, def CST node, instance scope TyId,
+    # optional generic/free-var bindings) → expanded `def ... end` text, or nil
+    # on failure / budget cap.
+    alias DefBodyExpander = Proc(Semantics::Site, Syntax::Node, TyId, Hash(String, TyId)?, String?)
     property source_loader : SourceLoader? = nil
     # Remaining depth for nested summaries (yield types of called methods).
     property summary_depth = 1
@@ -134,6 +139,7 @@ module ClearLS::Types
     # text, or nil on failure. Owned by `IDE::Typing` (caches, file
     # access); nil disables expansion.
     property macro_expander : MacroExpander? = nil
+    property def_body_expander : DefBodyExpander? = nil
 
     @env = {} of HIR::BindingId => TyId
 
@@ -1334,12 +1340,13 @@ module ClearLS::Types
       summaries : Summaries? = nil,
       source_loader : SourceLoader? = nil,
       macro_expander : MacroExpander? = nil,
+      def_body_expander : DefBodyExpander? = nil,
     ) : TyId
       return table.unknown unless site.item.kind.constant?
       enum_owner(map, owner, site).try { |eo| return table.named(eo) }
       value = site.item.detail || return table.unknown
       t = value_text_type(value, table, owner, source_loader: source_loader)
-      table.unknown?(t) ? const_expr_type(map, table, site, owner, summaries, source_loader, macro_expander) : t
+      table.unknown?(t) ? const_expr_type(map, table, site, owner, summaries, source_loader, macro_expander, def_body_expander) : t
     end
 
     private def flags_enum?(id : Semantics::TypeId) : Bool
@@ -1417,7 +1424,7 @@ module ClearLS::Types
     # Infers a constant's value expression (`%w(a b)`, `[1, 2]`, calls) as
     # a tiny body in the owner's namespace, through the summary cache.
     private def const_expr_type(site : Semantics::Site, owner : Semantics::TypeId) : TyId
-      Infer.const_expr_type(map, @table, site, owner, @summaries, @source_loader, @macro_expander)
+      Infer.const_expr_type(map, @table, site, owner, @summaries, @source_loader, @macro_expander, @def_body_expander)
     end
 
     protected def self.const_expr_type(
@@ -1428,6 +1435,7 @@ module ClearLS::Types
       summaries : Summaries?,
       source_loader : SourceLoader?,
       macro_expander : MacroExpander?,
+      def_body_expander : DefBodyExpander? = nil,
     ) : TyId
       cache = summaries || return table.unknown
       loader = source_loader || return table.unknown
@@ -1454,6 +1462,7 @@ module ClearLS::Types
           inner.summaries = cache
           inner.summarising = true
           inner.macro_expander = macro_expander
+          inner.def_body_expander = def_body_expander
           inner.file = site.file
           inner.with_tree(rhs.tree).run
           Summaries::Summary.new(inner.return_type, [] of TyId)
@@ -1689,7 +1698,8 @@ module ClearLS::Types
 
     private def lookup_ivar_type(owner : Semantics::TypeId?, name : String, class_var : Bool) : TyId
       Infer.ivar_type(map, @table, owner, name, class_var, @ctx,
-        summaries: @summaries, source_loader: @source_loader, macro_expander: @macro_expander)
+        summaries: @summaries, source_loader: @source_loader,
+        macro_expander: @macro_expander, def_body_expander: @def_body_expander)
     end
 
     private def owner_type_id : Semantics::TypeId?
@@ -1707,6 +1717,7 @@ module ClearLS::Types
       summaries : Summaries? = nil,
       source_loader : SourceLoader? = nil,
       macro_expander : MacroExpander? = nil,
+      def_body_expander : DefBodyExpander? = nil,
     ) : TyId
       return table.unknown unless owner
       kind = class_var ? Items::ItemKind::ClassVar : Items::ItemKind::InstanceVar
@@ -1727,7 +1738,7 @@ module ClearLS::Types
             if d = site.item.detail
               t = if site.item.initializer?
                     v = value_text_type(d, table, anc, info.type_params, source_loader: source_loader)
-                    table.unknown?(v) ? ivar_init_expr_type(site, d, map, table, anc, class_var, summaries, source_loader, macro_expander) : v
+                    table.unknown?(v) ? ivar_init_expr_type(site, d, map, table, anc, class_var, summaries, source_loader, macro_expander, def_body_expander: def_body_expander) : v
                   else
                     v = TypeExprParser.parse(d, table, anc, info.type_params)
                     table.unknown?(v) ? value_text_type(d, table, anc, info.type_params, source_loader: source_loader) : v
@@ -1750,7 +1761,8 @@ module ClearLS::Types
         return table.union(types.uniq) unless types.empty?
         unless assigned.empty?
           return assigned_ivar_type(map, table, anc, name, class_var, assigned,
-            summaries: summaries, source_loader: source_loader, macro_expander: macro_expander)
+            summaries: summaries, source_loader: source_loader,
+            macro_expander: macro_expander, def_body_expander: def_body_expander)
         end
       end
       table.unknown
@@ -1773,6 +1785,7 @@ module ClearLS::Types
       source_loader : SourceLoader?,
       macro_expander : MacroExpander?,
       *,
+      def_body_expander : DefBodyExpander? = nil,
       def_self : Bool = false,
       enclosing_sig : Items::Signature? = nil,
     ) : TyId
@@ -1798,6 +1811,7 @@ module ClearLS::Types
                       inner.summaries = summaries
                       inner.summarising = false
                       inner.macro_expander = macro_expander
+                      inner.def_body_expander = def_body_expander
                       inner.file = site.file
                       inner.with_tree(tree).run
                       Summaries::Summary.new(inner.return_type, [] of TyId).as(Summaries::Summary?)
@@ -1811,6 +1825,7 @@ module ClearLS::Types
           inner.summaries = summaries
           inner.summarising = true
           inner.macro_expander = macro_expander
+          inner.def_body_expander = def_body_expander
           inner.file = site.file
           inner.with_tree(tree).run
           Summaries::Summary.new(inner.return_type, [] of TyId)
@@ -1899,12 +1914,14 @@ module ClearLS::Types
     def self.assigned_ivar_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
                                 name : String, class_var : Bool, sites : Array(Semantics::Site),
                                 *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil,
-                                macro_expander : MacroExpander? = nil) : TyId
+                                macro_expander : MacroExpander? = nil,
+                                def_body_expander : DefBodyExpander? = nil) : TyId
       info = map[owner]
       types = [] of TyId
       sites.each do |site|
         t = assigned_value_type(map, table, owner, site, class_var,
-          summaries: summaries, source_loader: source_loader, macro_expander: macro_expander)
+          summaries: summaries, source_loader: source_loader,
+          macro_expander: macro_expander, def_body_expander: def_body_expander)
         return table.unknown if table.unknown?(t)
         types << t
       end
@@ -1929,7 +1946,8 @@ module ClearLS::Types
     private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
                                          site : Semantics::Site, class_var : Bool,
                                          *, summaries : Summaries? = nil, source_loader : SourceLoader? = nil,
-                                         macro_expander : MacroExpander? = nil) : TyId
+                                         macro_expander : MacroExpander? = nil,
+                                         def_body_expander : DefBodyExpander? = nil) : TyId
       text = site.item.detail || ""
       tparams = map[owner].type_params
       if text.starts_with?(": ")
@@ -1942,7 +1960,7 @@ module ClearLS::Types
       if summaries
         enclosing_sig = enclosing_def_signature(map, owner, site)
         return ivar_init_expr_type(site, v, map, table, owner, class_var, summaries, source_loader, macro_expander,
-          def_self: true, enclosing_sig: enclosing_sig)
+          def_body_expander: def_body_expander, def_self: true, enclosing_sig: enclosing_sig)
       end
       t = literal_expr_type(v, table, owner)
       return t unless table.unknown?(t)
@@ -3156,6 +3174,7 @@ module ClearLS::Types
           inner.summarising = true
           inner.param_args = args
           inner.macro_expander = @macro_expander
+          inner.def_body_expander = @def_body_expander
           inner.file = @file
           inner.with_tree(dtree)
           inner.run
@@ -4003,22 +4022,133 @@ module ClearLS::Types
         tparams = owner.type_params + (sig.try(&.free_vars) || [] of String)
         param_names(c.self_type, tparams)
         ctx = DefContext.new(m.owner, body_self, tparams)
-        inner = Infer.new(HIR::LowerBody.lower(node), ctx, @table)
-        inner.source_loader = loader
-        inner.summaries = cache
-        inner.summary_depth = summary_depth
-        inner.summarising = true
-        inner.current_def = m.site
         n = sig.try(&.params.size) || 0
-        inner.param_args = positional_param_args(sig, eff_args.size > n ? eff_args[0, n] : eff_args)
-        inner.omitted_params = positional_omitted_params(sig, eff_omitted)
-        inner.yield_value = eff_args[n]? if eff_args.size > n
-        inner.macro_expander = @macro_expander
-        inner.file = m.site.file
-        inner.with_tree(node.tree).run
-        yields = inner.yield_types.map { |ts| union_or_unknown(ts.uniq) }
-        Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, yields, inner.with_self)
+        pargs = positional_param_args(sig, eff_args.size > n ? eff_args[0, n] : eff_args)
+        pomitted = positional_omitted_params(sig, eff_omitted)
+        yval = eff_args.size > n ? eff_args[n]? : nil
+
+        if (expander = @def_body_expander) && node.kind.method_def? && Infer.def_body_needs_expansion?(node)
+          scope = if @table.unknown?(c.self_type) && m.owner == Semantics::DefMap::PROGRAM
+                    @table.named(Semantics::DefMap::PROGRAM)
+                  elsif @table[c.self_type].kind.metaclass?
+                    @table[c.self_type].args[0]
+                  else
+                    c.self_type
+                  end
+          if expanded_src = expander.call(m.site, node, scope, nil)
+            expanded_summary = Syntax::Parser.with_tree(expanded_src) do |etree|
+              next nil.as(Summaries::Summary?) if etree.has_error?
+              enode = etree.root.named_children.first?
+              next nil.as(Summaries::Summary?) unless enode && enode.kind.method_def?
+              infer_summary_node(enode, etree, ctx, loader, cache, m.site, pargs, pomitted, yval).as(Summaries::Summary?)
+            end
+            next expanded_summary if expanded_summary
+          end
+        end
+
+        infer_summary_node(node, node.tree, ctx, loader, cache, m.site, pargs, pomitted, yval)
       end
+    end
+
+    private def infer_summary_node(
+      node : Syntax::Node,
+      tree : Syntax::Tree,
+      ctx : DefContext,
+      loader : SourceLoader,
+      cache : Summaries,
+      site : Semantics::Site,
+      pargs : Array(TyId),
+      pomitted : Set(Int32)?,
+      yval : TyId?,
+    ) : Summaries::Summary
+      inner = Infer.new(HIR::LowerBody.lower(node), ctx, @table)
+      inner.source_loader = loader
+      inner.summaries = cache
+      inner.summary_depth = summary_depth
+      inner.summarising = true
+      inner.current_def = site
+      inner.param_args = pargs
+      inner.omitted_params = pomitted
+      inner.yield_value = yval
+      inner.macro_expander = @macro_expander
+      inner.def_body_expander = @def_body_expander
+      inner.file = site.file
+      inner.with_tree(tree).run
+      yields = inner.yield_types.map { |ts| union_or_unknown(ts.uniq) }
+      Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, yields, inner.with_self)
+    end
+
+    # True when a `method_def` body (or its `rescue`/`else`/`ensure` clauses)
+    # contains inline macro syntax that `HIR::LowerBody` cannot lower directly
+    # (`{% begin %}`, `{{ }}`, `{% for %}`, `{% %}`, `{% verbatim %}`, or
+    # non-`flag?` / non-plain `{% if %}`/`{% unless %}`).
+    def self.def_body_needs_expansion?(node : Syntax::Node) : Bool
+      return false unless node.kind.method_def?
+      body = node.field(Syntax::Field::Body)
+      rescues = node.fields(Syntax::Field::Rescue)
+      else_n = node.field(Syntax::Field::Else)
+      ensure_n = node.field(Syntax::Field::Ensure)
+
+      # Fast byte scan before walking CST: 95%+ of defs contain no macro tags.
+      start_b = body ? body.start_byte : (rescues.first?.try(&.start_byte) || else_n.try(&.start_byte) || ensure_n.try(&.start_byte))
+      return false unless start_b
+      slice = node.tree.text.byte_slice(start_b, node.end_byte - start_b)
+      return false unless slice.includes?("{%") || slice.includes?("{{")
+
+      found = false
+      check = ->(region : Syntax::Node) do
+        return if found
+        region.walk do |m|
+          next false if found || m.kind.method_def? || m.kind.macro_def?
+          case m.kind
+          when .macro_begin?, .macro_expression?, .macro_for?, .macro_statement?, .macro_verbatim?, .macro_var?
+            found = true
+            next false
+          when .macro_if?, .macro_unless?
+            unless plain_flag_macro_if?(m)
+              found = true
+            end
+            next false
+          end
+          true
+        end
+      end
+
+      check.call(body) if body
+      rescues.each { |r| check.call(r) if r.named? }
+      check.call(else_n) if else_n
+      check.call(ensure_n) if ensure_n
+      found
+    end
+
+    # True when every branch in a `{% if/unless/elsif/else %}` chain has a pure
+    # `flag?` condition and a plain Crystal body parseable by `Tree#macro_branch`.
+    private def self.plain_flag_macro_if?(node : Syntax::Node) : Bool
+      cur = node.as(Syntax::Node?)
+      while n = cur
+        cond_node = n.field(Syntax::Field::Cond)
+        return false unless cond_node && !Items::Cond.parse(cond_node).has_unknown?
+        if th = n.field(Syntax::Field::Then)
+          return false unless plain_branch_body?(th)
+        end
+        alt = n.field(Syntax::Field::Else)
+        if alt && alt.kind.macro_elsif?
+          cur = alt
+        else
+          if alt && (b = alt.field(Syntax::Field::Body))
+            return false unless plain_branch_body?(b)
+          end
+          cur = nil
+        end
+      end
+      true
+    end
+
+    private def self.plain_branch_body?(body : Syntax::Node) : Bool
+      kids = body.named_children.reject(&.kind.comment?)
+      return true if kids.empty?
+      return false unless kids.all?(&.kind.macro_content?)
+      !body.tree.macro_branch(body).nil?
     end
 
     # Types of a candidate's `*splat` (Tuple of its arguments) and

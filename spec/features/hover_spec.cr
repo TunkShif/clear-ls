@@ -812,3 +812,150 @@ describe "hover on def-body assigned ivars via unified Infer fallback" do
     end
   end
 end
+
+describe "hover on inline def-body macros" do
+  # Regression coverage for #60 (and Marten-style extend ClassMethods from #59).
+  it "expands @type templates in class methods and extended module methods per concrete receiver" do
+    files = {"src/app.cr" => <<-CR}
+      abstract class Base
+        def self.make_helper
+          {% begin %}
+            {% if @type.abstract? %}
+              raise "abstract"
+            {% else %}
+              {{ @type }}::Helper.new
+            {% end %}
+          {% end %}
+        end
+      end
+
+      class User < Base
+        class Helper
+          def find : User?
+            nil
+          end
+        end
+      end
+
+      class Post < Base
+        class Helper
+          def find : Post?
+            nil
+          end
+        end
+      end
+
+      class QuerySet(M)
+        def get(id : Int32) : M?
+          nil
+        end
+      end
+
+      module Querying
+        macro included
+          extend ClassMethods
+        end
+
+        module ClassMethods
+          def get(id : Int32)
+            default_queryset.get(id)
+          end
+
+          def default_queryset
+            unscoped
+          end
+
+          def unscoped
+            {% begin %}
+              {% if @type.abstract? %}
+                raise "abstract model"
+              {% else %}
+                {{ @type }}::ModelQuerySet.new
+              {% end %}
+            {% end %}
+          end
+        end
+      end
+
+      abstract class Model
+        include Querying
+
+        macro inherited
+          class ModelQuerySet < QuerySet({{ @type }})
+          end
+        end
+      end
+
+      class GroupSetting < Model
+      end
+
+      def test_inline_def_macro
+        h1 = User.make_helper
+        u1 = User.make_helper.find
+        h2 = Post.make_helper
+        u2 = Post.make_helper.find
+        g = GroupSetting.get(1)
+        {h1, u1, h2, u2, g}
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "h1 = User").should contain "h1 : User::Helper\n"
+      c.hover!("src/app.cr", "u1 = User").should contain "u1 : User?\n"
+      c.hover!("src/app.cr", "h2 = Post").should contain "h2 : Post::Helper\n"
+      c.hover!("src/app.cr", "u2 = Post").should contain "u2 : Post?\n"
+      c.hover!("src/app.cr", "g = GroupSetting").should contain "g : GroupSetting?\n"
+    end
+  end
+
+  it "expands @def reflection and fails closed on unsupported reflection or budget caps" do
+    files = {"src/app.cr" => <<-CR}
+      class Echo
+        def describe(a : Int32, b : String)
+          {% if @def.args.size == 2 %}
+            {{ @def.name.stringify }}
+          {% else %}
+            0
+          {% end %}
+        end
+
+        def uses_ivars
+          {% begin %}
+            {% for iv in @type.instance_vars %}
+              {{ iv.name.stringify }}
+            {% end %}
+          {% end %}
+        end
+
+        def uses_run
+          {{ run("echo", "hi") }}
+        end
+
+        def blows_budget
+          {% begin %}
+            {% for i in 0...50_000 %}
+              x = {{ i }}
+            {% end %}
+            1
+          {% end %}
+        end
+      end
+
+      def test_def_reflection
+        e = Echo.new
+        d = e.describe(1, "x")
+        iv = e.uses_ivars
+        rn = e.uses_run
+        bg = e.blows_budget
+        {d, iv, rn, bg}
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "d = e.describe").should contain "d : String\n"
+      c.hover!("src/app.cr", "iv = e.uses_ivars").should contain "```crystal\niv\n```"
+      c.hover!("src/app.cr", "rn = e.uses_run").should contain "```crystal\nrn\n```"
+      c.hover!("src/app.cr", "bg = e.blows_budget").should contain "```crystal\nbg\n```"
+    end
+  end
+end

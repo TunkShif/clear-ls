@@ -353,6 +353,9 @@ module ClearLS::IDE
       inf.macro_expander = ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
         expand_macro(site, call, file, locals, scope)
       end
+      inf.def_body_expander = ->(site : Semantics::Site, def_node : Syntax::Node, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
+        expand_def_body(site, def_node, scope, bindings)
+      end
       unless is_def
         # File-level body: inside `class Foo ... end` self is `Foo.class`.
         file = state.id
@@ -373,7 +376,13 @@ module ClearLS::IDE
 
       getter staged_constants : Hash({Semantics::TypeId, String}, Macros::Value) = {} of {Semantics::TypeId, String} => Macros::Value
 
-      def initialize(@typing : Typing, @locals : Set(String), @scope : Types::TyId)
+      def initialize(
+        @typing : Typing,
+        @locals : Set(String),
+        @scope : Types::TyId,
+        @def_node : Syntax::Node? = nil,
+        @bindings : Hash(String, Types::TyId)? = nil,
+      )
       end
 
       def local?(name : String) : Bool
@@ -392,6 +401,14 @@ module ClearLS::IDE
       def at_type : Macros::Value?
         return nil if @typing.table[@scope].kind.unknown?
         Macros::TypeNodeV.new(type_ref(@scope))
+      end
+
+      def at_top_level : Macros::Value?
+        Macros::TypeNodeV.new(type_ref(@typing.table.named(Semantics::DefMap::PROGRAM)))
+      end
+
+      def at_def : Macros::Value?
+        @def_node.try { |n| Macros::NodeV.new(n, "Def") }
       end
 
       def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
@@ -450,6 +467,37 @@ module ClearLS::IDE
       Macros::Expander.new(host).expand(node, call, path)
     end
 
+    MAX_DEF_BODY_EXPANSIONS =   2048
+    DEF_BODY_STEP_LIMIT     = 20_000
+    DEF_BODY_MAX_OUTPUT     = 64 * 1024
+    # Expanded `def ... end` texts for inline def-body macros, keyed by
+    # (file, item object_id, file revision, scope TyId, sorted bindings);
+    # failures cache as nil so unsupported/budget-capped bodies fail closed fast.
+    @def_body_expansions = {} of {Int32, UInt64, UInt64, Int32, Array({String, Int32})} => String?
+
+    def expand_def_body(
+      site : Semantics::Site,
+      def_node : Syntax::Node,
+      scope : Types::TyId,
+      bindings : Hash(String, Types::TyId)? = nil,
+    ) : String?
+      rev = @vfs.revision_of(site.file)
+      bkey = if bindings && !bindings.empty?
+               bindings.map { |k, v| {k, v.value} }.sort_by!(&.[0])
+             else
+               [] of {String, Int32}
+             end
+      key = {site.file.value.to_i32, site.item.object_id, rev, scope.value, bkey}
+      @def_body_expansions.fetch(key) do
+        @def_body_expansions.shift if @def_body_expansions.size >= MAX_DEF_BODY_EXPANSIONS
+        host = MacroHost.new(self, Set(String).new, scope, def_node: def_node, bindings: bindings)
+        path = VFS.path_for(@vfs.uri(site.file)) || ""
+        res = Macros::Expander.new(host, step_limit: DEF_BODY_STEP_LIMIT, max_output: DEF_BODY_MAX_OUTPUT)
+          .expand_def_body(def_node, path)
+        @def_body_expansions[key] = res.text
+      end
+    end
+
     # The `macro_def` node spanning the macro's site, in its file (open
     # buffer or saved text; the def-range parse cache is reused).
     private def macro_node(site : Semantics::Site) : Syntax::Node?
@@ -504,6 +552,9 @@ module ClearLS::IDE
         source_loader: ->(s : Semantics::Site) { def_node(s) },
         macro_expander: ->(s : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
           expand_macro(s, call, file, locals, scope)
+        end,
+        def_body_expander: ->(s : Semantics::Site, node : Syntax::Node, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
+          expand_def_body(s, node, scope, bindings)
         end)
     end
 
@@ -513,6 +564,9 @@ module ClearLS::IDE
         source_loader: ->(site : Semantics::Site) { def_node(site) },
         macro_expander: ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
           expand_macro(site, call, file, locals, scope)
+        end,
+        def_body_expander: ->(site : Semantics::Site, node : Syntax::Node, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
+          expand_def_body(site, node, scope, bindings)
         end)
     end
 
