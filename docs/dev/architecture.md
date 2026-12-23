@@ -157,13 +157,18 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
 
 `HIR::LowerBody` gives fixed child shapes: `If` = [cond, then, else] with
 `Nop`; `Case` = [subject|Nop, When..., else]; tagged `Rescue` clauses.
+`HIR::Body` also caches lazy O(1) lookup indexes (`find_expr`, `block_args`,
+`type_decl_expr`, `first_assign_expr`, `assign_target?`).
 `Flow::Builder` → `CFG` with `Eval`/`Enter` ops, `Branch` tests (`Truthy`,
 `CaseWhen`), `merges` (value sources of join expressions), rescue
 `handler`/`exc_preds`, and a dead-code `fallback`. `Types::Infer#run` =
 `solve` (worklist, reverse postorder, widening after 8 changes) +
 `solve_dead`; `eval_expr` is the per-op transfer; `refine` applies
 `narrowing`/`case_facts` per edge; `env_before`/`env_at` replay a block to
-a program point (hover, completion).
+a program point (completion via `Typing#infer_at_live`). Cached bodies in
+`IDE::Typing#@results` are extracted via `Infer#to_result` into immutable
+`Types::InferResult` values so transient solver state, CFG, CST/source
+references, and closures are immediately eligible for GC.
 
 ### Call resolution
 

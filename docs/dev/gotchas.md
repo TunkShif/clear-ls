@@ -194,6 +194,15 @@ changing it. Grammar quirks are in
   requests mutate shared `@stack` / `@scc_stack`; mid-SCC aborts unwind
   cleanly through `rollback_scc` so partial results never leak into
   `@cache`.
+- **Keep `Types::Infer` transient and cache `Types::InferResult`.** Never
+  store a live `Types::Infer` in long-lived caches or add process-global
+  callbacks (`@@`) on `Infer` (multi-root workspaces run independent
+  `Typing`/`VFS` instances). Cached body results go through
+  `IDE::Typing#infer_at` / `#infer_body` (`Types::InferResult`); callers
+  that need CFG replay (`env_before`, `binding_type_at`, `with_self_at`,
+  `resolve_call`) use `IDE::Typing#infer_at_live`. Pass `source_loader` and
+  `file_path` explicitly rather than via class variables or dummy `("", 1)`
+  locations.
 - **Pool `Syntax::Parser` and dispose transient `Syntax::Tree` instances.** Under
   `-Dcrystal_tree_sitter_no_init`, Boehm GC only sees the small Crystal wrapper
   (24 B / 112 B), not the native `libc malloc` parser (3–4.4 KB) or tree (up to
