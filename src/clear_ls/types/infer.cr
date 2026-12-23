@@ -111,10 +111,10 @@ module ClearLS::Types
     alias SourceLoader = Proc(Semantics::Site, Syntax::Node?)
     alias MacroExpander = Proc(Semantics::Site, Syntax::Node, FileId?, Set(String), TyId, String?)
     # Expands inline macro templates inside a regular `method_def` body for a
-    # concrete receiver scope: (def site, def CST node, instance scope TyId,
-    # optional generic/free-var bindings) → expanded `def ... end` text, or nil
-    # on failure / budget cap.
-    alias DefBodyExpander = Proc(Semantics::Site, Syntax::Node, TyId, Hash(String, TyId)?, String?)
+    # concrete receiver scope: (def site, def CST node, defining owner ns,
+    # instance scope TyId, optional generic/free-var bindings) → expanded
+    # `def ... end` text, or nil on failure / budget cap.
+    alias DefBodyExpander = Proc(Semantics::Site, Syntax::Node, Semantics::TypeId, TyId, Hash(String, TyId)?, String?)
     property source_loader : SourceLoader? = nil
     # Remaining depth for nested summaries (yield types of called methods).
     property summary_depth = 1
@@ -4035,7 +4035,16 @@ module ClearLS::Types
                   else
                     c.self_type
                   end
-          if expanded_src = expander.call(m.site, node, scope, nil)
+          macro_bindings : Hash(String, TyId)? = nil
+          m.bindings.each do |k, v|
+            next if @table.unknown?(v) || v == @table.pending
+            (macro_bindings ||= {} of String => TyId)[k] = v
+          end
+          free_var_bindings(c, block_ret).each do |k, v|
+            next if @table.unknown?(v) || v == @table.pending
+            (macro_bindings ||= {} of String => TyId)[k] = v
+          end
+          if expanded_src = expander.call(m.site, node, m.owner, scope, macro_bindings)
             expanded_summary = Syntax::Parser.with_tree(expanded_src) do |etree|
               next nil.as(Summaries::Summary?) if etree.has_error?
               enode = etree.root.named_children.first?

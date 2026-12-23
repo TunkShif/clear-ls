@@ -958,4 +958,126 @@ describe "hover on inline def-body macros" do
       c.hover!("src/app.cr", "bg = e.blows_budget").should contain "```crystal\nbg\n```"
     end
   end
+
+  it "binds generic type parameters, forall vars, and Tuple/NamedTuple T inside def-body macros" do
+    files = {"src/app.cr" => <<-CR}
+      struct Tuple
+        def self.new(*args : *T)
+          {% if @type.name(generic_args: false) == "Tuple" %}
+            args
+          {% else %}
+            args
+          {% end %}
+        end
+
+        def my_size
+          {{ T.size }}
+        end
+
+        def my_last
+          {% begin %}
+            self[{{ T.size - 1 }}]
+          {% end %}
+        end
+
+        def my_map(&)
+          {% begin %}
+            Tuple.new(
+              {% for i in 0...T.size %}
+                (yield self[{{ i }}]),
+              {% end %}
+            )
+          {% end %}
+        end
+      end
+
+      struct NamedTuple
+        def my_keys
+          {% begin %}
+            {
+              {% for key in T %}
+                {{ key.symbolize }},
+              {% end %}
+            }
+          {% end %}
+        end
+
+        def my_to_h
+          {% if T.size == 0 %}
+            {} of Symbol => NoReturn
+          {% else %}
+            {
+              {% for key in T %}
+                {{ key.symbolize }} => self[{{ key.symbolize }}],
+              {% end %}
+            }
+          {% end %}
+        end
+      end
+
+      module Boxed(E)
+        def label_for(x : U) forall U
+          {% if E < Int32 || E == Int32 %}
+            {% if U <= String %}
+              "int+str"
+            {% else %}
+              1
+            {% end %}
+          {% else %}
+            nil
+          {% end %}
+        end
+      end
+
+      class IntBox
+        include Boxed(Int32)
+      end
+
+      class StrBox
+        include Boxed(String)
+      end
+
+      class Span(B, E)
+        def begin_kind
+          {% if B.nilable? %}
+            nil
+          {% else %}
+            1
+          {% end %}
+        end
+      end
+
+      def test_generics
+        tup = {1, "a"}
+        sz = tup.my_size
+        lst = tup.my_last
+        mp = tup.my_map { |x| x.to_s }
+
+        nt = {a: 1, b: "x"}
+        ks = nt.my_keys
+        hh = nt.my_to_h
+
+        ib1 = IntBox.new.label_for("hi")
+        ib2 = IntBox.new.label_for(true)
+        sb = StrBox.new.label_for("hi")
+
+        sp1 = Span(Int32, Int32).new.begin_kind
+        sp2 = Span(Int32?, Int32).new.begin_kind
+        {sz, lst, mp, ks, hh, ib1, ib2, sb, sp1, sp2}
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "sz = tup").should contain "sz : Int32\n"
+      c.hover!("src/app.cr", "lst = tup").should contain "lst : String\n"
+      c.hover!("src/app.cr", "mp = tup").should contain "mp : Tuple(String, String)\n"
+      c.hover!("src/app.cr", "ks = nt").should contain "ks : Tuple(Symbol, Symbol)\n"
+      c.hover!("src/app.cr", "hh = nt").should contain "hh : Hash(Symbol, Int32 | String)\n"
+      c.hover!("src/app.cr", "ib1 = IntBox").should contain "ib1 : String\n"
+      c.hover!("src/app.cr", "ib2 = IntBox").should contain "ib2 : Int32\n"
+      c.hover!("src/app.cr", "sb = StrBox").should contain "sb : Nil\n"
+      c.hover!("src/app.cr", "sp1 = Span").should contain "sp1 : Int32\n"
+      c.hover!("src/app.cr", "sp2 = Span").should contain "sp2 : Nil\n"
+    end
+  end
 end

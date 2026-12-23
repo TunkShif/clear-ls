@@ -353,8 +353,8 @@ module ClearLS::IDE
       inf.macro_expander = ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
         expand_macro(site, call, file, locals, scope)
       end
-      inf.def_body_expander = ->(site : Semantics::Site, def_node : Syntax::Node, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
-        expand_def_body(site, def_node, scope, bindings)
+      inf.def_body_expander = ->(site : Semantics::Site, def_node : Syntax::Node, owner_ns : Semantics::TypeId, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
+        expand_def_body(site, def_node, owner_ns, scope, bindings)
       end
       unless is_def
         # File-level body: inside `class Foo ... end` self is `Foo.class`.
@@ -380,6 +380,7 @@ module ClearLS::IDE
         @typing : Typing,
         @locals : Set(String),
         @scope : Types::TyId,
+        @owner_ns : Semantics::TypeId? = nil,
         @def_node : Syntax::Node? = nil,
         @bindings : Hash(String, Types::TyId)? = nil,
       )
@@ -413,7 +414,8 @@ module ClearLS::IDE
 
       def resolve_path(text : String) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
         return nil if @typing.table[@scope].kind.unknown?
-        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope, staged: @staged_constants, file_path: file_path_loader)
+        MacroTypeRef.resolve(@typing.table, @typing.def_map, node_loader, text, @scope,
+          owner_ns: @owner_ns, bindings: @bindings, staged: @staged_constants, file_path: file_path_loader)
       end
 
       private def type_ref(ty : Types::TyId) : Macros::TypeRef
@@ -478,6 +480,7 @@ module ClearLS::IDE
     def expand_def_body(
       site : Semantics::Site,
       def_node : Syntax::Node,
+      owner_ns : Semantics::TypeId,
       scope : Types::TyId,
       bindings : Hash(String, Types::TyId)? = nil,
     ) : String?
@@ -490,7 +493,7 @@ module ClearLS::IDE
       key = {site.file.value.to_i32, site.item.object_id, rev, scope.value, bkey}
       @def_body_expansions.fetch(key) do
         @def_body_expansions.shift if @def_body_expansions.size >= MAX_DEF_BODY_EXPANSIONS
-        host = MacroHost.new(self, Set(String).new, scope, def_node: def_node, bindings: bindings)
+        host = MacroHost.new(self, Set(String).new, scope, owner_ns: owner_ns, def_node: def_node, bindings: bindings)
         path = VFS.path_for(@vfs.uri(site.file)) || ""
         res = Macros::Expander.new(host, step_limit: DEF_BODY_STEP_LIMIT, max_output: DEF_BODY_MAX_OUTPUT)
           .expand_def_body(def_node, path)
@@ -553,8 +556,8 @@ module ClearLS::IDE
         macro_expander: ->(s : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
           expand_macro(s, call, file, locals, scope)
         end,
-        def_body_expander: ->(s : Semantics::Site, node : Syntax::Node, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
-          expand_def_body(s, node, scope, bindings)
+        def_body_expander: ->(s : Semantics::Site, node : Syntax::Node, owner_ns : Semantics::TypeId, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
+          expand_def_body(s, node, owner_ns, scope, bindings)
         end)
     end
 
@@ -565,8 +568,8 @@ module ClearLS::IDE
         macro_expander: ->(site : Semantics::Site, call : Syntax::Node, file : FileId?, locals : Set(String), scope : Types::TyId) do
           expand_macro(site, call, file, locals, scope)
         end,
-        def_body_expander: ->(site : Semantics::Site, node : Syntax::Node, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
-          expand_def_body(site, node, scope, bindings)
+        def_body_expander: ->(site : Semantics::Site, node : Syntax::Node, owner_ns : Semantics::TypeId, scope : Types::TyId, bindings : Hash(String, Types::TyId)?) do
+          expand_def_body(site, node, owner_ns, scope, bindings)
         end)
     end
 

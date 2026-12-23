@@ -156,17 +156,50 @@ module ClearLS
       end
 
       # Resolves *text* (a path or generic text like `Foo(T)`) from
-      # *scope_t*: the scope's type parameters first (a bound `T` in
-      # `Slice(UInt8)` gives `UInt8`, an unbound one the type param),
-      # then `TypeExprParser`/`DefMap#lookup_path` with the scope's
-      # namespace chain; a constant gives its value node; nothing found
-      # gives nil.
+      # *scope_t*: explicit generic/free-var *bindings* first, then compiler-
+      # injected `T` on `Tuple`/`NamedTuple`, then the scope's type parameters
+      # (a bound `T` in `Slice(UInt8)` gives `UInt8`, an unbound one the type
+      # param), then `TypeExprParser`/`DefMap#lookup_path` with the scope's
+      # namespace chain (and optional *owner_ns* fallback for module defs); a
+      # constant gives its value node; nothing found gives nil.
       def self.resolve(table : Types::TypeTable, def_map : Semantics::DefMap,
                        node_loader : Semantics::Site -> Syntax::Node?,
                        text : String, scope_t : TId,
                        *,
+                       owner_ns : Semantics::TypeId? = nil,
+                       bindings : Hash(String, TId)? = nil,
                        staged : Hash({Semantics::TypeId, String}, Macros::Value)? = nil,
                        file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) }) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+        if bindings && !bindings.empty?
+          if bound_ty = bindings[text]?
+            return nil if deep_unknown?(table, bound_ty)
+            return new(table, def_map, node_loader, bound_ty, file_path: file_path)
+          end
+          if idx = text.index("::")
+            head = text[0, idx]
+            tail = text[idx + 2..]
+            if !head.empty? && !tail.empty? && (bound_ty = bindings[head]?)
+              return nil if deep_unknown?(table, bound_ty)
+              return resolve(table, def_map, node_loader, tail, bound_ty, staged: staged, file_path: file_path)
+            end
+          end
+        end
+
+        if text == "T"
+          st = table[scope_t]
+          if st.kind.tuple?
+            return nil if st.args.any? { |a| deep_unknown?(table, a) }
+            return Macros::TupV.new(
+              st.args.map { |a| Macros::TypeNodeV.new(new(table, def_map, node_loader, a, file_path: file_path)).as(Macros::Value) }
+            )
+          elsif st.kind.named_tuple?
+            return nil if st.args.any? { |a| deep_unknown?(table, a) }
+            return Macros::NTupV.new(
+              st.names.zip(st.args).map { |n, a| Macros::NamedV.new(n, Macros::TypeNodeV.new(new(table, def_map, node_loader, a, file_path: file_path))) }
+            )
+          end
+        end
+
         scope_def = table[scope_t].def_id || Semantics::DefMap::PROGRAM
         params = table[scope_t].def_id.try { |d| def_map[d].type_params } || [] of String
         params.each_with_index do |p, i|
@@ -174,14 +207,41 @@ module ClearLS
           arg = table[scope_t].args[i]?
           return new(table, def_map, node_loader, arg || table.type_param(p), file_path: file_path)
         end
-        if owner = def_map.shadowing_constant_owner(text, scope_def)
+
+        all_params = if bindings && !bindings.empty?
+                       (params + bindings.keys).uniq
+                     else
+                       params
+                     end
+        if res = resolve_in_ns(table, def_map, node_loader, text, scope_def, all_params, bindings, staged, file_path)
+          return res
+        end
+        if owner_ns && owner_ns != scope_def
+          return resolve_in_ns(table, def_map, node_loader, text, owner_ns, all_params, bindings, staged, file_path)
+        end
+        nil
+      end
+
+      private def self.resolve_in_ns(
+        table : Types::TypeTable,
+        def_map : Semantics::DefMap,
+        node_loader : Semantics::Site -> Syntax::Node?,
+        text : String,
+        ns : Semantics::TypeId,
+        all_params : Array(String),
+        bindings : Hash(String, TId)?,
+        staged : Hash({Semantics::TypeId, String}, Macros::Value)?,
+        file_path : FileId -> String?,
+      ) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+        if owner = def_map.shadowing_constant_owner(text, ns)
           return resolve_constant_in(table, def_map, node_loader, owner, text, staged, file_path)
         end
-        ty = Types::TypeExprParser.parse(text, table, scope_def, params)
+        ty = Types::TypeExprParser.parse(text, table, ns, all_params)
+        ty = Types::Subst.apply(table, ty, bindings) if bindings && !bindings.empty?
         unless deep_unknown?(table, ty)
           return new(table, def_map, node_loader, ty, file_path: file_path)
         end
-        resolve_constant(table, def_map, node_loader, text, scope_def, staged, file_path)
+        resolve_constant(table, def_map, node_loader, text, ns, staged, file_path)
       end
 
       # Rebinds stored `DeclTypeRef`/`ParamTypeRef` nodes inside a committed
@@ -323,7 +383,7 @@ module ClearLS
 
       # True when *ty* or any nested arg is Unknown (`Array(Foo)` with
       # `Foo` unresolvable) — such a type must not reach the output.
-      private def self.deep_unknown?(table : Types::TypeTable, ty : TId) : Bool
+      protected def self.deep_unknown?(table : Types::TypeTable, ty : TId) : Bool
         t = table[ty]
         return true if t.kind.unknown?
         t.args.any? { |a| deep_unknown?(table, a) }
@@ -452,7 +512,17 @@ module ClearLS
         tsub = @table[sub]
         tsup = @table[sup]
 
-        return nil if tsub.kind.metaclass? || tsup.kind.metaclass?
+        return true if tsub.kind.no_return?
+
+        if tsub.kind.metaclass? || tsup.kind.metaclass?
+          if tsub.kind.metaclass? && tsup.kind.metaclass?
+            return implements_ty?(tsub.args[0], tsup.args[0])
+          elsif tsub.kind.metaclass? && tsup.kind.named?
+            sup_name = tsup.def_id.try { |d| @def_map[d].full_name }
+            return sup_name == "Class" || sup_name == "Object"
+          end
+          return false
+        end
 
         if tsub.kind.union?
           tsub.args.each do |m|
@@ -473,6 +543,14 @@ module ClearLS
           return saw_nil ? nil : false
         end
 
+        if (tsub.kind.tuple? || tsub.kind.named_tuple?) && tsup.kind.named? && uninstantiated_named?(sup)
+          sub_name = tsub.kind.tuple? ? "Tuple" : "NamedTuple"
+          if (a = @def_map.lookup_path(sub_name, Semantics::DefMap::PROGRAM)) && (b = tsup.def_id)
+            return true if a == b
+            return @def_map.ancestors(a).includes?(b)
+          end
+        end
+
         if tsub.kind.named? && tsup.kind.named?
           a = tsub.def_id || return nil
           b = tsup.def_id || return nil
@@ -484,7 +562,15 @@ module ClearLS
               return false if uninstantiated_named?(sub)
               return sub == sup
             end
-            return @def_map.ancestors(a).includes?(b) ? nil : false
+            return false unless @def_map.ancestors(a).includes?(b)
+            b_params = @def_map[b].type_params
+            unless b_params.empty?
+              bindings = @table.generic_bindings_for(a, tsub.args, b)
+              b_args = b_params.map { |p| bindings[p]? || @table.unknown }
+              anc = @table.named(b, b_args)
+              return implements_ty?(anc, sup) unless MacroTypeRef.deep_unknown?(@table, anc)
+            end
+            return nil
           end
         end
 
@@ -503,13 +589,17 @@ module ClearLS
 
       private def type_vars : V?
         vars = [] of V
+        return Macros::ArrV.new(vars) if @table[@ty].kind.metaclass?
         params = info.try(&.type_params) || return Macros::ArrV.new(vars)
+        if uninstantiated_named?(@ty)
+          return Macros::ArrV.new(params.map { |p| Macros::MacroIdV.new(p).as(V) })
+        end
         params.each_with_index do |p, i|
           arg = @table[@ty].args[i]?
           # Numeric generic args are Unknown in the table; there is no
           # value for them, so the method fails.
           return nil if arg && @table[arg].kind.unknown?
-          vars << (arg ? tref(arg) : tref(@table.type_param(p)))
+          vars << (arg ? tref(arg) : Macros::MacroIdV.new(p).as(V))
         end
         Macros::ArrV.new(vars)
       end
