@@ -10,6 +10,9 @@ module ClearLS::Flow
     # Before a closure body or rescue clause runs: binds block params of a
     # call or proc literal, or the rescue variable of a `Rescue` clause.
     Enter
+    # After a parameter default's branch joins: binds the parameter to the
+    # default expression's evaluated type when appropriate.
+    BindDefault
   end
 
   record Op, kind : OpKind, expr : HIR::ExprId
@@ -80,8 +83,13 @@ module ClearLS::Flow
     getter closure_owner : Hash(HIR::ExprId, HIR::ExprId)
     # Values the body returns: explicit `return`s and the fallthrough.
     getter returns : Array(Source)
+    # Parameter binding and join block for each `BindDefault` expression.
+    getter default_bindings : Hash(HIR::ExprId, HIR::BindingId)
+    getter default_bind_block : Hash(HIR::ExprId, BlockId)
 
-    def initialize(@blocks, @merges, @eval_block, @closure_owner, @returns = [] of Source)
+    def initialize(@blocks, @merges, @eval_block, @closure_owner, @returns = [] of Source,
+                   @default_bindings = {} of HIR::ExprId => HIR::BindingId,
+                   @default_bind_block = {} of HIR::ExprId => BlockId)
     end
 
     def [](id : BlockId) : Block
@@ -111,8 +119,13 @@ module ClearLS::Flow
         io << '\n'
         b.ops.each do |op|
           e = body.expr(op.expr)
-          io << "  " << (op.kind.enter? ? "enter " : "") << e.kind.to_s.downcase
-          io << ' ' << e.name if e.name && !op.kind.enter?
+          prefix = case op.kind
+                   in .enter?        then "enter "
+                   in .bind_default? then "bind_default "
+                   in .eval?         then ""
+                   end
+          io << "  " << prefix << e.kind.to_s.downcase
+          io << ' ' << e.name if e.name && op.kind.eval?
           io << " `" << snippet.call(op.expr) << "`\n"
         end
         io << "  " << b.terminator.to_s.downcase

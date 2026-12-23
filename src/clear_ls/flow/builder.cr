@@ -48,6 +48,8 @@ module ClearLS::Flow
     @eval_block = {} of HIR::ExprId => BlockId
     @closure_owner = {} of HIR::ExprId => HIR::ExprId
     @returns = [] of Source
+    @default_bindings = {} of HIR::ExprId => HIR::BindingId
+    @default_bind_block = {} of HIR::ExprId => BlockId
     @cur = CFG::ENTRY
 
     def initialize(@body : HIR::Body, @flags : Set(String)? = nil)
@@ -60,14 +62,21 @@ module ClearLS::Flow
       # Parameter defaults run conditionally when the caller omits the
       # argument: each gets its own branch so a `raise` (NoReturn) in one
       # default cannot make later defaults or the def body unreachable.
-      @body.param_defaults.each do |d|
+      # `BindDefault` runs in `after` so the bypass edge's `Unknown` seed
+      # does not absorb the evaluated default type on merge.
+      @body.param_defaults.each do |pd|
         def_b = new_block
         after = new_block
         goto(def_b, after)
         @cur = def_b
-        lower(d)
+        lower(pd.expr)
         goto(after)
         @cur = after
+        if b = pd.binding
+          @default_bindings[pd.expr] = b
+          @default_bind_block[pd.expr] = after
+          emit(OpKind::BindDefault, pd.expr)
+        end
       end
       lower(@body.root)
       # The def's value: the body's last expression, joined with every
@@ -75,7 +84,7 @@ module ClearLS::Flow
       @returns << Source.new(@cur, @body.root)
       finish(Terminator::Return, [CFG::EXIT])
       @blocks.each { |b| b.handler.try { |h| block(h).exc_preds << b.id } }
-      CFG.new(@blocks, @merges, @eval_block, @closure_owner, @returns)
+      CFG.new(@blocks, @merges, @eval_block, @closure_owner, @returns, @default_bindings, @default_bind_block)
     end
 
     # -- block plumbing -----------------------------------------------------------

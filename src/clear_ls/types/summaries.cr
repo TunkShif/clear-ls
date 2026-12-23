@@ -174,23 +174,38 @@ module ClearLS::Types
 
     # Summary of the def at *site* for *self_t* and *args* (one type per
     # parameter position of the def; unknown entries leave the declared or
-    # unknown type). *block* infers the body and returns the summary.
-    def get(site : Semantics::Site, self_t : TyId, args : Array(TyId), fallback : Array(TyId)? = nil, &block : Array(TyId) -> Summary?) : Summary
+    # unknown type). *omitted* lists signature parameter indices that were
+    # omitted at the call site and have defaults, encoded as `OMITTED_ARG`
+    # in `Key[5]` so omitted defaults never alias passed `Unknown` arguments.
+    # *block* infers the body and returns the summary.
+    OMITTED_ARG = -1_i32
+
+    def get(
+      site : Semantics::Site,
+      self_t : TyId,
+      args : Array(TyId),
+      fallback : Array(TyId)? = nil,
+      omitted : Array(Int32)? = nil,
+      fallback_omitted : Array(Int32)? = nil,
+      &block : (Array(TyId), Array(Int32)?) -> Summary?
+    ) : Summary
       def_key = {site.file.value.to_i32, site.item.object_id, def_hash(site), site.item.fact_key}
-      # Unknown args carry no information: normalise so shapes are shared.
-      args = [] of TyId if args.all? { |a| @table.unknown?(a) }
+      eff_omitted = omitted && !omitted.empty? ? omitted : nil
+      # Unknown args carry no information unless some defaulted param was omitted.
+      args = [] of TyId if eff_omitted.nil? && args.all? { |a| @table.unknown?(a) }
       # Shape cap per (item, self): each receiver type is its own
       # instance. Over the cap, the caller's coarser *fallback* shape is
       # used, else the unparameterised one. Keyed without the fingerprint,
       # so an edited def keeps the shapes it already spent.
       shape_key = { {def_key[0], def_key[1], def_key[3]}, self_t.value }
-      k = key(def_key, self_t, args)
-      if !args.empty? && (bucket = @shapes[shape_key]?) && bucket.size >= MAX_SHAPES && !bucket.includes?(k)
-        args = fallback.try { |f| f.all? { |a| @table.unknown?(a) } ? nil : f } || [] of TyId
-        k = key(def_key, self_t, args)
+      k = key(def_key, self_t, args, eff_omitted)
+      if (!args.empty? || eff_omitted) && (bucket = @shapes[shape_key]?) && bucket.size >= MAX_SHAPES && !bucket.includes?(k)
+        eff_omitted = fallback_omitted && !fallback_omitted.empty? ? fallback_omitted : nil
+        args = fallback.try { |f| eff_omitted.nil? && f.all? { |a| @table.unknown?(a) } ? nil : f } || [] of TyId
+        k = key(def_key, self_t, args, eff_omitted)
       end
-      compute(k, item: site.item, shape_key: args.empty? ? nil : shape_key) do
-        block.call(args)
+      compute(k, item: site.item, shape_key: (args.empty? && eff_omitted.nil?) ? nil : shape_key) do
+        block.call(args, eff_omitted)
       end
     end
 
@@ -583,8 +598,12 @@ module ClearLS::Types
       end
     end
 
-    private def key(def_key : {Int32, UInt64, UInt64, UInt32}, self_t : TyId, args : Array(TyId)) : Key
-      {def_key[0], def_key[1], def_key[2], def_key[3], self_t.value, args.map(&.value)}
+    private def key(def_key : {Int32, UInt64, UInt64, UInt32}, self_t : TyId, args : Array(TyId), omitted : Array(Int32)? = nil) : Key
+      encoded = args.map(&.value)
+      omitted.try &.each do |i|
+        encoded[i] = OMITTED_ARG if i < encoded.size
+      end
+      {def_key[0], def_key[1], def_key[2], def_key[3], self_t.value, encoded}
     end
   end
 end

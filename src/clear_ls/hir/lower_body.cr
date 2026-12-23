@@ -635,29 +635,33 @@ module ClearLS::HIR
 
     # -- parameters -----------------------------------------------------------
 
-    private def lower_params(list : Syntax::Node?, kind : BindingKind) : Array(ExprId)
-      defaults = [] of ExprId
+    private def lower_params(list : Syntax::Node?, kind : BindingKind) : Array(ParamDefault)
+      defaults = [] of ParamDefault
       return defaults unless list
       list.named_children.each do |p|
-        # Defaults see earlier params.
-        p.field(Syntax::Field::Default).try { |d| defaults << lower(d) }
+        # Defaults see earlier params (lower before declaring this param).
+        default_expr = p.field(Syntax::Field::Default).try { |d| lower(d) }
         name_node = p.field(Syntax::Field::Name)
         # Unpacked block params `|(a, b)|` arrive flattened by the grammar.
-        next unless name_node
+        unless name_node
+          defaults << ParamDefault.new(nil, default_expr) if default_expr
+          next
+        end
         text = name_node.text
         bkind = p.kind.block_param? ? BindingKind::BlockParam : kind
         flags = BindingFlags::None
         flags |= BindingFlags::Splat if p.kind.splat_param?
         flags |= BindingFlags::DoubleSplat if p.kind.double_splat_param?
-        if text.starts_with?("@@") || text.starts_with?('@')
-          # `def initialize(@x)` also binds local `x`.
-          prefix = text.starts_with?("@@") ? 2 : 1
-          local = text[prefix..]
-          range = TextRange.new(name_node.start_byte + prefix, name_node.end_byte)
-          declare(local, bkind, p.range, range, p.field_text(Syntax::Field::Type), flags | BindingFlags::IvarParam) unless local.empty?
-        else
-          declare(text, bkind, p.range, name_node.range, p.field_text(Syntax::Field::Type), flags)
-        end
+        bid = if text.starts_with?("@@") || text.starts_with?('@')
+                # `def initialize(@x)` also binds local `x`.
+                prefix = text.starts_with?("@@") ? 2 : 1
+                local = text[prefix..]
+                range = TextRange.new(name_node.start_byte + prefix, name_node.end_byte)
+                declare(local, bkind, p.range, range, p.field_text(Syntax::Field::Type), flags | BindingFlags::IvarParam) unless local.empty?
+              else
+                declare(text, bkind, p.range, name_node.range, p.field_text(Syntax::Field::Type), flags)
+              end
+        defaults << ParamDefault.new(bid, default_expr) if default_expr
       end
       defaults
     end

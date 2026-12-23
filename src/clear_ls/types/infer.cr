@@ -119,6 +119,9 @@ module ClearLS::Types
     # Types for unrestricted params by index in the def's signature, from
     # the call being summarised.
     property param_args = [] of TyId
+    # Binding-order parameter indices omitted at the call site (in `@summarising`
+    # mode) whose defaults should bind their parameter.
+    property omitted_params : Set(Int32)? = nil
     # Type of `yield` in this body: the caller's block value (summaries
     # for one call site), else unknown.
     property yield_value : TyId? = nil
@@ -159,6 +162,11 @@ module ClearLS::Types
     end
 
     @dead_binding_types = {} of HIR::BindingId => TyId
+    # Non-unknown parameter types seeded before dataflow (kept across
+    # `reset_solution` and `final_binding_types` without Unknown seeds).
+    @seeded_binding_types = {} of HIR::BindingId => TyId
+    # Parameter bindings eligible to take their evaluated default type.
+    @default_bind_set = Set(HIR::BindingId).new
 
     def map : Semantics::DefMap
       @table.def_map
@@ -208,8 +216,7 @@ module ClearLS::Types
       @jump_values.clear
       @yield_types.clear
       @with_self = nil
-      seeded = @binding_types.select { |b, _| k = @body.binding(b).kind; k.param? || k.block_param? }
-      @binding_types = seeded
+      @binding_types = @seeded_binding_types.dup
     end
 
     # Locals of this body used inside a proc literal or a captured block
@@ -343,8 +350,7 @@ module ClearLS::Types
     # replay of each analysed block, so values from earlier (not yet
     # converged) worklist iterations do not leak in.
     private def final_binding_types : Nil
-      seeded = @binding_types.select { |b, _| k = @body.binding(b).kind; k.param? || k.block_param? }
-      @binding_types = seeded
+      @binding_types = @seeded_binding_types.dup
       @dead_binding_types.clear
       @collecting = true
       cfg.blocks.each do |b|
@@ -508,7 +514,11 @@ module ClearLS::Types
       @env = entry.dup
       blk.ops.each do |op|
         break if yield op
-        op.kind.enter? ? enter(op.expr) : eval_expr(op.expr)
+        case op.kind
+        in .enter?        then enter(op.expr)
+        in .bind_default? then bind_default(op.expr)
+        in .eval?         then eval_expr(op.expr)
+        end
       end
       @env
     ensure
@@ -519,13 +529,17 @@ module ClearLS::Types
     # -- params ---------------------------------------------------------------
 
     private def seed_params : Nil
+      @seeded_binding_types.clear
+      @default_bind_set.clear
+      omitted = @omitted_params
       index = -1
       @body.bindings.each do |b|
         next unless b.kind.param? || b.kind.block_param?
         index += 1
         given = @param_args[index]?
-        ty = if given && !@table.unknown?(given)
-               given
+        given_known = given && !@table.unknown?(given)
+        ty = if given_known
+               given.not_nil!
              elsif r = b.restriction
                parse_type(r)
              else
@@ -533,15 +547,45 @@ module ClearLS::Types
              end
         # Splats: the call's tuple / named tuple when summarised for a
         # call; otherwise unknown sizes (`Tuple`, `NamedTuple`).
-        given_known = given && !@table.unknown?(given)
         if b.double_splat?
           ty = given_known ? given.not_nil! : (@table.named?("NamedTuple") || @table.unknown)
         elsif b.splat?
           ty = given_known ? given.not_nil! : (@table.named?("Tuple") || @table.unknown)
         elsif b.kind.block_param?
-          ty = block_param_type(r, ty)
+          ty = block_param_type(b.restriction, ty)
+        elsif @summarising
+          @default_bind_set << b.id if omitted && omitted.includes?(index)
+        elsif b.restriction.nil? && !given_known
+          @default_bind_set << b.id
         end
-        assign(b.id, ty)
+        @env[b.id] = ty
+        unless @table.unknown?(ty)
+          @binding_types[b.id] = ty
+          @seeded_binding_types[b.id] = ty
+        end
+      end
+    end
+
+    # Applies an evaluated parameter default expression's type to its parameter
+    # binding when eligible (standalone unrestricted defaults, or call-site
+    # omitted defaults in summaries).
+    private def bind_default(expr_id : HIR::ExprId) : Nil
+      b = cfg.default_bindings[expr_id]? || return
+      return unless @default_bind_set.includes?(b)
+      dt = operand(expr_id)
+      return if dt == @table.no_return || @table.unknown?(dt)
+      # In standalone bodies, `def f(x = nil)` uses `nil` as an optional-param
+      # sentinel rather than asserting `x` is exclusively `Nil`; binding `Nil`
+      # alone would make `if x` branches infeasible.
+      return if !@summarising && @table.nil_type?(dt)
+      bd = @body.binding(b)
+      if r = bd.restriction
+        declared = @env[b]? || parse_type(r)
+        ty = declared_flow(declared, dt)
+        @env[b] = ty
+        @binding_types[b] = ty unless @replaying && !@collecting
+      else
+        assign(b, dt)
       end
     end
 
@@ -684,10 +728,15 @@ module ClearLS::Types
       @env = env.dup
       alive = true
       b.ops.each do |op|
-        if op.kind.enter?
+        case op.kind
+        in .enter?
           @enter_block[op.expr] = b.id.value
           enter(op.expr)
           next
+        in .bind_default?
+          bind_default(op.expr)
+          next
+        in .eval?
         end
         prev = @types[op.expr]?
         t = eval_expr(op.expr)
@@ -705,6 +754,9 @@ module ClearLS::Types
     # A value read by an expression in another block changed (a closure's
     # value, a branch value of an `if`): reanalyse that block.
     private def notify_consumer(id : HIR::ExprId, from : Flow::BlockId) : Nil
+      if blk = cfg.default_bind_block[id]?
+        enqueue(blk.value) if blk != from && @in.has_key?(blk.value)
+      end
       if @body.expr(id).kind.block? && (head = @enter_block[id]?)
         # The block's value feeds its own params (yield summaries keyed by
         # the block value): re-enter the closure, within the visit budget
@@ -3805,6 +3857,7 @@ module ClearLS::Types
       return cache.unknown_summary if sig.try(&.is_abstract)
       args = [] of TyId
       defaults = [] of TyId
+      omitted = [] of Int32
       if sig
         args = Array(TyId).new(sig.params.size, @table.unknown)
         defaults = Array(TyId).new(sig.params.size, @table.unknown)
@@ -3829,25 +3882,25 @@ module ClearLS::Types
         # `*xs` / `**opts`: the tuple of the arguments they collect (only
         # when the call's shape is known: no splatted arguments).
         splat_param_types(c, sig).each { |pi, t| args[pi] = t }
-        # Omitted params with a literal default (`if_none = nil`): the
-        # default's type.
-        sig.params.each_with_index do |p, i|
-          next if bound.includes?(i) || !p.kind.positional? || p.restriction
-          d = p.default || next
-          dt = Infer.value_text_type(d, @table, m.owner, source_loader: @source_loader)
-          next if @table.unknown?(dt)
-          args[i] = dt
-          defaults[i] = dt
+        # Omitted params with defaults: let `inner`'s lowered default
+        # expressions flow into their parameter bindings (only when no
+        # splat/double-splat hides whether the param was supplied).
+        if c.structural.compatible?
+          sig.params.each_with_index do |p, i|
+            next if bound.includes?(i) || !p.kind.positional? || p.default.nil?
+            omitted << i
+          end
         end
       end
       # The block's value is part of the call shape (`reduce`'s memo). Over
       # the shape cap, yield types fall back to the argument types alone;
-      # return types keep the block value (and literal defaults) instead,
+      # return types keep the block value (and omitted defaults) instead,
       # since without it `yield` is Pending and `if v; yield v; end` would
       # summarise to Nil.
       known_block = block_ret && !@table.unknown?(block_ret) ? block_ret : nil
       shape = known_block ? args + [known_block] : args
       fallback = known_block ? (for_yields ? args : defaults + [known_block]) : nil
+      fallback_omitted = known_block && !for_yields ? omitted : nil
       # `def self.x` and `extend`ed module class-method bodies run on the
       # metaclass (`self.new`, sibling class methods); `c.self_type` is the
       # instance for signatures. Key the summary by `body_self` so a module
@@ -3858,7 +3911,7 @@ module ClearLS::Types
                   else
                     c.self_type
                   end
-      cache.get(m.site, body_self, shape, fallback: fallback) do |eff_args|
+      cache.get(m.site, body_self, shape, fallback: fallback, omitted: omitted, fallback_omitted: fallback_omitted) do |eff_args, eff_omitted|
         node = loader.call(m.site) || next nil
         owner = map[m.owner]
         # Type params the receiver carries from the caller (`Pointer(UC)`
@@ -3874,6 +3927,7 @@ module ClearLS::Types
         inner.current_def = m.site
         n = sig.try(&.params.size) || 0
         inner.param_args = positional_param_args(sig, eff_args.size > n ? eff_args[0, n] : eff_args)
+        inner.omitted_params = positional_omitted_params(sig, eff_omitted)
         inner.yield_value = eff_args[n]? if eff_args.size > n
         inner.macro_expander = @macro_expander
         inner.file = m.site.file
@@ -3930,6 +3984,19 @@ module ClearLS::Types
         result << (args[i]? || @table.unknown)
       end
       result
+    end
+
+    # Signature-indexed omitted param positions → binding-order param indices.
+    private def positional_omitted_params(sig : Items::Signature?, omitted : Array(Int32)?) : Set(Int32)?
+      return nil unless sig && omitted && !omitted.empty?
+      result = Set(Int32).new
+      bi = 0
+      sig.params.each_with_index do |p, i|
+        next if p.name.nil? # bare `*` / `&`
+        result << bi if omitted.includes?(i)
+        bi += 1
+      end
+      result.empty? ? nil : result
     end
 
     # Joined types of each `yield` argument in the candidate's body, with

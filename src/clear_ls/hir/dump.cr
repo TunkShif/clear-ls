@@ -17,8 +17,10 @@ module ClearLS::HIR
         io << '\n'
       end
       body.param_defaults.each do |d|
-        io << "default:\n"
-        expr(body, d, index, 1, io)
+        io << "default"
+        io << " →binding#" << d.binding.not_nil!.value if d.binding
+        io << ":\n"
+        expr(body, d.expr, index, 1, io)
       end
       expr(body, body.root, index, 0, io)
     end

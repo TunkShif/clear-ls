@@ -691,3 +691,37 @@ describe "hover on extended module class methods" do
     end
   end
 end
+
+describe "hover on defaulted parameters" do
+  # Regression coverage for #52.
+  it "infers standalone unrestricted and chained defaults and omitted non-literal defaults at call sites" do
+    files = {"src/app.cr" => <<-CR}
+      struct Options
+        property size : Int32 = 1
+      end
+
+      def make_options
+        Options.new
+      end
+
+      def chained_defaults(a = 1, b = a + 1, opts = make_options)
+        x = a
+        y = b
+        z = opts
+        {x, y, z}
+      end
+
+      def call_omitted_default
+        r = chained_defaults
+        r
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "x = a").should contain "x : Int32\n"
+      c.hover!("src/app.cr", "y = b").should contain "y : Int32\n"
+      c.hover!("src/app.cr", "z = opts").should contain "z : Options\n"
+      c.hover!("src/app.cr", "r = chained_defaults").should contain "r : Tuple(Int32, Int32, Options)\n"
+    end
+  end
+end

@@ -8,6 +8,8 @@ module ClearLS::HIR
   record ExprId, value : Int32
   record BindingId, value : Int32
   record ScopeId, value : Int32
+  # Lowered parameter default expression linked to its parameter binding.
+  record ParamDefault, binding : BindingId?, expr : ExprId
 
   enum BindingKind
     Param      # def parameter (incl. splat, double splat)

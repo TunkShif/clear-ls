@@ -504,3 +504,43 @@ describe "shortening inlay hint namespaces" do
     end
   end
 end
+
+describe "inlay hints for defaulted parameters" do
+  # Regression coverage for #52.
+  it "shows inferred types for standalone chained defaults and omitted call-site defaults" do
+    src = <<-CR
+      struct Options
+        property size : Int32 = 1
+      end
+
+      def make_options
+        Options.new
+      end
+
+      def chained_defaults(a = 1, b = a + 1, opts = make_options)
+        x = a
+        y = b
+        z = opts
+        {x, y, z}
+      end
+
+      def call_omitted_default
+        r = chained_defaults
+        r
+      end
+      CR
+    with_client({"src/defaults.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/defaults.cr")
+      hints = c.request("textDocument/inlayHint", {
+        textDocument: {uri: u},
+        range:        {start: {line: 0, character: 0}, end: {line: 25, character: 0}},
+      }).as_a.map { |h| {h["position"]["line"].as_i + 1, h["label"].as_s} }
+      hints.should contain({9, " : Tuple(Int32, Int32, Options)"})
+      hints.should contain({10, ": Int32"})
+      hints.should contain({11, ": Int32"})
+      hints.should contain({12, ": Options"})
+      hints.should contain({16, " : Tuple(Int32, Int32, Options)"})
+      hints.should contain({17, ": Tuple(Int32, Int32, Options)"})
+    end
+  end
+end

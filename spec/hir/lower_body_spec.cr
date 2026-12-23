@@ -28,7 +28,7 @@ describe HIR::LowerBody do
     a.name.should eq "a"
     refs(a, src).should eq ["d1", "r1", "r2"]
     body.bindings.find!(&.name.== "blk").kind.should eq HIR::BindingKind::BlockParam
-    body.param_defaults.map { |id| src.byte_slice(body.expr(id).range.start, body.expr(id).range.size) }.should eq ["a", "1"]
+    body.param_defaults.map { |pd| {pd.binding.try { |b| body.binding(b).name }, src.byte_slice(body.expr(pd.expr).range.start, body.expr(pd.expr).range.size)} }.should eq [{"b", "a"}, {"int", "1"}]
   end
 
   it "lowers splats in collection literals and marks splat targets" do

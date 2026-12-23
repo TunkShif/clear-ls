@@ -193,20 +193,23 @@ describe Types::Infer do
     end
   end
 
-  it "uses parameter restrictions and declared returns" do
+  it "uses parameter restrictions, defaults, and declared returns" do
     r = infer(<<-CR)
-      def m(s : String, io : IO, n = 1)
+      def m(s : String, io : IO, u, n = 1)
         len = s.size
         up = s.upcase.size
         line = io.gets
         sum = n + 1
+        unk = u + 1
       end
       CR
     type_of_local(r, "len").should eq "Int32"
     type_of_local(r, "up").should eq "Int32"
     type_of_local(r, "line").should eq "String?"
-    type_of_local(r, "n").should eq "?"
-    type_of_local(r, "sum").should eq "?"
+    type_of_local(r, "n").should eq "Int32"
+    type_of_local(r, "sum").should eq "Int32"
+    type_of_local(r, "u").should eq "?"
+    type_of_local(r, "unk").should eq "?"
   end
 
   it "gives a call the body's type when it is narrower than the annotation" do
@@ -1721,6 +1724,81 @@ describe "Types::Infer parameter defaults" do
     type_of_expr(r, "Dian.value").should eq "Int32"
     type_of_local(r, "x").should eq "Int32"
     table.to_s(inf.return_type).should eq "Int32"
+  end
+
+  # Regression coverage for #52.
+  it "binds unrestricted literal, constructor, helper-call, and chained defaults in standalone bodies" do
+    r = infer(<<-CR, line_of_def: -1)
+      struct Options
+        property size : Int32 = 1
+      end
+
+      def make_options
+        Options.new
+      end
+
+      def chained_defaults(a = 1, b = a + 1, opts = make_options, opt_nil = nil)
+        x = a
+        y = b
+        z = opts
+        s = opts.size
+        kept = if opt_nil
+                 1
+               else
+                 "no"
+               end
+        {x, y, z, s, kept}
+      end
+      CR
+    inf, _, _, table = r
+    type_of_local(r, "x").should eq "Int32"
+    type_of_local(r, "y").should eq "Int32"
+    type_of_local(r, "z").should eq "Options"
+    type_of_local(r, "s").should eq "Int32"
+    # Standalone `opt_nil = nil` does not kill the truthy branch of `if opt_nil`.
+    type_of_local(r, "kept").should eq "Int32 | String"
+    table.to_s(inf.return_type).should eq "Tuple(Int32, Int32, Options, Int32, Int32 | String)"
+  end
+
+  it "flows omitted non-literal and chained defaults in summaries without falsely narrowing Unknown args" do
+    r = infer(<<-CR, line_of_def: -1)
+      struct Options
+        property size : Int32 = 1
+      end
+
+      def make_options
+        Options.new
+      end
+
+      def chained_defaults(a = 1, b = a + 1, opts = make_options)
+        {a, b, opts}
+      end
+
+      def nil_default(x = nil)
+        x ? 1 : "none"
+      end
+
+      def named_only(a, *, b = make_options)
+        {a, b}
+      end
+
+      def caller_test(unk)
+        omitted_all = chained_defaults
+        supplied_i64 = chained_defaults(1_i64)
+        passed_unk = chained_defaults(unk)
+        nil_omitted = nil_default
+        nil_unk = nil_default(unk)
+        named_res = named_only(1)
+        {omitted_all, supplied_i64, passed_unk, nil_omitted, nil_unk, named_res}
+      end
+      CR
+    type_of_local(r, "omitted_all").should eq "Tuple(Int32, Int32, Options)"
+    type_of_local(r, "supplied_i64").should eq "Tuple(Int64, Int64, Options)"
+    # Passing an Unknown arg for `a` must keep `a` (and `b = a + 1`) Unknown, not Int32.
+    type_of_local(r, "passed_unk").should eq "Tuple(?, ?, Options)"
+    type_of_local(r, "nil_omitted").should eq "String"
+    type_of_local(r, "nil_unk").should eq "Int32 | String"
+    type_of_local(r, "named_res").should eq "Tuple(Int32, Options)"
   end
 end
 

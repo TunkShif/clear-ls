@@ -14,7 +14,7 @@ module ClearLS::HIR
     getter exprs : Array(Expr)
     getter bindings : Array(Binding)
     getter scopes : Array(Scope)
-    getter param_defaults : Array(ExprId)
+    getter param_defaults : Array(ParamDefault)
     @spans : Array({TextRange, ExprId})? = nil
     @exprs_by_range : Hash(TextRange, Array(ExprId))? = nil
     @block_args_by_scope : Hash(ScopeId, Array(BindingId))? = nil
@@ -22,7 +22,7 @@ module ClearLS::HIR
     @first_assigns : Hash(BindingId, ExprId)? = nil
     @assign_targets : Set(ExprId)? = nil
 
-    def initialize(@range, @root, @exprs, @bindings, @scopes, @param_defaults = [] of ExprId)
+    def initialize(@range, @root, @exprs, @bindings, @scopes, @param_defaults = [] of ParamDefault)
     end
 
     def expr(id : ExprId) : Expr
