@@ -245,11 +245,12 @@ module ClearLS::IDE
 
     private def ivar_category(s : Semantics::Site) : Symbol
       case s.item.origin
-      in .source?   then :source
-      in .macro?    then :macro
-      in .param?    then :param
-      in .assigned? then :assigned
-      in .compiler? then :compiler
+      in .source?      then :source
+      in .macro?       then :macro
+      in .param?       then :param
+      in .assigned?    then :assigned
+      in .op_assigned? then :assigned
+      in .compiler?    then :compiler
       end
     end
 

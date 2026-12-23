@@ -10,7 +10,7 @@ module ClearLS::Cache
 
   # Bumped when the pack layout or any payload encoding changes (bump the
   # patch version too: an old pack must never be read by a new binary).
-  SCHEMA = 8_u32
+  SCHEMA = 9_u32
 
   MAGIC = "CLSC".to_slice
 

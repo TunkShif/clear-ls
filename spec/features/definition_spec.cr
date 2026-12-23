@@ -298,3 +298,37 @@ describe "constants shadowing outer types" do
     end
   end
 end
+
+describe "typeDefinition on lazily initialized ivars" do
+  # Regression coverage for #53.
+  it "jumps to the assigned type instead of Nil for @svc = nil + @svc ||= Service.new" do
+    files = {"src/app.cr" => <<-CR}
+      class Service
+        def run : String
+          "ok"
+        end
+      end
+
+      class LazyHolder
+        def initialize
+          @svc = nil
+        end
+
+        def ensure_svc
+          @svc ||= Service.new
+          s = @svc
+          s
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      td = c.request("textDocument/typeDefinition", {
+        textDocument: {uri: u},
+        position:     c.pos("src/app.cr", "s = @svc", 4),
+      })
+      lines = td.as_a.map { |x| x["range"]["start"]["line"].as_i + 1 }
+      lines.should contain 1
+    end
+  end
+end

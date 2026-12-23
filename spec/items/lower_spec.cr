@@ -1226,6 +1226,50 @@ describe Lower do
     baz.visibility.should eq Visibility::Private
     baz.annotations.should be_empty
   end
+
+  # Regression coverage for #53.
+  it "collects op_assign (||=/&&=) and multi-target ivar/cvar assignments" do
+    src = <<-CR
+      class Holder
+        def initialize(host : String, port = 80)
+          @host, @port = host, port
+          _, @tag = 1, "ok"
+          @x, @y = {10, true}
+          @in_init ||= Service.new
+          tmp = 1
+          @from_local = tmp
+        end
+
+        def ensure_svc
+          @svc ||= Service.new
+          @and &&= Service.new
+          @@inst ||= Service.new
+        end
+      end
+      CR
+    t = items_of(src)
+    holder = find(t, "Holder")
+    by_name = ->(name : String) { holder.children.find! { |c| c.name == name } }
+
+    by_name.call("@host").origin.should eq Origin::Assigned
+    by_name.call("@host").detail.should eq ": String"
+    by_name.call("@port").origin.should eq Origin::Assigned
+    by_name.call("@port").detail.should eq "= 80"
+    by_name.call("@tag").origin.should eq Origin::Assigned
+    by_name.call("@tag").detail.should eq "\"ok\""
+    by_name.call("@x").detail.should eq "10"
+    by_name.call("@y").detail.should eq "true"
+    by_name.call("@in_init").origin.should eq Origin::OpAssigned
+    by_name.call("@in_init").detail.should eq "Service.new"
+    by_name.call("@from_local").detail.should eq "?"
+    by_name.call("@svc").origin.should eq Origin::OpAssigned
+    by_name.call("@svc").detail.should eq "Service.new"
+    by_name.call("@and").origin.should eq Origin::OpAssigned
+    by_name.call("@and").detail.should eq "Service.new"
+    by_name.call("@@inst").origin.should eq Origin::OpAssigned
+    by_name.call("@@inst").kind.should eq ItemKind::ClassVar
+    by_name.call("@@inst").detail.should eq "Service.new"
+  end
 end
 
 describe "ItemTree#fingerprint" do

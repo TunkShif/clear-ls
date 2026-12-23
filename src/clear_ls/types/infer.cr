@@ -1834,11 +1834,12 @@ module ClearLS::Types
         types << t
       end
       unless class_var
-        # Nil unless every `initialize` of the type assigns it.
+        # Nil unless every `initialize` of the type assigns it unconditionally
+        # (`@x ||= v` / `@x &&= v` read `@x` before writing, so `@x` stays nilable).
         summaries.try &.note_call_name("initialize")
         inits = (info.members["initialize"]? || [] of Semantics::Site).select(&.item.kind.def?)
         all_init = !inits.empty? && inits.all? do |i|
-          sites.any? { |s| s.file == i.file && i.item.range.covers?(s.item.range) }
+          sites.any? { |s| !s.item.origin.op_assigned? && s.file == i.file && i.item.range.covers?(s.item.range) }
         end
 
         types << table.named!("Nil") unless all_init

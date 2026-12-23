@@ -49,13 +49,17 @@ module ClearLS::Items
     # default (`= v`) text; `signature` is nil. `doc` holds the enclosing
     # def's name.
     Assigned
+    # `@x ||= value` / `@x &&= value` inside a def: like `Assigned`, but
+    # reads `@x` before writing so inside `initialize` it does not suppress
+    # `Nil` in `all_init`.
+    OpAssigned
     # `def f(@x : T = v)`: a param that assigns the ivar; otherwise like
     # Assigned (`detail` is `: T`, `= v`, or `?`).
     Param
 
     # Assigned in a def (by statement or param), typed by the rules.
     def assigned_or_param? : Bool
-      assigned? || param?
+      assigned? || op_assigned? || param?
     end
   end
 

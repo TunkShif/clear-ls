@@ -372,7 +372,7 @@ module ClearLS::Workspace
 
     private def typed_in_source?(item : Items::Item) : Bool
       return item.detail.try(&.starts_with?(": ")) || false if item.origin.param?
-      !item.origin.assigned? && !item.origin.compiler? && !item.initializer?
+      !item.origin.assigned_or_param? && !item.origin.compiler? && !item.initializer?
     end
 
     private def line_index(path : String, text : String -> String?) : LineIndex?

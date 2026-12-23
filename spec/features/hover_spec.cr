@@ -725,3 +725,38 @@ describe "hover on defaulted parameters" do
     end
   end
 end
+
+describe "hover on op_assign and multi-target assigned ivars" do
+  # Regression coverage for #53.
+  it "infers lazy ||= ivars and multi-target ivar assignments" do
+    files = {"src/app.cr" => <<-CR}
+      class Service
+        def run : String
+          "ok"
+        end
+      end
+
+      class LazyHolder
+        def initialize
+          @svc = nil
+          @a, @b = 1, "hello"
+        end
+
+        def ensure_svc
+          @svc ||= Service.new
+          s = @svc
+          x = @a
+          y = @b
+          {s, x, y}
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "s = @svc").should contain "s : Service?\n"
+      c.hover!("src/app.cr", "s = @svc", 4).should contain "@svc : Service?\n"
+      c.hover!("src/app.cr", "x = @a").should contain "x : Int32\n"
+      c.hover!("src/app.cr", "y = @b").should contain "y : String\n"
+    end
+  end
+end

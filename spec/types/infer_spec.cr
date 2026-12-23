@@ -1802,6 +1802,60 @@ describe "Types::Infer parameter defaults" do
   end
 end
 
+describe "Types::Infer op_assign and multi-target ivar/cvar assignments" do
+  # Regression coverage for #53.
+  it "infers lazy ||= / &&= ivars/cvars (preserving Nil inside initialize) and multi-target assignments" do
+    r = infer(<<-CR, line_of_def: -1)
+      class Service
+        def run : String
+          "ok"
+        end
+      end
+
+      class LazyHolder
+        def initialize
+          @svc = nil
+          @in_init ||= Service.new
+        end
+
+        def ensure_svc
+          @svc ||= Service.new
+          @no_init ||= Service.new
+          @@inst ||= Service.new
+        end
+
+        def check
+          a = @svc
+          b = @no_init
+          c = @in_init
+          d = @@inst
+          {a, b, c, d}
+        end
+      end
+
+      class MultiIvar
+        def initialize(host : String, port = 8080)
+          @a, @b = 1, "hello"
+          @host, @port = host, port
+          _, @flag = 0, true
+        end
+
+        def read
+          {a: @a, b: @b, host: @host, port: @port, flag: @flag}
+        end
+      end
+
+      def run_all
+        lh = LazyHolder.new.check
+        mi = MultiIvar.new("localhost").read
+        {lh, mi}
+      end
+      CR
+    type_of_local(r, "lh").should eq "Tuple(Service?, Service?, Service?, Service?)"
+    type_of_local(r, "mi").should eq "NamedTuple(a: Int32, b: String, host: String, port: Int32, flag: Bool)"
+  end
+end
+
 describe "Types::Infer inherited extend modules" do
   it "resolves extended module methods inherited through superclasses with true owner namespace" do
     r = infer(<<-CR, line_of_def: -1)

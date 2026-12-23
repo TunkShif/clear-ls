@@ -444,40 +444,131 @@ module ClearLS::Items
           conditions: @conds.dup, detail: detail, order: order)
       end
       body = def_node.field(Syntax::Field::Body) || return found
-      params = sig.params.to_h { |p| {p.name || "", p} }
+      params = {} of String => Param
+      sig.params.each do |p|
+        if name = p.name
+          params[name] = p
+          stripped = name.lchop("@@").lchop('@')
+          params[stripped] = p unless stripped.empty?
+        end
+      end
+      # Track local variables assigned in the def body so `@x = local_var`
+      # records the local's declared type (if any) or `?` rather than letting
+      # isolated RHS inference mistakenly resolve `local_var` to `self.local_var`.
+      locals = {} of String => String?
       children = body.named_children
       walk_count = limit ? Math.min(limit, children.size) : children.size
       walk_count.times do |idx|
         children[idx].walk do |n|
           next false if n.kind.method_def? || n.kind.class_def? || n.kind.struct_def? || n.kind.module_def? ||
                         n.kind.macro_def? || n.kind.macro_content? || n.kind.proc_node?
-          if n.kind.assign? && (lhs = n.field(Syntax::Field::Lhs)) && (lhs.kind.instance_var? || lhs.kind.class_var?)
-            rhs = n.field(Syntax::Field::Rhs)
-            text = rhs.try(&.text) || ""
-            # `@x = name`: the param's restriction or default, if any.
-            if rhs && rhs.kind.identifier? && (p = params[rhs.text]?)
-              text = if r = p.restriction
-                       ": #{r}"
-                     elsif d = p.default
-                       "= #{d}"
-                     else
-                       "?"
-                     end
+          case n.kind
+          when .type_declaration?
+            if (var = n.field(Syntax::Field::Var)) && var.kind.identifier?
+              locals[var.text] = n.field_text(Syntax::Field::Type)
             end
-            k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
-            found << Item.new(k, lhs.text, n.range, lhs.range, origin: Origin::Assigned, doc: def_name,
-              conditions: @conds.dup, detail: text, order: order)
-          end
-          # `LibX.f(out @x)` (rule 7): assigned, but typed by compiler facts
-          # only; recorded with an untypeable value.
-          if n.kind.out? && (iv = n.named_child(0)) && iv.kind.instance_var?
-            found << Item.new(ItemKind::InstanceVar, iv.text, n.range, iv.range, origin: Origin::Assigned, doc: def_name,
-              conditions: @conds.dup, detail: "?", order: order)
+          when .assign?
+            lhss = n.fields(Syntax::Field::Lhs).select(&.named?)
+            rhss = n.fields(Syntax::Field::Rhs).select(&.named?)
+            emit_assigned_targets(found, n.range, lhss, rhss, params, locals, Origin::Assigned, def_name, order)
+            lhss.each do |lhs|
+              if lhs.kind.identifier?
+                locals[lhs.text] = nil unless locals.has_key?(lhs.text)
+              end
+            end
+          when .op_assign?
+            lhs = n.field(Syntax::Field::Lhs)
+            rhs = n.field(Syntax::Field::Rhs)
+            op = n.named_children.find(&.kind.operator?).try(&.text)
+            if lhs && (lhs.kind.instance_var? || lhs.kind.class_var?) && (op == "||=" || op == "&&=")
+              text = assigned_rhs_text(rhs, params, locals)
+              k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
+              found << Item.new(k, lhs.text, n.range, lhs.range, origin: Origin::OpAssigned, doc: def_name,
+                conditions: @conds.dup, detail: text, order: order)
+            elsif lhs && lhs.kind.identifier?
+              locals[lhs.text] = nil unless locals.has_key?(lhs.text)
+            end
+          when .out?
+            # `LibX.f(out @x)` (rule 7): assigned, but typed by compiler facts
+            # only; recorded with an untypeable value.
+            if (iv = n.named_child(0)) && (iv.kind.instance_var? || iv.kind.class_var?)
+              k = iv.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
+              found << Item.new(k, iv.text, n.range, iv.range, origin: Origin::Assigned, doc: def_name,
+                conditions: @conds.dup, detail: "?", order: order)
+            end
           end
           true
         end
       end
       found
+    end
+
+    private def emit_assigned_targets(
+      found : Array(Item),
+      assign_range : TextRange,
+      lhss : Array(Syntax::Node),
+      rhss : Array(Syntax::Node),
+      params : Hash(String, Param),
+      locals : Hash(String, String?),
+      origin : Origin,
+      def_name : String,
+      order : UInt32,
+    ) : Nil
+      return if lhss.empty?
+      if lhss.size == 1
+        lhs = lhss[0]
+        return unless lhs.kind.instance_var? || lhs.kind.class_var?
+        text = assigned_rhs_text(rhss[0]?, params, locals)
+        k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
+        found << Item.new(k, lhs.text, assign_range, lhs.range, origin: origin, doc: def_name,
+          conditions: @conds.dup, detail: text, order: order)
+        return
+      end
+
+      # Multi-target assignment: `@a, @b = v1, v2`, `a, @b = v1, v2`,
+      # `@a, @b = {v1, v2}`, or `@a, @b = expr`.
+      tuple_elems = if rhss.size == 1 && rhss[0].kind.tuple_node?
+                      elems = rhss[0].named_children.reject { |c| c.kind.comment? || c.kind.operator? }
+                      elems.any?(&.kind.splat?) ? nil : elems
+                    end
+      lhss.each_with_index do |lhs, i|
+        next unless lhs.kind.instance_var? || lhs.kind.class_var?
+        text = if rhss.size == lhss.size
+                 assigned_rhs_text(rhss[i]?, params, locals)
+               elsif elems = tuple_elems
+                 assigned_rhs_text(elems[i]?, params, locals)
+               elsif rhss.size == 1 && (single = rhss[0])
+                 if single.kind.identifier? && locals.has_key?(single.text) && !params.has_key?(single.text)
+                   "?"
+                 else
+                   "(#{single.text})[#{i}]"
+                 end
+               else
+                 "?"
+               end
+        k = lhs.kind.instance_var? ? ItemKind::InstanceVar : ItemKind::ClassVar
+        found << Item.new(k, lhs.text, assign_range, lhs.range, origin: origin, doc: def_name,
+          conditions: @conds.dup, detail: text, order: order)
+      end
+    end
+
+    private def assigned_rhs_text(rhs : Syntax::Node?, params : Hash(String, Param), locals : Hash(String, String?)) : String
+      return "" unless rhs
+      if rhs.kind.identifier?
+        if p = params[rhs.text]?
+          if r = p.restriction
+            return ": #{r}"
+          elsif d = p.default
+            return "= #{d}"
+          else
+            return "?"
+          end
+        end
+        if locals.has_key?(rhs.text)
+          return (t = locals[rhs.text]) ? ": #{t}" : "?"
+        end
+      end
+      rhs.text
     end
 
     private def spill_boundary(def_node : Syntax::Node) : Int32?
