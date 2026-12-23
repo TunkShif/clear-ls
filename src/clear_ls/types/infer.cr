@@ -915,6 +915,15 @@ module ClearLS::Types
     end
 
     # Value of a join expression from its reachable sources.
+    private def block_merge_type(id : HIR::ExprId) : TyId
+      srcs = cfg.merges[id]? || return @table.unknown
+      live = srcs.select { |s| @live_out.includes?(s.block.value) }
+      live = srcs.select { |s| @end_env.has_key?(s.block.value) } if live.empty? && !@main_pass
+      ts = live.compact_map { |s| source_type(s) }
+      res = @table.union(ts)
+      res == @table.no_return && ts.any? { |t| t == @table.pending } ? @table.unknown : res
+    end
+
     private def merge_type(id : HIR::ExprId) : TyId
       srcs = cfg.merges[id]? || return @table.unknown
       live = srcs.select { |s| @live_out.includes?(s.block.value) }
@@ -973,8 +982,9 @@ module ClearLS::Types
            when .proc_literal? then eval_proc(e)
            when .block?
              # `&proc` passes a value; literal and `&.foo` blocks merge
-             # their exits.
-             e.syntax.block_argument? ? (e.children.first?.try { |c| operand(c) } || @table.unknown) : merge_type(id)
+             # their exits (preserving pass-through `Pending` yields as
+             # unknown rather than `NoReturn`).
+             e.syntax.block_argument? ? (e.children.first?.try { |c| operand(c) } || @table.unknown) : block_merge_type(id)
            when .splat?, .double_splat? then e.children.first?.try { |c| operand(c) } || @table.unknown
            when .return?, .break?, .next?
              @jump_values[id] = e.children.size > 1 ? @table.tuple(e.children.map { |c| operand(c) }) : nil_t
@@ -986,8 +996,10 @@ module ClearLS::Types
                rt = operand(r)
                @with_self = (ws = @with_self) ? join(ws, rt) : rt
              end
-             ts.each_with_index do |t, i|
-               (@yield_types[i]? || (@yield_types << [] of TyId; @yield_types[i])) << t
+             if @main_pass && !@replaying
+               ts.each_with_index do |t, i|
+                 (@yield_types[i]? || (@yield_types << [] of TyId; @yield_types[i])) << t
+               end
              end
              # Value of the caller's block, when the summary was asked for
              # one call site; otherwise NoReturn: the block's value is not
@@ -1693,7 +1705,21 @@ module ClearLS::Types
     # Declared ivar type from the owner and its ancestors: `@x : T`,
     # accessor macros, `def initialize(@x : T)`.
     private def ivar_type(name : String, class_var : Bool) : TyId
-      @ivar_cache[name] ||= lookup_ivar_type(owner_type_id, name, class_var)
+      @ivar_cache[name] ||= begin
+        t = lookup_ivar_type(owner_type_id, name, class_var)
+        if !class_var && !@table.unknown?(t) && (owner = owner_type_id)
+          st = @table[@ctx.self_type]
+          st = @table[st.args[0]] if st.kind.metaclass?
+          if st.kind.named? && (sid = st.def_id) && st.args.size == map[sid].type_params.size
+            bindings = @table.generic_bindings_for(sid, st.args, owner)
+            if bindings.any? { |_, v| !@table.unknown?(v) }
+              concrete = bindings.reject { |_, v| @table.unknown?(v) }
+              t = Subst.apply(@table, t, concrete) unless concrete.empty?
+            end
+          end
+        end
+        t
+      end
     end
 
     private def lookup_ivar_type(owner : Semantics::TypeId?, name : String, class_var : Bool) : TyId
@@ -2938,7 +2964,7 @@ module ClearLS::Types
           # `sum` / `sum(&)`: element (or block) type; `sum(initial)`: initial.
           return args[0] if args.size == 1 && !@table.unknown?(args[0])
           return block_ret if block_ret && !@table.unknown?(block_ret)
-          return elem if elem && args.empty? && !@table.unknown?(elem)
+          return elem if elem && args.empty? && !partially_unknown?(elem)
         when "flatten"
           if owner == "Array" && elem
             return @table.named!("Array", [flatten_element(elem)])
@@ -4031,7 +4057,7 @@ module ClearLS::Types
       # return types keep the block value (and omitted defaults) instead,
       # since without it `yield` is Pending and `if v; yield v; end` would
       # summarise to Nil.
-      known_block = block_ret && !@table.unknown?(block_ret) ? block_ret : nil
+      known_block = block_ret && !@table.unknown?(block_ret) && block_ret != @table.pending ? block_ret : nil
       shape = known_block ? args + [known_block] : args
       fallback = known_block ? (for_yields ? args : defaults + [known_block]) : nil
       fallback_omitted = known_block && !for_yields ? omitted : nil

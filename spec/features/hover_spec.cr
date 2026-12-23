@@ -1080,4 +1080,70 @@ describe "hover on inline def-body macros" do
       c.hover!("src/app.cr", "sp2 = Span").should contain "sp2 : Nil\n"
     end
   end
+
+  it "substitutes concrete generic ivars and preserves Pending pass-through yields in expanded def bodies" do
+    files = {"src/app.cr" => <<-CR}
+      struct Counter
+        def succ : self
+          self
+        end
+
+        def <(other : self) : Bool
+          false
+        end
+      end
+
+      struct MyRange(B, E)
+        def initialize(@begin : B, @end : E)
+        end
+
+        def each(&) : Nil
+          current = @begin
+          {% if E == Nil %}
+            while true
+              {{ "yield current".id }}
+              current = current.succ
+            end
+          {% else %}
+            while current < @end
+              {{ "yield current".id }}
+              current = current.succ
+            end
+          {% end %}
+        end
+
+        def bsearch(&)
+          mid = @begin
+          {% for v in %w(mid) %}
+            if {{ v.id }}.is_a?(Float64)
+              return nil
+            end
+          {% end %}
+          satisfied = nil
+          if yield mid
+            satisfied = mid
+          end
+          satisfied
+        end
+      end
+
+      def forward_bsearch(r : MyRange(Counter, Counter), &)
+        r.bsearch { |i| yield i }
+      end
+
+      def test_range(unknown_arg)
+        r = MyRange(Counter, Counter).new(Counter.new, Counter.new)
+        r.each do |idx|
+          seen = idx
+        end
+        found = forward_bsearch(r) { |i| unknown_arg <= i }
+        found
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "seen = idx").should contain "seen : Counter\n"
+      c.hover!("src/app.cr", "found = forward_bsearch").should contain "found : Counter?\n"
+    end
+  end
 end
