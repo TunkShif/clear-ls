@@ -2,7 +2,9 @@ require "./type_expr"
 
 module ClearLS::Types
   # Candidate methods for a call on a receiver type.
-  record MethodMatch, site : Semantics::Site, owner : Semantics::TypeId, bindings : Hash(String, TyId)
+  # `class_method` is true for metaclass-dispatched defs (`def self.x` and
+  # `extend`ed module defs) whose `self_type` is unwrapped to the instance type.
+  record MethodMatch, site : Semantics::Site, owner : Semantics::TypeId, bindings : Hash(String, TyId), class_method : Bool = false
 
   # One call argument as seen by the resolver.
   record CallArg, type : TyId, splat : Bool = false, literal : Syntax::Kind? = nil
@@ -371,7 +373,7 @@ module ClearLS::Types
     # (or constructor) of the receiver's type called on it bare; nil for
     # other calls.
     private def free_owner_params(c : CallCandidate, sig : Items::Signature) : Hash(String, TyId)?
-      return nil unless sig.receiver || c.item.name == "initialize"
+      return nil unless sig.receiver || c.match.class_method || c.item.name == "initialize"
       st = @table[c.self_type]
       return nil unless st.kind.named? && st.args.empty? && st.def_id == c.match.owner
       params = map[c.match.owner].type_params

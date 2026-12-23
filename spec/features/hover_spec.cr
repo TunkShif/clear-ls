@@ -637,3 +637,57 @@ describe "hover with heredoc literals and interpolations" do
     end
   end
 end
+
+describe "hover on extended module class methods" do
+  # Regression coverage for #59.
+  it "infers calls to new and sibling class methods in extended modules and separates include/extend summaries" do
+    files = {"src/app.cr" => <<-CR}
+      module ClassMethods
+        def create(name : String)
+          obj = new(name)
+          obj
+        end
+
+        def default_name : String
+          "default"
+        end
+
+        def fetch_name
+          default_name
+        end
+      end
+
+      module Dual
+        def whoami
+          self
+        end
+      end
+
+      class User
+        include Dual
+        extend Dual
+        extend ClassMethods
+
+        getter name : String
+
+        def initialize(@name : String)
+        end
+      end
+
+      def test_extend
+        a = User.create("alice")
+        c = User.fetch_name
+        inst = User.new("u").whoami
+        cls = User.whoami
+        {a, c, inst, cls}
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "a = User").should contain "a : User\n"
+      c.hover!("src/app.cr", "c = User").should contain "c : String\n"
+      c.hover!("src/app.cr", "inst = User").should contain "inst : User\n"
+      c.hover!("src/app.cr", "cls = User").should contain "cls : User.class\n"
+    end
+  end
+end

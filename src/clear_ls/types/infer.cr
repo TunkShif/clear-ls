@@ -2586,18 +2586,28 @@ module ClearLS::Types
       owner = @ctx.ns
       sig = cur.item.signature
       class_side = !sig.try(&.receiver).nil?
+      metaclass_self = @table[@ctx.self_type].kind.metaclass?
       key = class_side ? "self.#{cur.item.name}" : cur.item.name
       cands = if name == "previous_def"
                 (map[owner].members[key]? || [] of Semantics::Site).select do |s|
                   s != cur && s.item.kind.def? && Infer.redefines?(cur, s)
-                end.sort_by { |s| {s.file.value, s.item.range.start} }.last(1)
+                end.sort_by { |s| {s.file.value, s.item.range.start} }.last(1).map { |s| {s, owner_of(owner, s)} }
               else
-                found = [] of Semantics::Site
+                found = [] of {Semantics::Site, Semantics::TypeId}
                 map.ancestors(owner).each do |anc|
                   next if anc == owner
                   if (ss = map[anc].members[key]?) && !(defs = ss.select(&.item.kind.def?)).empty?
-                    found = defs
+                    found = defs.map { |s| {s, anc} }
                     break
+                  end
+                end
+                if found.empty? && (class_side || metaclass_self)
+                  recv_id = @table[self_for(@ctx.self_type)].def_id || owner
+                  all = map.lookup_class_member(recv_id, cur.item.name).select(&.[0].item.kind.def?)
+                  if idx = all.index { |(s, _)| s == cur }
+                    found = all[(idx + 1)..]
+                  elsif class_side
+                    found = all.reject { |(_, o)| o == owner }
                   end
                 end
                 found
@@ -2605,10 +2615,17 @@ module ClearLS::Types
       return @table.unknown if cands.empty?
       # Arguments: as written, or the current def's params when bare.
       site = e.text == "()" || !e.children.empty? || !e.named_args.empty? ? call_site(e) : bare_redef_site
-      self_t = class_side ? self_for(@ctx.self_type) : @ctx.self_type
+      is_class = class_side || metaclass_self
+      self_t = is_class ? self_for(@ctx.self_type) : @ctx.self_type
       st = @table[self_t]
-      bindings = st.kind.named? ? generic_bindings(st.def_id.not_nil!, st.args) : {} of String => TyId
-      matches = cands.map { |s| MethodMatch.new(s, owner_of(owner, s), bindings) }
+      matches = cands.map do |(s, m_owner)|
+        bindings = if st.kind.named?
+                     is_class ? class_generic_bindings_for(st.def_id.not_nil!, st.args, m_owner) : generic_bindings_for(st.def_id.not_nil!, st.args, m_owner)
+                   else
+                     {} of String => TyId
+                   end
+        MethodMatch.new(s, m_owner, bindings, class_method: is_class)
+      end
       return_type_of(resolver.resolve([{self_t, matches}], site), e.block.try { |b| block_value(b) })
     end
 
@@ -3267,7 +3284,8 @@ module ClearLS::Types
           if name == "new"
             # Hand-written and generated (`initialize`) constructors.
             Constructors.of(map, def_id).each do |ctor|
-              ms << MethodMatch.new(ctor.site || next, ctor.owner, generic_bindings_for(def_id, inst.args, ctor.owner))
+              ms << MethodMatch.new(ctor.site || next, ctor.owner, generic_bindings_for(def_id, inst.args, ctor.owner),
+                class_method: !ctor.generated?)
             end
             map.superclass_chain(def_id).each do |tid|
               map.extends(tid).reverse_each do |ext|
@@ -3275,7 +3293,8 @@ module ClearLS::Types
                   map[anc].members["new"]?.try &.each do |site|
                     next unless site.item.kind.def? || site.item.kind.macro?
                     next unless member_macro_visible?(site, allow_private_macro)
-                    ms << MethodMatch.new(site, anc, generic_bindings_for(def_id, inst.args, anc))
+                    ms << MethodMatch.new(site, anc, class_generic_bindings_for(def_id, inst.args, anc),
+                      class_method: true)
                   end
                 end
               end
@@ -3285,7 +3304,8 @@ module ClearLS::Types
             class_members.each do |(site, owner)|
               next unless site.item.kind.def? || site.item.kind.macro?
               next unless member_macro_visible?(site, allow_private_macro)
-              ms << MethodMatch.new(site, owner, generic_bindings_for(def_id, inst.args, owner))
+              ms << MethodMatch.new(site, owner, class_generic_bindings_for(def_id, inst.args, owner),
+                class_method: true)
             end
             # Macros are metaclass members in the compiler (`Type#lookup_macro`
             # walks the instance parents); here they are instance members, so a
@@ -3398,6 +3418,10 @@ module ClearLS::Types
       @table.generic_bindings_for(def_id, args, ancestor)
     end
 
+    private def class_generic_bindings_for(def_id : Semantics::TypeId, args : Array(TyId), ancestor : Semantics::TypeId) : Hash(String, TyId)
+      @table.class_generic_bindings_for(def_id, args, ancestor)
+    end
+
     # Block arg types from `& : T, U -> R` / `&block : T -> R` restrictions,
     # else from the `yield`s in the method body (shallow summary).
     private def block_types_for(cands : Array(CallCandidate), block_ret : TyId? = nil) : Array(TyId)
@@ -3477,7 +3501,7 @@ module ClearLS::Types
     # receiver's own type.
     private def open_owner_params(c : CallCandidate) : Array(String)?
       sig = c.match.site.item.signature || return nil
-      return nil unless sig.receiver
+      return nil unless sig.receiver || c.match.class_method
       st = @table[c.self_type]
       return nil unless st.kind.named? && st.args.empty? && st.def_id == c.match.owner
       params = map[c.match.owner].type_params
@@ -3635,14 +3659,20 @@ module ClearLS::Types
       recv = @table[c.self_type]
       return nil unless recv.kind.named?
       name = c.match.site.item.name
-      key = c.match.site.item.signature.try(&.receiver) ? "self.#{name}" : name
+      class_side = !!(c.match.site.item.signature.try(&.receiver) || c.match.class_method)
       impls = [] of TyId
       map.descendants(recv.def_id.not_nil!).each do |d|
         info = map[d]
-        sites = info.members[key]? || next
-        site = sites.find { |s| s.item.kind.def? && !s.item.signature.try(&.is_abstract) } || next
+        site, site_owner = if class_side
+                             map.lookup_class_member(d, name).find { |(s, _)| s.item.kind.def? && !s.item.signature.try(&.is_abstract) } || next
+                           else
+                             sites = info.members[name]? || next
+                             s = sites.find { |x| x.item.kind.def? && !x.item.signature.try(&.is_abstract) } || next
+                             {s, d}
+                           end
         sub = @table.named(d, info.type_params.map { |p| @table.type_param(p) })
-        cand = resolver.bind(MethodMatch.new(site, d, generic_bindings(d, [] of TyId)), sub,
+        bindings = class_side ? class_generic_bindings_for(d, [] of TyId, site_owner) : generic_bindings(d, [] of TyId)
+        cand = resolver.bind(MethodMatch.new(site, site_owner, bindings, class_method: class_side), sub,
           CallSite.new(c.arg_types[0, c.arg_params.size].map { |t| CallArg.new(t) }, [] of {String, CallArg}, false, !block_ret.nil?)) || next
         t = declared_return(cand, block_ret) || return nil
         impls << t
@@ -3725,7 +3755,8 @@ module ClearLS::Types
       recv = @table[c.self_type]
       return true unless recv.kind.named?
       name = c.match.site.item.name
-      key = c.match.site.item.signature.try(&.receiver) ? "self.#{name}" : name
+      class_side = !!(c.match.site.item.signature.try(&.receiver) || c.match.class_method)
+      key = class_side ? "self.#{name}" : name
       overridden_below?(recv.def_id.not_nil!, key)
     end
 
@@ -3739,9 +3770,17 @@ module ClearLS::Types
     end
 
     protected def self.overridden_below?(map : Semantics::DefMap, recv_id : Semantics::TypeId, key : String) : Bool
-      visible = map.lookup_member(recv_id, key)
-      map.descendants(recv_id).any? do |d|
-        map.lookup_member(d, key).any? { |s| s.item.kind.def? && !visible.includes?(s) }
+      if key.starts_with?("self.")
+        name = key[5..]
+        visible = map.lookup_class_member(recv_id, name).map(&.[0])
+        map.descendants(recv_id).any? do |d|
+          map.lookup_class_member(d, name).any? { |(s, _)| s.item.kind.def? && !visible.includes?(s) }
+        end
+      else
+        visible = map.lookup_member(recv_id, key)
+        map.descendants(recv_id).any? do |d|
+          map.lookup_member(d, key).any? { |s| s.item.kind.def? && !visible.includes?(s) }
+        end
       end
     end
 
@@ -3809,16 +3848,23 @@ module ClearLS::Types
       known_block = block_ret && !@table.unknown?(block_ret) ? block_ret : nil
       shape = known_block ? args + [known_block] : args
       fallback = known_block ? (for_yields ? args : defaults + [known_block]) : nil
-      cache.get(m.site, c.self_type, shape, fallback: fallback) do |eff_args|
+      # `def self.x` and `extend`ed module class-method bodies run on the
+      # metaclass (`self.new`, sibling class methods); `c.self_type` is the
+      # instance for signatures. Key the summary by `body_self` so a module
+      # both `include`d and `extend`ed on the same type gets distinct entries.
+      is_class_method = !!(sig.try(&.receiver) || m.class_method)
+      body_self = if is_class_method && !@table.unknown?(c.self_type) && !@table[c.self_type].kind.metaclass?
+                    @table.metaclass(c.self_type)
+                  else
+                    c.self_type
+                  end
+      cache.get(m.site, body_self, shape, fallback: fallback) do |eff_args|
         node = loader.call(m.site) || next nil
         owner = map[m.owner]
         # Type params the receiver carries from the caller (`Pointer(UC)`
         # inside a `forall UC` def) are meaningful in the callee too.
         tparams = owner.type_params + (sig.try(&.free_vars) || [] of String)
         param_names(c.self_type, tparams)
-        # `def self.x` bodies run on the metaclass (`self.new`, sibling
-        # class methods); `c.self_type` is the instance for signatures.
-        body_self = sig.try(&.receiver) && !@table.unknown?(c.self_type) ? @table.metaclass(c.self_type) : c.self_type
         ctx = DefContext.new(m.owner, body_self, tparams)
         inner = Infer.new(HIR::LowerBody.lower(node), ctx, @table)
         inner.source_loader = loader

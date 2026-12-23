@@ -89,6 +89,7 @@ module ClearLS::Types
 
     @aliases = {} of Semantics::TypeId => TyId
     @generic_bindings_cache = {} of {Semantics::TypeId, Array(TyId)} => {Hash(String, TyId), Hash(Semantics::TypeId, Hash(String, TyId))}
+    @class_generic_bindings_cache = {} of {Semantics::TypeId, Array(TyId)} => {Hash(String, TyId), Hash(Semantics::TypeId, Hash(String, TyId))}
 
     # Expansion of an alias, computed once; while computing (recursive
     # aliases) the alias stays a nominal type.
@@ -297,6 +298,50 @@ module ClearLS::Types
       flat.merge(anc)
     end
 
+    # Generic bindings specific to *ancestor* for metaclass dispatch on
+    # *def_id*(*args*), walking `superclass_chain` and `extend_refs` (plus
+    # each extended module's `include_refs`) without polluting instance bindings.
+    def class_generic_bindings_for(def_id : Semantics::TypeId, args : Array(TyId), ancestor : Semantics::TypeId) : Hash(String, TyId)
+      flat, by_anc = cached_class_generic_bindings(def_id, args)
+      anc = by_anc[ancestor]? || return flat
+      return flat if anc.all? { |k, v| flat[k]? == v }
+      flat.merge(anc)
+    end
+
+    private def cached_class_generic_bindings(
+      def_id : Semantics::TypeId,
+      args : Array(TyId),
+    ) : {Hash(String, TyId), Hash(Semantics::TypeId, Hash(String, TyId))}
+      key = {def_id, args}
+      if cached = @class_generic_bindings_cache[key]?
+        return cached
+      end
+      flat, by_anc = cached_generic_bindings(def_id, args)
+      ext_flat = flat.dup
+      ext_by_anc = by_anc.dup
+      visited = Set(Semantics::TypeId).new
+      instantiated_chain(def_id, args).each do |(tid, targs)|
+        info = @def_map[tid]
+        local = {} of String => TyId
+        info.type_params.each_with_index { |p, i| local[p] = targs[i]? || unknown }
+        ns = info.namespace || Semantics::DefMap::PROGRAM
+        self_t = named(tid, targs)
+        info.extend_refs.reverse_each do |(text, _, resolved)|
+          parent = if text == "self"
+                     {tid, targs}
+                   elsif text.includes?('(')
+                     resolve_generic_ref(text, tid, ns, info.type_params, local, self_type: self_t)
+                   elsif resolved
+                     {resolved, [] of TyId}
+                   else
+                     resolve_generic_ref(text, tid, ns, info.type_params, local, self_type: self_t)
+                   end
+          walk_generic_bindings(parent[0], parent[1], visited, ext_flat, ext_by_anc) if parent
+        end
+      end
+      @class_generic_bindings_cache[key] = {ext_flat, ext_by_anc}
+    end
+
     private def cached_generic_bindings(
       def_id : Semantics::TypeId,
       args : Array(TyId),
@@ -348,12 +393,14 @@ module ClearLS::Types
       fallback_ns : Semantics::TypeId,
       type_params : Array(String),
       local : Hash(String, TyId),
+      *,
+      self_type : TyId? = nil,
     ) : {Semantics::TypeId, Array(TyId)}?
       if text.includes?('(')
-        pattern = TypeExprParser.parse(text, self, primary_ns, type_params)
+        pattern = TypeExprParser.parse(text, self, primary_ns, type_params, self_type)
         pt = self[pattern]
         if (!pt.kind.named? || pt.def_id.nil?) && primary_ns != fallback_ns
-          pattern = TypeExprParser.parse(text, self, fallback_ns, type_params)
+          pattern = TypeExprParser.parse(text, self, fallback_ns, type_params, self_type)
           pt = self[pattern]
         end
         return nil unless pt.kind.named? && (tid = pt.def_id)

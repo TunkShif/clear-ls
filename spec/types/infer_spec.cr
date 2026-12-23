@@ -1771,6 +1771,99 @@ describe "Types::Infer inherited extend modules" do
     type_of_local(r, "cnt").should eq "Int32"
     type_of_local(r, "iv").should eq "Orm::QuerySet(PlaySession)"
   end
+
+  # Regression coverage for #59.
+  it "summarises extended module class methods with metaclass self and separates include/extend cache keys" do
+    r = infer(<<-CR, line_of_def: -1)
+      module BaseClassMethods
+        def make(name : String)
+          new(name)
+        end
+      end
+
+      module ClassMethods
+        include BaseClassMethods
+
+        def create(name : String)
+          obj = new(name)
+          obj
+        end
+
+        def create_via_super(name : String)
+          make(name)
+        end
+
+        def default_name : String
+          "default"
+        end
+
+        def fetch_name
+          default_name
+        end
+      end
+
+      module Dual
+        def identity
+          self
+        end
+
+        def build
+          new("dual")
+        end
+      end
+
+      module ClassFinder(T)
+        def first : T
+          raise "unimplemented"
+        end
+      end
+
+      class User
+        include Dual
+        extend Dual
+        extend ClassMethods
+        extend ClassFinder(User)
+
+        getter name : String
+
+        def initialize(@name : String)
+        end
+
+        def self.direct_create(name : String)
+          obj = new(name)
+          obj
+        end
+      end
+
+      class Admin < User
+        def self.make(name : String)
+          super
+        end
+      end
+
+      def run
+        a = User.create("alice")
+        b = User.direct_create("bob")
+        c = User.fetch_name
+        d = User.create_via_super("carol")
+        e = Admin.make("dan")
+        inst_id = User.new("u").identity
+        cls_id = User.identity
+        cls_built = User.build
+        found = User.first
+        {a, b, c, d, e, inst_id, cls_id, cls_built, found}
+      end
+      CR
+    type_of_local(r, "a").should eq "User"
+    type_of_local(r, "b").should eq "User"
+    type_of_local(r, "c").should eq "String"
+    type_of_local(r, "d").should eq "User"
+    type_of_local(r, "e").should eq "Admin"
+    type_of_local(r, "inst_id").should eq "User"
+    type_of_local(r, "cls_id").should eq "User.class"
+    type_of_local(r, "cls_built").should eq "User"
+    type_of_local(r, "found").should eq "User"
+  end
 end
 
 describe "Types::Infer heredocs" do
