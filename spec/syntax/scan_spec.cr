@@ -69,4 +69,13 @@ describe Syntax::Scan do
     wprefix.not_nil!.ends_with?(")").should be_true
     Syntax::Parser.new.parse("x = #{wprefix.not_nil!}").has_error?.should be_false
   end
+
+  it "computes line_start offsets for both Strings and Bytes" do
+    s = "first\n  second\nthird"
+    Syntax::Scan.line_start(s, 0_u32).should eq 0_u32
+    Syntax::Scan.line_start(s, 3_u32).should eq 0_u32
+    Syntax::Scan.line_start(s, 6_u32).should eq 6_u32
+    Syntax::Scan.line_start(s, 10_u32).should eq 6_u32
+    Syntax::Scan.line_start(s.to_slice, 18_u32).should eq 15_u32
+  end
 end

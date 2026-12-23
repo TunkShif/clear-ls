@@ -28,7 +28,7 @@ module ClearLS::IDE
       bytes = text.to_slice
       limit = offset > MAX_SCAN ? offset - MAX_SCAN : 0_u32
       # Forward-lex the window so strings and comments are known.
-      start = line_start(bytes, limit)
+      start = Syntax::Scan.line_start(bytes, limit)
       stack = [] of {Char, UInt32, Array(UInt32)} # bracket, offset, comma offsets
       i = start
       while i < offset
@@ -85,14 +85,6 @@ module ClearLS::IDE
     private def self.ident_byte?(b : UInt8) : Bool
       c = b.unsafe_chr
       c.alphanumeric? || c == '_' || c == '?' || c == '!'
-    end
-
-    private def self.line_start(bytes : Bytes, at : UInt32) : UInt32
-      i = at
-      while i > 0 && bytes[i - 1] != '\n'.ord
-        i -= 1
-      end
-      i
     end
   end
 end

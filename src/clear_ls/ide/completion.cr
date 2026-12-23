@@ -385,7 +385,7 @@ module ClearLS::IDE
       bodies = Bodies.new(state)
       _, inf = @typing.infer_at_live(state, bodies, call.start_byte) || return nil
       body = bodies.at(call.start_byte) || return nil
-      expr = body.exprs.find { |e| e.range == call.range && e.kind.call? } || return nil
+      expr = body.find_expr(call.range, &.kind.call?) || return nil
       t = inf.implicit_receiver_type(expr.id) || return nil
       @typing.table.unknown?(t) ? nil : {t, inf}
     end
@@ -395,7 +395,7 @@ module ClearLS::IDE
       bodies = Bodies.new(state)
       _, inf = @typing.infer_at_live(state, bodies, recv.start_byte) || return nil
       body = bodies.at(recv.start_byte) || return nil
-      expr = body.exprs.find { |e| e.range == recv.range && !e.kind.seq? } || return nil
+      expr = body.find_expr(recv.range) { |e| !e.kind.seq? } || return nil
       t = inf.type_of(expr.id)
       @typing.table.unknown?(t) ? nil : {t, inf}
     end
@@ -861,10 +861,7 @@ module ClearLS::IDE
                   return nil
                 end
       return nil unless StatementSite.rest_blank?(text, offset)
-      line_start = start
-      while line_start > 0 && text.byte_at(line_start - 1) != '\n'.ord
-        line_start -= 1
-      end
+      line_start = Syntax::Scan.line_start(text, start)
       return nil unless text.byte_slice(line_start, start - line_start).strip.empty?
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "#{keyword} #{PLACEHOLDER}").apply(text)
       PatchedParse.with_tree(@state, patched, start, start, offset) do |tree, _|
@@ -884,7 +881,7 @@ module ClearLS::IDE
         bodies = Bodies.new(state)
         _, inf = @typing.infer_at_live(state, bodies, subject.start_byte) || return nil
         body = bodies.at(subject.start_byte) || return nil
-        expr = body.exprs.find { |e| e.range == subject.range && !e.kind.seq? } || return nil
+        expr = body.find_expr(subject.range) { |e| !e.kind.seq? } || return nil
         t = inf.type_of(expr.id)
         return nil if @typing.table.unknown?(t)
         branches = case_branches(t) || return nil
@@ -998,10 +995,7 @@ module ClearLS::IDE
       return nil unless StatementSite.rest_blank?(text, offset)
       # Something before the word on its line, separated by a space.
       return nil unless start > 0 && text.byte_at(start - 1).chr.in?(' ', '\t')
-      line_start = start
-      while line_start > 0 && text.byte_at(line_start - 1) != '\n'.ord
-        line_start -= 1
-      end
+      line_start = Syntax::Scan.line_start(text, start)
       return nil if text.byte_slice(line_start, start - line_start).strip.empty?
       patched = Syntax::TextEdit.new(TextRange.new(start, offset), "do\nend").apply(text)
       PatchedParse.with_tree(@state, patched, start, start, offset) do |tree, _|
@@ -1032,7 +1026,7 @@ module ClearLS::IDE
       bodies = Bodies.new(state)
       _, inf = @typing.infer_at_live(state, bodies, call_node.start_byte) || return [] of String?
       body = bodies.at(call_node.start_byte) || return [] of String?
-      call = body.exprs.find { |e| e.kind.call? && e.range == call_node.range } || return [] of String?
+      call = body.find_expr(call_node.range, &.kind.call?) || return [] of String?
       res = inf.resolutions[call.id]? || inf.resolve_call(call)
       sites = res.candidates.empty? ? res.family.map(&.site) : res.matches.map(&.site)
       return [] of String? if sites.empty?

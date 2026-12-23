@@ -35,10 +35,7 @@ module ClearLS::IDE
     # The require string around *offset* in *text*, from the line text
     # (works for unterminated strings: `require "./fo|`).
     def self.context(text : String, offset : UInt32) : Context?
-      line_start = offset
-      while line_start > 0 && text.byte_at(line_start - 1) != '\n'.ord
-        line_start -= 1
-      end
+      line_start = Syntax::Scan.line_start(text, offset)
       before = text.byte_slice(line_start, offset - line_start)
       m = before.match(/\A\s*require\s+"([^"\\]*)\z/) || return nil
       typed = m[1]

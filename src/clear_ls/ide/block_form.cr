@@ -55,7 +55,7 @@ module ClearLS::IDE
       pipes = params ? param_text(text, blk, params) : nil
       body = blk.field(Syntax::Field::Body)
       body_text = inner_text(text, blk, params, braces)
-      line_start = line_start(text, call.start_byte)
+      line_start = Syntax::Scan.line_start(text, call.start_byte)
       indent = text.byte_slice(line_start, call.start_byte - line_start)[/\A[ \t]*/]
       if braces
         # `{ |x| a; b }` → do |x|\n  a\n  b\nend. Statements split at
@@ -171,14 +171,6 @@ module ClearLS::IDE
       end
       # `record Foo {` reads as the literal `Foo { ... }`.
       last.kind.call? || last.kind.identifier? || last.kind.constant? || last.kind.generic_instance_type?
-    end
-
-    private def self.line_start(text : String, offset : UInt32) : UInt32
-      i = offset
-      while i > 0 && text.byte_at(i - 1) != '\n'.ord
-        i -= 1
-      end
-      i
     end
 
     # Lines of *body* re-indented under *indent*, keeping their relative

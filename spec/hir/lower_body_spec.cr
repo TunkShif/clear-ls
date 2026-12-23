@@ -364,4 +364,34 @@ describe "HIR::LowerBody heredocs" do
     l = body.bindings.find!(&.name.== "l")
     refs(l, src).should eq ["d12", "r15"]
   end
+
+  it "exposes O(1) indexed lookups for ranges, block_args, type_decls, and assignments" do
+    body, _ = body_of(<<-SRC)
+      def m(xs)
+        x : Int32 = 1
+        y = foo
+        xs.each do |_, a, _|
+          z = a
+        end
+      end
+      SRC
+    x = body.bindings.find!(&.name.== "x")
+    y = body.bindings.find!(&.name.== "y")
+    body.type_decl_expr(x.id).try(&.kind.type_decl?).should be_true
+    body.type_decl_expr(y.id).should be_nil
+
+    assign_y = body.first_assign_expr(y.id).not_nil!
+    assign_y.kind.assign?.should be_true
+    body.assign_target?(assign_y.children.first).should be_true
+    body.assign_target?(assign_y.children.last).should be_false
+
+    y_ref = body.find_expr(y.name_range, &.kind.local_ref?)
+    y_ref.should_not be_nil
+    y_ref.not_nil!.binding.should eq y.id
+
+    blk = body.exprs.find!(&.kind.block?)
+    # Duplicate `_` params are preserved in declaration order.
+    args = body.block_args(blk.scope)
+    args.map { |id| body.binding(id).name }.should eq ["_", "a", "_"]
+  end
 end

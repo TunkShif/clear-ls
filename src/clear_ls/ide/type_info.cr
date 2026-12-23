@@ -85,7 +85,7 @@ module ClearLS::IDE
       expr, t = local_type(body, b, ref, inf)
       ty = table.unknown?(t) ? b.restriction : table.to_s(t)
       aliased = table.unknown?(t) ? nil : alias_display(body, inf).try do |ad|
-        if expr && (body.exprs.any? { |x| (x.kind.assign? || x.kind.type_decl?) && x.children.first? == expr.id })
+        if expr && body.assign_target?(expr.id)
           ad.target(expr.id)
         else
           ad.binding(b.id, t)
@@ -105,7 +105,7 @@ module ClearLS::IDE
     # the assigned type; params and block args (no expression) their
     # declared/joined type.
     private def local_type(body : HIR::Body, b : HIR::Binding, ref : HIR::Reference, inf : Types::InferResult) : {HIR::Expr?, Types::TyId}
-      expr = body.exprs.find { |e| e.range == ref.range && e.binding == b.id }
+      expr = body.find_expr(ref.range) { |e| e.binding == b.id }
       t = expr.try { |e| inf.types[e.id]? } || inf.binding_type(b.id)
       t = inf.binding_type(b.id) if table.unknown?(t) && !(ref.kind.read? && expr)
       {expr, t}
@@ -305,7 +305,7 @@ the current instance"
       t = nil.as(Types::TyId?)
       if hit = @typing.infer_at(@state, @bodies, offset)
         body, inf = hit
-        e = body.exprs.find { |x| x.kind.self? && x.range == node.range }
+        e = body.find_expr(node.range, &.kind.self?)
         t = e.try { |x| inf.types[x.id]? }
       end
       ns = @typing.def_map.namespace_at(@state.id, offset)
@@ -333,7 +333,7 @@ the current instance"
       t = nil.as(Types::TyId?)
       if hit = @typing.infer_at(@state, @bodies, offset)
         body, inf = hit
-        t = body.exprs.find { |e| e.kind.literal? && e.range == node.range }.try { |e| inf.types[e.id]? }
+        t = body.find_expr(node.range, &.kind.literal?).try { |e| inf.types[e.id]? }
       end
       t ||= Types::Infer.value_text_type(node.text, table, Semantics::DefMap::PROGRAM)
       return nil if table.unknown?(t)
@@ -349,13 +349,13 @@ the current instance"
       body, inf = hit
       if parent.kind.named_expr? && parent.field(Syntax::Field::Name) == node && parent.parent.try(&.kind.named_tuple?)
         value = parent.named_children.find { |c| c != node } || return nil
-        e = body.exprs.find { |x| x.range == value.range && !x.kind.seq? } || return nil
+        e = body.find_expr(value.range) { |x| !x.kind.seq? } || return nil
         t = inf.types[e.id]? || return nil
         return nil if table.unknown?(t)
         return {"```crystal\n#{node.text.rchop(':')} : #{table.to_s(t)}\n```\n\nnamed tuple key", node.range}
       end
       if node.kind.operator? && parent.kind.op_assign?
-        e = body.exprs.find { |x| x.kind.op_assign? && x.range == parent.range } || return nil
+        e = body.find_expr(parent.range, &.kind.op_assign?) || return nil
         t = inf.types[e.id]? || return nil
         return nil if table.unknown?(t)
         return {"```crystal\n#{node.text} : #{table.to_s(t)}\n```\n\ncompound assignment", node.range}
@@ -694,7 +694,7 @@ class method: `self` is `" << owner << ".class`"
           next unless range.touches?(decl.start) && seen.add?(decl.end)
           # The type assigned at the declaration, not the join of all writes
           # (`x = 1; x = "s"` hints `x : Int32`).
-          decl_e = body.exprs.find { |e| e.range == decl && e.binding == b.id && e.kind.local_ref? }
+          decl_e = body.find_expr(decl) { |e| e.binding == b.id && e.kind.local_ref? }
           t = decl_e.try { |e| inf.types[e.id]? } || inf.binding_type(b.id)
           next if table.unknown?(t)
           next if b.kind.local? && obvious?(body, b)
@@ -797,10 +797,8 @@ class method: `self` is `" << owner << ".class`"
     # The value is a literal, `T.new(...)`, `uninitialized T` or
     # `v.as(T)`, so the type is visible.
     private def obvious?(body : HIR::Body, b : HIR::Binding) : Bool
-      assign = body.exprs.find do |e|
-        (e.kind.assign? || e.kind.type_decl?) && e.children.first?.try { |c| body.expr(c).binding == b.id }
-      end
-      return true if body.exprs.any? { |e| e.kind.type_decl? && e.binding == b.id }
+      return true if body.type_decl_expr(b.id)
+      assign = body.first_assign_expr(b.id)
       value = assign.try { |a| a.children[1]?.try { |v| body.expr(v) } } || return false
       return true if value.kind.literal?
       return true if value.syntax.uninitialized_var?

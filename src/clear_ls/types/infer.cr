@@ -220,15 +220,27 @@ module ClearLS::Types
     @captured_types = {} of HIR::BindingId => TyId
 
     private def find_captured : Nil
+      capturing_blocks = {} of HIR::ExprId => HIR::ScopeId
       @body.exprs.each do |e|
         next unless e.kind.block?
         owner = cfg.closure_owner[e.id]?.try { |o| @body.expr(o) } || next
         next unless owner.kind.proc_literal? || capturing_call?(owner)
-        own = e.scope
-        @body.exprs.each do |x|
-          next unless x.kind.local_ref? && e.range.covers?(x.range)
-          b = x.binding || next
-          @captured << b unless k_in_scope?(b, own)
+        capturing_blocks[e.id] = e.scope
+      end
+      return if capturing_blocks.empty?
+      @body.exprs.each do |x|
+        next unless x.kind.local_ref?
+        b = x.binding || next
+        next if @captured.includes?(b)
+        cur = @parent[x.id]?
+        while c = cur
+          if own = capturing_blocks[c]?
+            unless k_in_scope?(b, own)
+              @captured << b
+              break
+            end
+          end
+          cur = @parent[c]?
         end
       end
     end
@@ -1962,15 +1974,22 @@ module ClearLS::Types
       ty
     end
 
+    @declared_local_cache = {} of HIR::BindingId => TyId?
+
     # Declared type of a `x : T` local, if any.
     private def declared_local(b : HIR::BindingId) : TyId?
       bd = @body.binding(b)
       return nil unless bd.kind.type_decl?
-      bd.restriction.try do |r|
-        # Its `type_declaration` expr carries the `typeof`s of the type text.
-        e = r.includes?("typeof(") ? @body.exprs.find { |x| x.kind.type_decl? && x.binding == b } : nil
-        t = parse_type(r, e)
-        @table.unknown?(t) ? nil : t
+      r = bd.restriction || return nil
+      if r.includes?("typeof(")
+        # Its `type_declaration` expr carries the `typeof`s of the type text,
+        # which may converge across worklist iterations.
+        t = parse_type(r, @body.type_decl_expr(b))
+        return @table.unknown?(t) ? nil : t
+      end
+      @declared_local_cache.fetch(b) do
+        t = parse_type(r)
+        @declared_local_cache[b] = @table.unknown?(t) ? nil : t
       end
     end
 
@@ -3002,8 +3021,8 @@ module ClearLS::Types
 
     private def block_args(blk : HIR::Expr) : Array(HIR::BindingId)
       # The block expression lives in its own scope (see LowerBody#lower_block).
-      return [] of HIR::BindingId unless own_scope?(blk)
-      @body.bindings.select { |b| b.scope == blk.scope && b.kind.block_arg? }.map(&.id)
+      return HIR::Body::EMPTY_BINDINGS unless own_scope?(blk)
+      @body.block_args(blk.scope)
     end
 
     @resolver : CallResolver? = nil

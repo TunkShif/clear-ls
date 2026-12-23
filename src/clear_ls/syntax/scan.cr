@@ -462,6 +462,19 @@ module ClearLS::Syntax
       end
     end
 
+    # Byte offset of the start of the line containing *offset*.
+    def self.line_start(bytes : Bytes, offset : UInt32) : UInt32
+      i = offset
+      while i > 0 && bytes[i - 1] != '\n'.ord
+        i -= 1
+      end
+      i
+    end
+
+    def self.line_start(text : String, offset : UInt32) : UInt32
+      line_start(text.to_slice, offset)
+    end
+
     private def self.closing_bracket_for(open_b : UInt8) : UInt8?
       case open_b
       when '('.ord then ')'.ord.to_u8
