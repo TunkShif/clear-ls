@@ -42,6 +42,7 @@ CLEAR_VALUE = ROOT / "src/clear_ls/macros/value.cr"
 CLEAR_INTERP = ROOT / "src/clear_ls/macros/interpreter.cr"
 CLEAR_METHODS = ROOT / "src/clear_ls/macros/methods.cr"
 CLEAR_DECL_HOST = ROOT / "src/clear_ls/semantics/decl_host.cr"
+CLEAR_MACRO_TYPES = ROOT / "src/clear_ls/ide/macro_types.cr"
 DEFAULT_SURVEY = ROOT / "tools/macro_survey/out/records.jsonl"
 
 # Crystal defines `class MetaMacroVar` in methods.cr, registered as `MetaVar` in types.cr.
@@ -414,6 +415,21 @@ def parse_clear_methods(
     return dict(impl), dict(unsupported)
 
 
+def parse_type_ref_methods(path: Path, class_prefix: str) -> set[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip().startswith(class_prefix):
+            start = i
+            break
+    if start is None:
+        return set()
+    for i in range(start, len(lines)):
+        if lines[i].strip().startswith("def call("):
+            return extract_case_whens(lines, i + 1, "method", indent_of(lines[i]))
+    return set()
+
+
 # ---------------------------------------------------------------------------
 # Survey frequency loader (optional)
 # ---------------------------------------------------------------------------
@@ -471,6 +487,8 @@ def build_report(
     l_methods: dict[str, set[str]],
     l_unsup: dict[str, set[str]],
     weights: dict[str, int],
+    decl_type_ref: set[str],
+    macro_type_ref: set[str],
 ) -> dict:
     # 1. Type hierarchy diff
     type_match = []
@@ -582,6 +600,12 @@ def build_report(
             "by_class": by_class,
             "cells": cells,
         },
+        "type_ref_parity": {
+            "decl_type_ref": sorted(decl_type_ref),
+            "macro_type_ref": sorted(macro_type_ref),
+            "decl_only": sorted(decl_type_ref - macro_type_ref),
+            "macro_only": sorted(macro_type_ref - decl_type_ref),
+        },
     }
 
 
@@ -632,6 +656,18 @@ def print_report(
         f", {m['unsupported']} intentionally fail-closed"
         f", {m['missing']} missing"
     )
+    tr = report.get("type_ref_parity")
+    if tr:
+        print(
+            f"TypeRef parity:  DeclTypeRef={len(tr['decl_type_ref'])}"
+            f", MacroTypeRef={len(tr['macro_type_ref'])}"
+            f", decl_only={len(tr['decl_only'])}"
+            f", macro_only={len(tr['macro_only'])}"
+        )
+        if tr["decl_only"]:
+            print("  DECL-ONLY TypeNode methods: " + ", ".join(tr["decl_only"]))
+        if show_all and tr["macro_only"]:
+            print("  MACRO-ONLY TypeNode methods: " + ", ".join(tr["macro_only"]))
     print()
 
     # Per-class summary table
@@ -716,6 +752,16 @@ def check_baseline(report: dict, baseline_path: Path) -> int:
             + ", ".join(new_missing[:20])
         )
 
+    base_tr = base.get("type_ref_parity")
+    cur_tr = report.get("type_ref_parity")
+    if base_tr and cur_tr:
+        dropped_macro = sorted(set(base_tr["macro_type_ref"]) - set(cur_tr["macro_type_ref"]))
+        if dropped_macro:
+            errors.append(f"MacroTypeRef regressions: {dropped_macro}")
+        new_decl_only = sorted(set(cur_tr["decl_only"]) - set(base_tr["decl_only"]))
+        if new_decl_only:
+            errors.append(f"new DeclTypeRef/MacroTypeRef drift (decl_only): {new_decl_only}")
+
     if errors:
         print("BASELINE CHECK FAILED:", file=sys.stderr)
         for err in errors:
@@ -749,6 +795,8 @@ def main() -> int:
     l_types = parse_clear_types(CLEAR_VALUE)
     l_top_impl, l_top_unsup = parse_clear_top_level(CLEAR_INTERP)
     l_methods, l_unsup = parse_clear_methods(CLEAR_METHODS, CLEAR_DECL_HOST)
+    decl_type_ref = parse_type_ref_methods(CLEAR_DECL_HOST, "class DeclTypeRef")
+    macro_type_ref = parse_type_ref_methods(CLEAR_MACRO_TYPES, "class MacroTypeRef")
     weights = load_survey_weights(args.survey)
 
     report = build_report(
@@ -763,6 +811,8 @@ def main() -> int:
         l_methods,
         l_unsup,
         weights,
+        decl_type_ref,
+        macro_type_ref,
     )
 
     if args.json_out:
