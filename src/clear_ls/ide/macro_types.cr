@@ -170,6 +170,22 @@ module ClearLS
                        bindings : Hash(String, TId)? = nil,
                        staged : Hash({Semantics::TypeId, String}, Macros::Value)? = nil,
                        file_path : FileId -> String? = ->(_f : FileId) { nil.as(String?) }) : Macros::TypeRef | Macros::Value | Syntax::Node | Nil
+        if text == "T"
+          st = table[scope_t]
+          owner_name = owner_ns.try { |ns| def_map[ns].full_name }
+          if st.kind.tuple? && (owner_name.nil? || owner_name == "Tuple")
+            return nil if st.args.any? { |a| deep_unknown?(table, a) }
+            return Macros::TupV.new(
+              st.args.map { |a| Macros::TypeNodeV.new(new(table, def_map, node_loader, a, file_path: file_path)).as(Macros::Value) }
+            )
+          elsif st.kind.named_tuple? && (owner_name.nil? || owner_name == "NamedTuple")
+            return nil if st.args.any? { |a| deep_unknown?(table, a) }
+            return Macros::NTupV.new(
+              st.names.zip(st.args).map { |n, a| Macros::NamedV.new(n, Macros::TypeNodeV.new(new(table, def_map, node_loader, a, file_path: file_path))) }
+            )
+          end
+        end
+
         if bindings && !bindings.empty?
           if bound_ty = bindings[text]?
             return nil if deep_unknown?(table, bound_ty)
@@ -182,21 +198,6 @@ module ClearLS
               return nil if deep_unknown?(table, bound_ty)
               return resolve(table, def_map, node_loader, tail, bound_ty, staged: staged, file_path: file_path)
             end
-          end
-        end
-
-        if text == "T"
-          st = table[scope_t]
-          if st.kind.tuple?
-            return nil if st.args.any? { |a| deep_unknown?(table, a) }
-            return Macros::TupV.new(
-              st.args.map { |a| Macros::TypeNodeV.new(new(table, def_map, node_loader, a, file_path: file_path)).as(Macros::Value) }
-            )
-          elsif st.kind.named_tuple?
-            return nil if st.args.any? { |a| deep_unknown?(table, a) }
-            return Macros::NTupV.new(
-              st.names.zip(st.args).map { |n, a| Macros::NamedV.new(n, Macros::TypeNodeV.new(new(table, def_map, node_loader, a, file_path: file_path))) }
-            )
           end
         end
 

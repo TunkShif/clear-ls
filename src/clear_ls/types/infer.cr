@@ -2578,6 +2578,11 @@ module ClearLS::Types
       if (u = type_union_op(receiver_type, name, args))
         return u
       end
+      # Crystal intercepts `Tuple#[](int_lit)` and `NamedTuple#[](sym_or_str_lit)`
+      # before dispatching to the runtime `def []` / `fetch` overloads.
+      if stdlib_candidates?(res) && (ti = structural_literal_index(e, receiver_type, name))
+        return ti
+      end
       declared = return_type_of(res, block_ret)
       if @table.unknown?(declared)
         # Number operators whose resolved stdlib bodies don't summarise
@@ -2845,6 +2850,32 @@ module ClearLS::Types
       else
         target
       end
+    end
+
+    private def structural_literal_index(e : HIR::Expr, recv : TyId, name : String) : TyId?
+      return nil unless e.children.size == 1 && e.block.nil? && name.in?("[]", "[]?", "at")
+      t = @table[recv]
+      if t.kind.union? && t.args.all? { |m| k = @table[m].kind; k.tuple? || k.named_tuple? }
+        parts = t.args.map { |m| structural_literal_index(e, m, name).as(TyId?) || return nil }
+        return union_or_unknown(parts)
+      end
+      arg = @body.expr(e.children[0])
+      return nil unless arg.kind.literal?
+      case t.kind
+      when .tuple?
+        if arg.syntax.integer? && (i = arg.text.try(&.to_i?))
+          i += t.args.size if i < 0
+          return t.args[i]? || (name == "[]?" ? nil_t : @table.no_return)
+        end
+      when .named_tuple?
+        if name != "at" && (arg.syntax.symbol_node? || arg.syntax.string_node?) && (key = arg.text)
+          if i = t.names.index(key)
+            return t.args[i]
+          end
+          return name == "[]?" ? nil_t : @table.no_return
+        end
+      end
+      nil
     end
 
     # Stdlib methods whose result type the compiler computes from macros or
