@@ -56,12 +56,28 @@ METHOD_CAPABILITY: dict[str, str] = {
     "textDocument/inlayHint": "inlayHintProvider",
     "textDocument/documentSymbol": "documentSymbolProvider",
     "workspace/symbol": "workspaceSymbolProvider",
+    "workspaceSymbol/resolve": "workspaceSymbolProvider.resolveProvider",
     "textDocument/semanticTokens/full": "semanticTokensProvider",
+    "textDocument/semanticTokens/full/delta": "semanticTokensProvider.full.delta",
+    "textDocument/semanticTokens/range": "semanticTokensProvider.range",
     "textDocument/rename": "renameProvider",
     "textDocument/prepareRename": "renameProvider",
     "textDocument/codeAction": "codeActionProvider",
+    "codeAction/resolve": "codeActionProvider.resolveProvider",
+    "completionItem/resolve": "completionProvider.resolveProvider",
+    "inlayHint/resolve": "inlayHintProvider.resolveProvider",
     "textDocument/formatting": "documentFormattingProvider",
     "textDocument/rangeFormatting": "documentRangeFormattingProvider",
+    "textDocument/onTypeFormatting": "documentOnTypeFormattingProvider",
+    "textDocument/foldingRange": "foldingRangeProvider",
+    "textDocument/selectionRange": "selectionRangeProvider",
+    "textDocument/documentLink": "documentLinkProvider",
+    "documentLink/resolve": "documentLinkProvider.resolveProvider",
+    "textDocument/codeLens": "codeLensProvider",
+    "textDocument/linkedEditingRange": "linkedEditingRangeProvider",
+    "textDocument/inlineValue": "inlineValueProvider",
+    "textDocument/moniker": "monikerProvider",
+    "textDocument/diagnostic": "diagnosticProvider",
     "textDocument/prepareCallHierarchy": "callHierarchyProvider",
     "callHierarchy/incomingCalls": "callHierarchyProvider",
     "callHierarchy/outgoingCalls": "callHierarchyProvider",
@@ -901,3 +917,220 @@ class SuiteSession:
             if missing:
                 return self.record(name, method, FAIL, f"missing {missing}; got {titles}", ms)
         return self.record(name, method, PASS, " | ".join(titles) or "(none)", ms)
+
+    def check_workspace_symbol(
+        self,
+        name: str,
+        query: str,
+        *,
+        expect_names: list[str] | None = None,
+        expect_min_count: int = 1,
+    ) -> CheckRecord:
+        method = "workspace/symbol"
+        ok, res, ms = self._call(name, method, {"query": query})
+        if not ok:
+            return self.records[-1]
+        if res is None:
+            res = []
+        if not isinstance(res, list):
+            return self.record(name, method, PROTOCOL_FAIL, f"expected list, got {type(res).__name__}", ms)
+        names = [s.get("name", "") for s in res if isinstance(s, dict)]
+        if len(names) < expect_min_count:
+            return self.record(name, method, FAIL, f"expected >= {expect_min_count} symbols, got {len(names)}", ms)
+        if expect_names:
+            missing = [n for n in expect_names if not any(n == got or got.endswith(f"::{n}") for got in names)]
+            if missing:
+                return self.record(name, method, FAIL, f"missing {missing}; got {names[:12]}", ms)
+        return self.record(name, method, PASS, f"{len(names)} symbols: {names[:6]}", ms)
+
+    def check_semantic_tokens_range(
+        self,
+        name: str,
+        rel_path: str,
+        start_line: int,
+        end_line: int,
+        *,
+        expect_min_tokens: int = 1,
+    ) -> CheckRecord:
+        method = "textDocument/semanticTokens/range"
+        params = {
+            "textDocument": {"uri": uri_for(self.abs_path(rel_path))},
+            "range": {
+                "start": {"line": start_line, "character": 0},
+                "end": {"line": end_line, "character": 0},
+            },
+        }
+        ok, res, ms = self._call(name, method, params)
+        if not ok:
+            return self.records[-1]
+        if not isinstance(res, dict) or not isinstance(res.get("data"), list):
+            return self.record(name, method, PROTOCOL_FAIL, f"invalid semanticTokens/range payload: {res!r}"[:120], ms)
+        data = res["data"]
+        if len(data) % 5 != 0:
+            return self.record(name, method, PROTOCOL_FAIL, f"token data len {len(data)} not divisible by 5", ms)
+        count = len(data) // 5
+        if count < expect_min_tokens:
+            return self.record(name, method, FAIL, f"expected >= {expect_min_tokens} tokens, got {count}", ms)
+        return self.record(name, method, PASS, f"{count} range tokens", ms)
+
+    def check_folding_range(
+        self,
+        name: str,
+        rel_path: str,
+        *,
+        expect_min_count: int = 1,
+    ) -> CheckRecord:
+        method = "textDocument/foldingRange"
+        ok, res, ms = self._call(name, method, {"textDocument": {"uri": uri_for(self.abs_path(rel_path))}})
+        if not ok:
+            return self.records[-1]
+        if res is None:
+            res = []
+        if not isinstance(res, list):
+            return self.record(name, method, PROTOCOL_FAIL, f"expected list, got {type(res).__name__}", ms)
+        for item in res:
+            if not isinstance(item, dict):
+                return self.record(name, method, PROTOCOL_FAIL, f"invalid FoldingRange: {item!r}", ms)
+            sl, el = item.get("startLine"), item.get("endLine")
+            if not (isinstance(sl, int) and isinstance(el, int) and 0 <= sl <= el):
+                return self.record(name, method, PROTOCOL_FAIL, f"bad FoldingRange bounds: {item!r}", ms)
+        if len(res) < expect_min_count:
+            return self.record(name, method, FAIL, f"expected >= {expect_min_count} folds, got {len(res)}", ms)
+        return self.record(name, method, PASS, f"{len(res)} folding ranges", ms)
+
+    def check_selection_range(
+        self,
+        name: str,
+        rel_path: str,
+        positions: list[tuple[int, int]],
+        *,
+        expect_min_depth: int = 2,
+    ) -> CheckRecord:
+        method = "textDocument/selectionRange"
+        params = {
+            "textDocument": {"uri": uri_for(self.abs_path(rel_path))},
+            "positions": [{"line": l, "character": c} for l, c in positions],
+        }
+        ok, res, ms = self._call(name, method, params)
+        if not ok:
+            return self.records[-1]
+        if not isinstance(res, list) or len(res) != len(positions):
+            return self.record(name, method, PROTOCOL_FAIL, f"expected {len(positions)} selection ranges, got {res!r}"[:120], ms)
+        depths: list[int] = []
+        for sr in res:
+            cur = sr
+            d = 0
+            while isinstance(cur, dict) and isinstance(cur.get("range"), dict):
+                d += 1
+                cur = cur.get("parent")
+            depths.append(d)
+        if min(depths) < expect_min_depth:
+            return self.record(name, method, FAIL, f"expected depth >= {expect_min_depth}, got {depths}", ms)
+        return self.record(name, method, PASS, f"depths={depths}", ms)
+
+    def check_document_links(
+        self,
+        name: str,
+        rel_path: str,
+        *,
+        expect_targets: list[str] | None = None,
+        expect_min_count: int = 1,
+    ) -> CheckRecord:
+        method = "textDocument/documentLink"
+        ok, res, ms = self._call(name, method, {"textDocument": {"uri": uri_for(self.abs_path(rel_path))}})
+        if not ok:
+            return self.records[-1]
+        if res is None:
+            res = []
+        if not isinstance(res, list):
+            return self.record(name, method, PROTOCOL_FAIL, f"expected list, got {type(res).__name__}", ms)
+        targets: list[str] = []
+        for item in res:
+            if not isinstance(item, dict) or not isinstance(item.get("range"), dict):
+                return self.record(name, method, PROTOCOL_FAIL, f"invalid DocumentLink: {item!r}", ms)
+            if isinstance(item.get("target"), str):
+                targets.append(self.rel_path(item["target"]))
+        if len(res) < expect_min_count:
+            return self.record(name, method, FAIL, f"expected >= {expect_min_count} links, got {len(res)}", ms)
+        if expect_targets:
+            missing = [t for t in expect_targets if not any(got.endswith(t) for got in targets)]
+            if missing:
+                return self.record(name, method, FAIL, f"missing link targets {missing}; got {targets}", ms)
+        return self.record(name, method, PASS, f"{len(res)} link(s): {targets[:5]}", ms)
+
+    def check_formatting(
+        self,
+        name: str,
+        rel_path: str,
+        *,
+        expect_contains: list[str] | None = None,
+        expect_min_edits: int = 1,
+    ) -> CheckRecord:
+        method = "textDocument/formatting"
+        params = {
+            "textDocument": {"uri": uri_for(self.abs_path(rel_path))},
+            "options": {"tabSize": 2, "insertSpaces": True},
+        }
+        ok, res, ms = self._call(name, method, params)
+        if not ok:
+            return self.records[-1]
+        if res is None:
+            res = []
+        if not isinstance(res, list):
+            return self.record(name, method, PROTOCOL_FAIL, f"expected TextEdit[], got {type(res).__name__}", ms)
+        if len(res) < expect_min_edits:
+            return self.record(name, method, FAIL, f"expected >= {expect_min_edits} edits, got {len(res)}", ms)
+        applied = apply_text_edits(self.read_text(rel_path), res)
+        if expect_contains:
+            missing = [s for s in expect_contains if s not in applied]
+            if missing:
+                return self.record(name, method, FAIL, f"formatted text missing {missing}", ms)
+        return self.record(name, method, PASS, f"{len(res)} edit(s) applied cleanly", ms)
+
+    def check_range_formatting(
+        self,
+        name: str,
+        rel_path: str,
+        start_line: int,
+        end_line: int,
+        *,
+        expect_line_eq: dict[int, str] | None = None,
+        expect_min_edits: int = 1,
+    ) -> CheckRecord:
+        method = "textDocument/rangeFormatting"
+        params = {
+            "textDocument": {"uri": uri_for(self.abs_path(rel_path))},
+            "range": {
+                "start": {"line": start_line, "character": 0},
+                "end": {"line": end_line, "character": 0},
+            },
+            "options": {"tabSize": 2, "insertSpaces": True},
+        }
+        ok, res, ms = self._call(name, method, params)
+        if not ok:
+            return self.records[-1]
+        if res is None:
+            res = []
+        if not isinstance(res, list):
+            return self.record(name, method, PROTOCOL_FAIL, f"expected TextEdit[], got {type(res).__name__}", ms)
+        if len(res) < expect_min_edits:
+            return self.record(name, method, FAIL, f"expected >= {expect_min_edits} edits, got {len(res)}", ms)
+        applied_lines = apply_text_edits(self.read_text(rel_path), res).splitlines()
+        if expect_line_eq:
+            for line_1, expected in expect_line_eq.items():
+                got = applied_lines[line_1 - 1] if 0 <= line_1 - 1 < len(applied_lines) else "<EOF>"
+                if got != expected:
+                    return self.record(name, method, FAIL, f"line {line_1}: expected {expected!r}, got {got!r}", ms)
+        return self.record(name, method, PASS, f"{len(res)} range edit(s)", ms)
+
+    def check_optional_method(
+        self,
+        name: str,
+        method: str,
+        params: Any,
+    ) -> CheckRecord:
+        """Probes an optional LSP 3.17 method: UNSUPPORTED if unadvertised, PASS if answered without error."""
+        ok, res, ms = self._call(name, method, params)
+        if not ok:
+            return self.records[-1]
+        return self.record(name, method, PASS, f"supported (result type={type(res).__name__})", ms)
