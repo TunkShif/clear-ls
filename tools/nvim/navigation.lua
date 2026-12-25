@@ -1,19 +1,16 @@
--- Phase 16: type definition and declaration through vim.lsp.buf, and
--- range formatting through vim.lsp.buf.format({range}) (no conform).
+-- Type definition and declaration through vim.lsp.buf, and range/full
+-- formatting through vim.lsp.buf.format (no conform).
 local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
 local caps = H.client.server_capabilities
-print(("caps: typeDefinition=%s declaration=%s rangeFormatting=%s"):format(
-  tostring(caps.typeDefinitionProvider), tostring(caps.declarationProvider), tostring(caps.documentRangeFormattingProvider)))
+H.check("caps typeDefinition/declaration/rangeFmt",
+  caps.typeDefinitionProvider ~= nil and caps.declarationProvider ~= nil and caps.documentRangeFormattingProvider ~= nil,
+  ("typeDef=%s decl=%s rangeFmt=%s"):format(tostring(caps.typeDefinitionProvider), tostring(caps.declarationProvider), tostring(caps.documentRangeFormattingProvider)),
+  "initialize")
 
--- Runs a vim.lsp.buf jump from (line, col) (1-based line) and reports
--- where the cursor lands, or the quickfix list for several locations.
 local function jump(fn, line, col)
   vim.fn.setqflist({})
   vim.api.nvim_win_set_cursor(0, { line, col })
-  local name = vim.api.nvim_buf_get_name(0)
-  fn({ on_list = function(o)
-    vim.fn.setqflist({}, " ", o)
-  end })
+  fn({ on_list = function(o) vim.fn.setqflist({}, " ", o) end })
   vim.wait(3000, function() return #vim.fn.getqflist() > 0 end)
   local out = {}
   for _, it in ipairs(vim.fn.getqflist()) do
@@ -22,10 +19,11 @@ local function jump(fn, line, col)
   return #out > 0 and table.concat(out, ", ") or "(none)"
 end
 
-print("typeDefinition p (line 14): " .. jump(vim.lsp.buf.type_definition, 14, 0))
-print("typeDefinition maybe (line 15): " .. jump(vim.lsp.buf.type_definition, 15, 0))
-print("typeDefinition label (line 16): " .. jump(vim.lsp.buf.type_definition, 16, 0))
-print("declaration find (line 15): " .. jump(vim.lsp.buf.declaration, 15, 8))
+H.check_eq("vim.lsp.buf.type_definition p", jump(vim.lsp.buf.type_definition, 14, 0), "demo.cr:1", "textDocument/typeDefinition")
+local maybe = jump(vim.lsp.buf.type_definition, 15, 0)
+H.check("vim.lsp.buf.type_definition maybe", maybe:find("demo.cr:1", 1, true) ~= nil and maybe:find("nil.cr:", 1, true) ~= nil, maybe, "textDocument/typeDefinition")
+H.check_contains("vim.lsp.buf.type_definition label", jump(vim.lsp.buf.type_definition, 16, 0), "string.cr:", "textDocument/typeDefinition")
+H.check_eq("vim.lsp.buf.declaration find", jump(vim.lsp.buf.declaration, 15, 8), "demo.cr:10", "textDocument/declaration")
 
 -- Linewise visual selection of `x   =   1` only (line 20).
 local before = vim.api.nvim_buf_get_lines(0, 0, -1, false)
@@ -34,12 +32,10 @@ vim.cmd("normal! V")
 vim.lsp.buf.format({ range = { start = { 20, 0 }, ["end"] = { 20, 0 } }, async = false })
 vim.cmd("normal! \27")
 local after = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-local changed = {}
-for i = 1, math.max(#before, #after) do
-  if before[i] ~= after[i] then changed[#changed + 1] = ("%d:%q"):format(i, after[i] or "") end
-end
-print("range format line 20 changed: " .. table.concat(changed, " "))
-print("def b untouched: line 24 " .. ("%q"):format(after[24]))
+H.check_eq("range format formats line 20", after[20], "    x = 1", "textDocument/rangeFormatting")
+H.check_eq("range format leaves def b untouched", after[24], "  def b( y )", "textDocument/rangeFormatting")
+
 vim.lsp.buf.format({ async = false })
-print("whole format then: line 24 " .. ("%q"):format(vim.api.nvim_buf_get_lines(0, 23, 24, false)[1]))
+H.check_eq("whole format fixes def b", vim.api.nvim_buf_get_lines(0, 23, 24, false)[1], "  def b(y)", "textDocument/formatting")
+
 H.finish()

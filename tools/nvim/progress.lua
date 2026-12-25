@@ -24,7 +24,7 @@ local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("
 
 local function ended(title)
   for _, t in pairs(by_token) do
-    if t.title == title and t.kinds[#t.kinds] == "end" then return true end
+    if t.title == title and t.kinds[1] == "begin" and t.kinds[#t.kinds] == "end" then return true end
   end
   return false
 end
@@ -33,17 +33,14 @@ vim.wait(15000, function()
   return ended("Indexing workspace") and ended("Warming up workspace") and ended("Checking project")
 end)
 
-local order = {}
-for _, e in ipairs(events) do
-  if e.kind == "begin" then table.insert(order, e.token) end
-end
-
-for _, tok in ipairs(order) do
-  local t = by_token[tok]
-  local first, last = t.kinds[1] or "?", t.kinds[#t.kinds] or "?"
-  local msg = #t.messages > 0 and (" msgs=[" .. table.concat(t.messages, ", ") .. "]") or ""
-  local pct = #t.pcts > 0 and (" pct=" .. t.pcts[1] .. ".." .. t.pcts[#t.pcts]) or ""
-  print(("%-24s %s -> %s (%d events)%s%s"):format(t.title or tok, first, last, #t.kinds, pct, msg))
+for _, title in ipairs({ "Indexing workspace", "Checking project", "Warming up workspace" }) do
+  local found
+  for _, t in pairs(by_token) do
+    if t.title == title then found = t break end
+  end
+  local ok = found ~= nil and found.kinds[1] == "begin" and found.kinds[#found.kinds] == "end"
+  local detail = found and (found.kinds[1] .. " -> " .. found.kinds[#found.kinds] .. " (" .. #found.kinds .. " events)") or "missing"
+  H.check("LspProgress " .. title, ok, detail, "$/progress")
 end
 
 H.finish()

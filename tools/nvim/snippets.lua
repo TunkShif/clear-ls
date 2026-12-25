@@ -1,16 +1,11 @@
 -- Phase 13 completions as Neovim's built-in client applies them: do-end,
--- exhaustive case, definition snippets (enabled here), require paths.
--- Each case writes TEXT on the scratch line (the last), completes at its
--- end, accepts the first item with LABEL (and KIND when given), and
--- prints the lines it produced.
+-- exhaustive case, definition snippets, require paths.
 local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
 vim.lsp.completion.enable(true, H.client.id, 0)
 H.client:notify("workspace/didChangeConfiguration", { settings = { clearLs = { completion = { definitionSnippets = true } } } })
 local last = vim.api.nvim_buf_line_count(0) - 1
 local base = vim.api.nvim_buf_get_lines(0, 0, -1, false)
--- BEFORE lines go above the cursor line, AFTER below it (replacing the
--- scratch line `x = 1`).
-local times = {}
+
 local function accept(before, text, after, label, kind)
   local lines = {}
   for i = 1, last do lines[#lines + 1] = base[i] end
@@ -20,8 +15,7 @@ local function accept(before, text, after, label, kind)
   for _, l in ipairs(after) do lines[#lines + 1] = l end
   vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
   vim.wait(400) -- didChange debounce
-  local resp, ms = H.req("textDocument/completion", { textDocument = H.td(), position = { line = row, character = #text } })
-  times[#times + 1] = ms
+  local resp = H.req("textDocument/completion", { textDocument = H.td(), position = { line = row, character = #text } })
   local col = #text
   local start = col
   while start > 0 and text:sub(start, start):match("[%w_?!@]") do start = start - 1 end
@@ -41,8 +35,6 @@ local function accept(before, text, after, label, kind)
   local to = edit and edit.range["end"].character or col
   local new = edit and edit.newText or item.insertText or item.label
   if item.insertTextFormat == 2 then
-    -- What Neovim does on accept: remove the typed word, expand the
-    -- snippet at the cursor with vim.snippet (insert mode).
     local rest = text:sub(to + 1)
     vim.api.nvim_buf_set_lines(0, row, row + 1, false, { text:sub(1, from) .. rest })
     vim.api.nvim_win_set_cursor(0, { row + 1, from })
@@ -56,24 +48,22 @@ local function accept(before, text, after, label, kind)
   local out = vim.api.nvim_buf_get_lines(0, row - #before, vim.api.nvim_buf_line_count(0), false)
   return table.concat(out, " / ")
 end
+
 local SNIPPET, FILE = 15, 17
 for _, c in ipairs({
-  { {}, "each_pair d", {}, "do", SNIPPET },
-  { { "def t(v : Int32 | String | Nil, c : Color)", "  case c" }, "  i", { "  end", "end" }, "in … (2 missing)" },
-  { { "def t(v : Int32 | String | Nil)", "  case v" }, "  i", { "  end", "end" }, "in … (3 missing)" },
-  { {}, "cla", {}, "class", SNIPPET },
-  -- Refused by the compiler ("can't declare class dynamically"): only
-  -- the keyword is offered (expect "no class").
-  { { "if true" }, "  cla", { "end" }, "class", SNIPPET },
-  { {}, 'require "./mo', {}, "models/" },
-  { {}, 'require "./models/po', {}, "post", FILE },
-  -- demo.cr already requires ./models/user: not offered (expect "no user").
-  { {}, 'require "./models/us', {}, "user", FILE },
-  { {}, 'require "js', {}, "json" },
-  { {}, 'require "http/cl', {}, "client" },
+  { "do-end snippet", {}, "each_pair d", {}, "do", SNIPPET, "each_pair do |x, y| / \t / end" },
+  { "exhaustive enum case", { "def t(v : Int32 | String | Nil, c : Color)", "  case c" }, "  i", { "  end", "end" }, "in … (2 missing)", nil, "in .red?" },
+  { "exhaustive union case", { "def t(v : Int32 | String | Nil)", "  case v" }, "  i", { "  end", "end" }, "in … (3 missing)", nil, "in Int32" },
+  { "class def snippet", {}, "cla", {}, "class", SNIPPET, "class Name / \t / end" },
+  { "no class snippet inside if", { "if true" }, "  cla", { "end" }, "class", SNIPPET, "(no class;" },
+  { "require dir models/", {}, 'require "./mo', {}, "models/", nil, 'require "./models/' },
+  { "require file post", {}, 'require "./models/po', {}, "post", FILE, 'require "./models/post' },
+  { "skip already required user", {}, 'require "./models/us', {}, "user", FILE, "(no user;" },
+  { "require stdlib json", {}, 'require "js', {}, "json", nil, 'require "json' },
+  { "require stdlib http/client", {}, 'require "http/cl', {}, "client", nil, 'require "http/client' },
 }) do
-  print(("%-24s accept %-18s -> %s"):format(c[2], c[4], vim.inspect(accept(c[1], c[2], c[3], c[4], c[5]))))
+  local got = accept(c[2], c[3], c[4], c[5], c[6])
+  H.check_contains(c[1], got, c[7], "textDocument/completion")
 end
-local ts = {} for _, t in ipairs(times) do ts[#ts + 1] = ("%.0f"):format(t) end
-print("completion ms: " .. table.concat(ts, " "))
+
 H.finish()
