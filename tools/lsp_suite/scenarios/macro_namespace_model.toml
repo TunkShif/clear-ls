@@ -1,4 +1,4 @@
-# Pattern credit: Marten web framework (https://martenframework.com/), neutralized.
+# Pattern credit: Marten web framework (https://martenframework.com/).
 name = "macro_namespace_model"
 fixture = "conformance_semantics/macro_namespace_model"
 entry_file = "src/app.cr"

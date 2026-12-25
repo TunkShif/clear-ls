@@ -123,14 +123,13 @@ manifest into `tools/lsp_suite/scenarios/` (auto-discovered).
   evaluation patterns.
 - [Lucky / Avram](https://luckyframework.org/) and
   [Marten](https://martenframework.com/): real-world Crystal framework macro
-  patterns reproduced in minimal, neutralized form in `macro_env_query`,
-  `macro_namespace_model`, `macro_unsaved_edits`, and `uncompilable_project`.
+  patterns adapted for `macro_env_query`, `macro_namespace_model`,
+  `macro_unsaved_edits`, and `uncompilable_project`.
 - [`sol-vin/wavellite`](https://github.com/sol-vin/wavellite) &
   [`sol-vin/lapis`](https://github.com/sol-vin/lapis) (MIT): idiomatic Crystal
   stdlib, low-level C ABI, AST-rewriting macro, and nested DSL patterns adapted
-  in neutralized form across `stdlib_advanced_types`, `lowlevel_c_abi`,
-  `macros_ast_codegen`, `macros_nested_dsl`, `audit_protocol`, `tools/nvim/`,
-  and `spec/features/`.
+  across `stdlib_advanced_types`, `lowlevel_c_abi`, `macros_ast_codegen`,
+  `macros_nested_dsl`, `audit_protocol`, `tools/nvim/`, and `spec/features/`.
 
 ## Headless Neovim real-editor E2E checks (`tools/nvim/`, `tools/fixtures/`)
 

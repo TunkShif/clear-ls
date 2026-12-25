@@ -19,7 +19,7 @@ class Square
     @label.size * width
   end
 end
-
+# Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
 macro define_fsm(name, transitions)
   class {{name.id}}
     enum State

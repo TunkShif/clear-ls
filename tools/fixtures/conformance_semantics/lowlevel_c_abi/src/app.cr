@@ -1,4 +1,4 @@
-# Neutralized low-level Crystal memory, C ABI interop, bit intrinsics,
+# Low-level Crystal memory, C ABI interop, bit intrinsics,
 # and Box(T) trampoline idioms.
 # Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
 

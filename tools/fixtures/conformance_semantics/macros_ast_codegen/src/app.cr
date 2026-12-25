@@ -1,4 +1,4 @@
-# Neutralized AST-inspecting & code-generating macro patterns:
+# AST-inspecting & code-generating macro patterns:
 # transition-table FSM, Def-rewriting decorator, bitfield wire-frame generator,
 # dimensional algebra operators, annotation reflection, and hygienic %temp vars.
 # Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).

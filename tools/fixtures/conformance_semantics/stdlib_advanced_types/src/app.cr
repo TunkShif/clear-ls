@@ -1,4 +1,4 @@
-# Neutralized advanced Crystal types, stdlib macros, concurrency, and
+# Advanced Crystal types, stdlib macros, concurrency, and
 # serialization idioms.
 # Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
 require "json"

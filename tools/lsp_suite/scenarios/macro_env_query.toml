@@ -1,4 +1,4 @@
-# Pattern credit: Lucky / Avram (https://luckyframework.org/), neutralized.
+# Pattern credit: Lucky / Avram (https://luckyframework.org/).
 name = "macro_env_query"
 fixture = "conformance_semantics/macro_env_query"
 entry_file = "src/app.cr"

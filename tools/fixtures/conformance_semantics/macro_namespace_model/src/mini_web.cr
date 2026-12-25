@@ -1,4 +1,4 @@
-# Minimal, neutralized reproduction of:
+# Macro patterns:
 # 1. Settings `namespace` macro reopening root-qualified `GlobalConfig` with a
 #    narrower concrete body type behind an abstract return annotation.
 # 2. Model `included -> extend ClassMethods` with `@type`-based generic QuerySet

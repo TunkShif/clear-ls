@@ -1,5 +1,5 @@
-# Neutralized primitives: macros inspired by Lucky/Avram (https://luckyframework.org/)
-# and Marten (https://martenframework.com/), plus standard Crystal types/methods.
+# Framework macros inspired by Lucky/Avram (https://luckyframework.org/) and
+# Marten (https://martenframework.com/), plus standard Crystal types/methods.
 module AppEnv
   macro register_env(name)
     def AppEnv.{{ name.id }}? : Bool

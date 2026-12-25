@@ -1,5 +1,5 @@
-# Minimal, neutralized reproduction of the explicit-receiver predicate-generator
-# macro pattern inspired by Lucky's LuckyEnv (https://luckyframework.org/).
+# Explicit-receiver predicate-generator macro pattern.
+# Pattern credit: Lucky's LuckyEnv (https://luckyframework.org/).
 module AppEnv
   macro register_env(name)
     def AppEnv.{{ name.id }}? : Bool

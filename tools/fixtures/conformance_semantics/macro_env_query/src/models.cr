@@ -1,6 +1,6 @@
-# Minimal, neutralized reproduction of the two-stage schema/query-builder macro
-# pattern (yielded column declarations + BaseQuery template + Enumerable(T)
-# chaining) inspired by Avram (https://luckyframework.org/).
+# Two-stage schema/query-builder macro pattern (yielded column declarations +
+# BaseQuery template + Enumerable(T) chaining).
+# Pattern credit: Avram (https://luckyframework.org/).
 module MiniORM
   module Queryable(T)
     include Enumerable(T)

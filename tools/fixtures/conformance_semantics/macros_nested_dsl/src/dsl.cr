@@ -1,4 +1,4 @@
-# Neutralized multi-file nested DSL macro primitives:
+# Multi-file nested DSL macro primitives:
 # signal_bus -> signal, variadic *T signals with += identity setters,
 # dual-paradigm fsm -> state, single-pass AST component class rewriter,
 # unary-~ onready lazy lookup, and def_table typed column DSL.

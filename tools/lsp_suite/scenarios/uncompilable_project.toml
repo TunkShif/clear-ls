@@ -1,6 +1,6 @@
 # State C: Workspace does NOT compile at LSP startup (sibling compile error in
 # src/broken_wip.cr + invalid call AppEnv.nonexistent_call in src/app.cr).
-# Tests both macro-generated symbols (neutralized Lucky/Avram & Marten patterns:
+# Tests both macro-generated symbols (Lucky/Avram & Marten patterns:
 # https://luckyframework.org/, https://martenframework.com/) AND everyday
 # non-macro Crystal features (flow narrowing, stdlib chains, generics,
 # definitions, references, rename, signature help, completion, inlay hints,

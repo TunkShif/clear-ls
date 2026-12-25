@@ -1,5 +1,5 @@
-# Neutralized framework-macro primitives for testing live unsaved `didChange`
-# macro expansion and mid-typing broken-syntax completion/hover.
+# Framework-macro primitives for testing live unsaved `didChange` macro
+# expansion and mid-typing broken-syntax completion/hover.
 # Pattern credits: Lucky/Avram (https://luckyframework.org/) and Marten (https://martenframework.com/).
 module AppEnv
   macro register_env(name)
