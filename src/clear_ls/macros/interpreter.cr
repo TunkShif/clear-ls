@@ -1957,13 +1957,22 @@ module ClearLS::Macros
         type_str = arg.value
         fail!("argument to parse_type cannot be an empty value", node) if type_str.blank?
         parsed = Syntax::Parser.parse("__x : #{type_str}")
-        if parsed.root.has_error?
-          fail!("invalid type in parse_type: #{type_str}", node)
+        keep = false
+        begin
+          if parsed.root.has_error?
+            fail!("invalid type in parse_type: #{type_str}", node)
+          end
+          decl = parsed.root.named_children.find(&.kind.type_declaration?)
+          type_node = decl.try(&.field(Syntax::Field::Type))
+          fail!("invalid type in parse_type: #{type_str}", node) unless type_node
+          val = convert(type_node)
+          refs = Set(UInt64).new
+          Macros.collect_node_trees(val, refs)
+          keep = refs.includes?(parsed.object_id)
+          val
+        ensure
+          parsed.dispose unless keep
         end
-        decl = parsed.root.named_children.find(&.kind.type_declaration?)
-        type_node = decl.try(&.field(Syntax::Field::Type))
-        fail!("invalid type in parse_type: #{type_str}", node) unless type_node
-        convert(type_node)
       else
         if UNSUPPORTED_TOP_LEVEL.includes?(name)
           fail!("unsupported top-level macro method #{name}", node)

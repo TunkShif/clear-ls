@@ -192,6 +192,16 @@ module ClearLS::Semantics
       @trees.size
     end
 
+    # Seeds an already-parsed CST for *id* (e.g. an expansion that defines a
+    # macro or `finished` hook) into the LRU cache to avoid re-parsing it
+    # later when `node_at` loads the generated macro body.
+    def seed_tree(id : UInt32, tree : Syntax::Tree) : Bool
+      return false if @max_trees <= 0 || @trees.has_key?(id)
+      @trees.shift if @trees.size >= @max_trees
+      @trees[id] = tree
+      true
+    end
+
     # Lazily parses the expanded text for *id*, maintaining a bounded LRU
     # cache of at most `@max_trees` trees (default `MAX_TREES`).
     def tree_for(id : UInt32) : Syntax::Tree?

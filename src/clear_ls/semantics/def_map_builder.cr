@@ -269,6 +269,8 @@ module ClearLS::Semantics
     # propagates it to the scope that invoked the expansion.
     @skip_current_scope = false
     @syntax_trees = {} of FileId => Syntax::Tree
+    @range_trees = [] of Syntax::Tree
+    @pinned_tree_ids = Set(UInt64).new
     @next_yield : Time::Instant? = nil
     @yield_ops = 0
 
@@ -369,6 +371,8 @@ module ClearLS::Semantics
       @method_added_running = false
       @skip_current_scope = false
       @syntax_trees.clear
+      @range_trees.clear
+      @pinned_tree_ids.clear
       @yield_ops = 0
       @next_yield = @on_yield ? (@yield_interval > Time::Span::ZERO ? Time.instant + @yield_interval : Time.instant) : nil
       @node_loader = ->(site : Site) { load_site_node(@def_map, site) }
@@ -383,8 +387,25 @@ module ClearLS::Semantics
       @def_map
     ensure
       @node_cache.clear
-      @syntax_trees.each_value(&.dispose)
+      dispose_owned_trees
+    end
+
+    private def dispose_owned_trees : Nil
+      @range_trees.each do |t|
+        t.dispose unless @pinned_tree_ids.includes?(t.object_id)
+      end
+      @range_trees.clear
+      @syntax_trees.each_value do |t|
+        t.dispose unless @pinned_tree_ids.includes?(t.object_id)
+      end
       @syntax_trees.clear
+    end
+
+    private def defines_macro?(tree : Items::ItemTree) : Bool
+      tree.each_item do |item|
+        return true if item.kind.macro?
+      end
+      false
     end
 
     # Totals for the last `#build`.
@@ -539,6 +560,9 @@ module ClearLS::Semantics
       old_tree.move_to(new_tree) if move_tree
       def_map.positions_changed
       true
+    ensure
+      @node_cache.clear
+      dispose_owned_trees
     end
 
     # Validates and plans an in-place update for edits that keep everything
@@ -1870,89 +1894,99 @@ module ClearLS::Semantics
           return false
         end
         child_tree, exp_tree_cst, wrap_lib = lowered
-        raw_fingerprint = child_tree.fingerprint
+        exp_tree_owned = exp_tree_cst
+        begin
+          raw_fingerprint = child_tree.fingerprint
 
-        mutated_constants = false
-        if ch = caller_host
-          begin
-            mutated_constants = ch.commit_constants
-          rescue ex : Macros::Failed
-            record_failure("call_const_commit", ex.message, call.name, macro_site.file, real_call_file, real_call_range, depth)
-            return false
+          mutated_constants = false
+          if ch = caller_host
+            begin
+              mutated_constants = ch.commit_constants(@pinned_tree_ids)
+            rescue ex : Macros::Failed
+              record_failure("call_const_commit", ex.message, call.name, macro_site.file, real_call_file, real_call_range, depth)
+              return false
+            end
           end
-        end
-        if dh = decl_host
-          begin
-            mutated_constants = dh.commit_constants || mutated_constants
-          rescue ex : Macros::Failed
-            record_failure("call_const_commit", ex.message, call.name, macro_site.file, real_call_file, real_call_range, depth)
-            return false
+          if dh = decl_host
+            begin
+              mutated_constants = dh.commit_constants(@pinned_tree_ids) || mutated_constants
+            rescue ex : Macros::Failed
+              record_failure("call_const_commit", ex.message, call.name, macro_site.file, real_call_file, real_call_range, depth)
+              return false
+            end
           end
-        end
 
-        if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
-          store_cached_expansion(
-            cache,
-            cache_key,
-            ExpansionCache::Entry.new(
-              text, composed_span_map, raw_fingerprint, reads,
-              skipped_file: skipped_file, raw_tree: child_tree.deep_clone,
-            ),
-            persistable: persistable,
+          if !mutated_constants && depth == 0 && cache_key && reads && (cache = @cache)
+            store_cached_expansion(
+              cache,
+              cache_key,
+              ExpansionCache::Entry.new(
+                text, composed_span_map, raw_fingerprint, reads,
+                skipped_file: skipped_file, raw_tree: child_tree.deep_clone,
+              ),
+              persistable: persistable,
+            )
+          end
+
+          exp_reads = reads || cached_reads || [] of HostRead
+          exp = @def_map.expansions.add(
+            real_call_file,
+            real_call_range,
+            call.name,
+            macro_site,
+            text,
+            composed_span_map,
+            [] of Items::Item,
+            raw_fingerprint,
+            reads: exp_reads,
+            skipped_file: skipped_file,
+            eval_scope: eval_scope,
+            owner_ns: ns,
+            mutates_constants: mutated_constants,
+            raw_structural_fingerprint: child_tree.structural_fingerprint,
+            parent_id: parent_exp_id,
+            call_text_hash: call.text_hash,
+            call_order: call.order,
+            wrap_lib: wrap_lib,
           )
+          record_stored_expansion(text.bytesize)
+
+          raw_ranges = {} of UInt64 => TextRange
+          item_files = {} of UInt64 => FileId
+          child_tree.items.each do |it|
+            map_item_spans(it, composed_span_map, exp.id, raw_ranges, item_files)
+          end
+          exp.root_items.concat(child_tree.items)
+
+          walk_scope(
+            file: real_call_file,
+            ns: ns,
+            items: child_tree.items,
+            requires: child_tree.requires,
+            top_mixins: child_tree.mixins,
+            mixins: nil,
+            macro_calls: child_tree.macro_calls,
+            inline_macros: child_tree.inline_macros,
+            owner_site: nil,
+            depth: depth + 1,
+            parent_span_map: composed_span_map,
+            parent_tree: exp_tree_cst,
+            exp: exp,
+            raw_ranges: raw_ranges,
+            item_files: item_files,
+            propagate_skip: true,
+            metadata: metadata_for_call(metadata, call.visibility, call.doc, call.annotations),
+          )
+          if (tree = exp_tree_owned) && defines_macro?(child_tree)
+            exp_tree_owned = nil if @def_map.expansions.seed_tree(exp.id, tree)
+          end
+          @skip_current_scope = true if skipped_file
+          true
+        ensure
+          if tree = exp_tree_owned
+            tree.dispose unless @pinned_tree_ids.includes?(tree.object_id)
+          end
         end
-
-        exp_reads = reads || cached_reads || [] of HostRead
-        exp = @def_map.expansions.add(
-          real_call_file,
-          real_call_range,
-          call.name,
-          macro_site,
-          text,
-          composed_span_map,
-          [] of Items::Item,
-          raw_fingerprint,
-          reads: exp_reads,
-          skipped_file: skipped_file,
-          eval_scope: eval_scope,
-          owner_ns: ns,
-          mutates_constants: mutated_constants,
-          raw_structural_fingerprint: child_tree.structural_fingerprint,
-          parent_id: parent_exp_id,
-          call_text_hash: call.text_hash,
-          call_order: call.order,
-          wrap_lib: wrap_lib,
-        )
-        record_stored_expansion(text.bytesize)
-
-        raw_ranges = {} of UInt64 => TextRange
-        item_files = {} of UInt64 => FileId
-        child_tree.items.each do |it|
-          map_item_spans(it, composed_span_map, exp.id, raw_ranges, item_files)
-        end
-        exp.root_items.concat(child_tree.items)
-
-        walk_scope(
-          file: real_call_file,
-          ns: ns,
-          items: child_tree.items,
-          requires: child_tree.requires,
-          top_mixins: child_tree.mixins,
-          mixins: nil,
-          macro_calls: child_tree.macro_calls,
-          inline_macros: child_tree.inline_macros,
-          owner_site: nil,
-          depth: depth + 1,
-          parent_span_map: composed_span_map,
-          parent_tree: exp_tree_cst,
-          exp: exp,
-          raw_ranges: raw_ranges,
-          item_files: item_files,
-          propagate_skip: true,
-          metadata: metadata_for_call(metadata, call.visibility, call.doc, call.annotations),
-        )
-        @skip_current_scope = true if skipped_file
-        true
       end
     end
 
@@ -2448,7 +2482,7 @@ module ClearLS::Semantics
           mutated_constants = false
           if dh = decl_host
             begin
-              mutated_constants = dh.commit_constants
+              mutated_constants = dh.commit_constants(@pinned_tree_ids)
             rescue ex : Macros::Failed
               record_failure("inline_const_commit", ex.message, inline_label(im.kind), real_file, real_file, real_range, depth)
               return false
@@ -2479,8 +2513,11 @@ module ClearLS::Semantics
         mutated_constants = false
         if dh = decl_host
           begin
-            mutated_constants = dh.commit_constants
+            mutated_constants = dh.commit_constants(@pinned_tree_ids)
           rescue ex : Macros::Failed
+            if t = exp_tree_cst
+              t.dispose unless @pinned_tree_ids.includes?(t.object_id)
+            end
             record_failure("inline_const_commit", ex.message, inline_label(im.kind), real_file, real_file, real_range, depth)
             return false
           end
@@ -2628,7 +2665,7 @@ module ClearLS::Semantics
           mutated_constants = false
           if dh = decl_host
             begin
-              mutated_constants = dh.commit_constants
+              mutated_constants = dh.commit_constants(@pinned_tree_ids)
             rescue ex : Macros::Failed
               record_failure("hook_const_commit", ex.message, hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
               return
@@ -2658,8 +2695,11 @@ module ClearLS::Semantics
         mutated_constants = false
         if dh = decl_host
           begin
-            mutated_constants = dh.commit_constants
+            mutated_constants = dh.commit_constants(@pinned_tree_ids)
           rescue ex : Macros::Failed
+            if t = exp_tree_cst
+              t.dispose unless @pinned_tree_ids.includes?(t.object_id)
+            end
             record_failure("hook_const_commit", ex.message, hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
             return
           end
@@ -2718,50 +2758,60 @@ module ClearLS::Semantics
       parent_id : UInt32? = nil,
       wrap_lib : Bool = false,
     ) : Nil
-      exp = @def_map.expansions.add(
-        call_file,
-        call_range,
-        macro_name,
-        macro_site,
-        text,
-        span_map,
-        [] of Items::Item,
-        child_tree.fingerprint,
-        reads: reads,
-        skipped_file: skipped_file,
-        eval_scope: eval_scope,
-        owner_ns: ns,
-        mutates_constants: mutates_constants,
-        raw_structural_fingerprint: child_tree.structural_fingerprint,
-        parent_id: parent_id,
-        wrap_lib: wrap_lib,
-      )
-      record_stored_expansion(text.bytesize)
-      raw_ranges = {} of UInt64 => TextRange
-      item_files = {} of UInt64 => FileId
-      child_tree.items.each do |it|
-        map_item_spans(it, span_map, exp.id, raw_ranges, item_files)
+      exp_tree_owned = exp_tree
+      begin
+        exp = @def_map.expansions.add(
+          call_file,
+          call_range,
+          macro_name,
+          macro_site,
+          text,
+          span_map,
+          [] of Items::Item,
+          child_tree.fingerprint,
+          reads: reads,
+          skipped_file: skipped_file,
+          eval_scope: eval_scope,
+          owner_ns: ns,
+          mutates_constants: mutates_constants,
+          raw_structural_fingerprint: child_tree.structural_fingerprint,
+          parent_id: parent_id,
+          wrap_lib: wrap_lib,
+        )
+        record_stored_expansion(text.bytesize)
+        raw_ranges = {} of UInt64 => TextRange
+        item_files = {} of UInt64 => FileId
+        child_tree.items.each do |it|
+          map_item_spans(it, span_map, exp.id, raw_ranges, item_files)
+        end
+        exp.root_items.concat(child_tree.items)
+        walk_scope(
+          file: call_file,
+          ns: ns,
+          items: child_tree.items,
+          requires: child_tree.requires,
+          top_mixins: child_tree.mixins,
+          mixins: nil,
+          macro_calls: child_tree.macro_calls,
+          inline_macros: child_tree.inline_macros,
+          owner_site: nil,
+          depth: depth + 1,
+          parent_span_map: span_map,
+          parent_tree: exp_tree,
+          exp: exp,
+          raw_ranges: raw_ranges,
+          item_files: item_files,
+          propagate_skip: true,
+          metadata: metadata,
+        )
+        if (tree = exp_tree_owned) && defines_macro?(child_tree)
+          exp_tree_owned = nil if @def_map.expansions.seed_tree(exp.id, tree)
+        end
+      ensure
+        if tree = exp_tree_owned
+          tree.dispose unless @pinned_tree_ids.includes?(tree.object_id)
+        end
       end
-      exp.root_items.concat(child_tree.items)
-      walk_scope(
-        file: call_file,
-        ns: ns,
-        items: child_tree.items,
-        requires: child_tree.requires,
-        top_mixins: child_tree.mixins,
-        mixins: nil,
-        macro_calls: child_tree.macro_calls,
-        inline_macros: child_tree.inline_macros,
-        owner_site: nil,
-        depth: depth + 1,
-        parent_span_map: span_map,
-        parent_tree: exp_tree,
-        exp: exp,
-        raw_ranges: raw_ranges,
-        item_files: item_files,
-        propagate_skip: true,
-        metadata: metadata,
-      )
     end
 
     # A macro generated by another macro is parsed from that expansion's
@@ -2866,7 +2916,13 @@ module ClearLS::Semantics
     private def parse_node_from_text(text : String, line_index : LineIndex, range : TextRange) : Syntax::Node?
       return nil if range.empty? || range.start > range.end || range.end > text.bytesize
       tree = Syntax::Parser.parse_ranges(text, [range], line_index)
-      node_in_tree(tree, range)
+      node = node_in_tree(tree, range)
+      if node
+        @range_trees << tree
+      else
+        tree.dispose
+      end
+      node
     end
 
     private def parse_call_at(file : FileId, range : TextRange) : Syntax::Node?
@@ -2883,7 +2939,13 @@ module ClearLS::Semantics
     private def parse_call_from_text(text : String, line_index : LineIndex, range : TextRange) : Syntax::Node?
       return nil if range.empty? || range.start > range.end || range.end > text.bytesize
       tree = Syntax::Parser.parse_ranges(text, [range], line_index)
-      call_node_in_tree(tree, range)
+      node = call_node_in_tree(tree, range)
+      if node
+        @range_trees << tree
+      else
+        tree.dispose
+      end
+      node
     end
 
     private def tree_offset(tree : Syntax::Tree) : UInt32

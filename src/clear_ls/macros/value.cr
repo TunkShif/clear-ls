@@ -840,6 +840,52 @@ module ClearLS::Macros
     StableHash.hash(String.build { |io| write_value_digest(value, io) })
   end
 
+  # Records the `Syntax::Tree#object_id` of every `NodeV` reachable from
+  # *value* so transient tree disposal never frees a tree still referenced
+  # by a stored constant value.
+  def self.collect_node_trees(value : Value, dest : Set(UInt64)) : Nil
+    case value
+    when NodeV
+      dest << value.node.tree.object_id
+    when ArrV
+      guard_container(value) do
+        value.elems.each { |e| collect_node_trees(e, dest) }
+        value.of.try { |v| collect_node_trees(v, dest) }
+        value.name.try { |v| collect_node_trees(v, dest) }
+      end
+    when TupV
+      guard_container(value) do
+        value.elems.each { |e| collect_node_trees(e, dest) }
+      end
+    when HashV
+      guard_container(value) do
+        value.entries.each do |e|
+          collect_node_trees(e.key, dest)
+          collect_node_trees(e.value, dest)
+        end
+        if of = value.of
+          collect_node_trees(of.key, dest)
+          collect_node_trees(of.value, dest)
+        end
+      end
+    when NTupV
+      guard_container(value) do
+        value.entries.each { |e| collect_node_trees(e.value, dest) }
+      end
+    when RangeV
+      guard_container(value) do
+        collect_node_trees(value.from, dest)
+        collect_node_trees(value.to, dest)
+      end
+    when StringInterpV
+      guard_container(value) do
+        value.pieces.each do |p|
+          collect_node_trees(p, dest) if p.is_a?(Value)
+        end
+      end
+    end
+  end
+
   private def self.write_value_digest(v : Value, io : IO) : Nil
     case v
     when NopV

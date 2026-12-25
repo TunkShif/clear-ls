@@ -5762,4 +5762,50 @@ describe "DefMapBuilder generic hook type parameters" do
     map.lookup_member(g, "fallback_branch_a").size.should eq 1
     map.lookup_member(g, "fallback_branch_b").size.should eq 1
   end
+
+  it "disposes transient expansion trees while pinning trees referenced by committed constant NodeVs" do
+    # 20 plain expansions (no macros defined) + 1 macro committing a Call NodeV
+    # into a constant array that a later `finished` hook reads.
+    calls = (0...20).map { |i| "gen_def m#{i}" }.join("\n  ")
+    src = <<-CR
+      macro gen_def(name)
+        def {{name}} : Int32
+          1
+        end
+      end
+
+      class Host
+        SAVED = [] of Nil
+
+        macro capture(expr)
+          {% SAVED << expr %}
+        end
+
+        #{calls}
+        capture foo(1, 2)
+
+        macro finished
+          {% for e in SAVED %}
+            def captured_{{e.name.id}} : Int32
+              {{e.args.size}}
+            end
+          {% end %}
+        end
+      end
+      CR
+    # Prime any shared caches first.
+    build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+
+    before = Syntax::Tree.live_count
+    map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+    after = Syntax::Tree.live_count
+
+    host = map.lookup_path("Host").not_nil!
+    map.lookup_member(host, "m0").size.should eq 1
+    map.lookup_member(host, "m19").size.should eq 1
+    # Committed `NodeV` stayed valid through `finished`.
+    map.lookup_member(host, "captured_foo").size.should eq 1
+    # Only the file parse (1), pinned NodeV tree (<= 1), and cached expansion trees stay live.
+    (after - before).should be <= map.expansions.cached_tree_count + 4
+  end
 end

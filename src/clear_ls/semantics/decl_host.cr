@@ -1034,7 +1034,9 @@ module ClearLS::Semantics
 
     # Atomically commits all mutated staged constants to `@def_map.constant_values`.
     # Computes all digests before writing so a cyclic value fails closed cleanly.
-    def commit_constants : Bool
+    # When *pinned_trees* is provided, records the `Syntax::Tree#object_id` of
+    # any `NodeV` stored in a committed value so those trees are not disposed.
+    def commit_constants(pinned_trees : Set(UInt64)? = nil) : Bool
       return false if @staged_constants.empty?
       changed = [] of { {TypeId, String}, Macros::Value }
       @staged_constants.each do |key, (working, init_digest)|
@@ -1045,6 +1047,7 @@ module ClearLS::Semantics
       return false if changed.empty?
       changed.each do |key, working|
         @def_map.constant_values[key] = working
+        Macros.collect_node_trees(working, pinned_trees) if pinned_trees
       end
       true
     end
