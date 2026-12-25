@@ -29,3 +29,12 @@ def run_audit : String
 end
 
 run_audit
+
+# Extended UTF-16 grapheme cluster check: combining mark + ZWJ emoji + subscripts
+# Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
+def grapheme_demo : Int32
+  formula = "e\u0301 + 👩‍🔬 + H₂O"; gcount = formula.grapheme_size
+  gcount + formula.bytesize
+end
+
+grapheme_demo

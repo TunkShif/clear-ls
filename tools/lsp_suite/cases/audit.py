@@ -93,6 +93,16 @@ def _run_audit_protocol(s: SuiteSession) -> None:
                 ms,
             )
 
+    # 2b. Extended UTF-16 check with combining mark + ZWJ emoji (`👩‍🔬`, 5 UTF-16 units) + subscript.
+    zwj_line_0 = 35  # 1-based line 36: `  formula = "e\u0301 + 👩‍🔬 + H₂O"; gcount = formula.grapheme_size`
+    zwj_line = lines[zwj_line_0]
+    gcount_u16 = utf16_col(zwj_line, zwj_line.index("gcount"))
+    formula_use_u16 = utf16_col(zwj_line, zwj_line.index("formula.grapheme_size"))
+
+    s.check_hover("utf16 hover gcount after ZWJ emoji", app, (zwj_line_0, gcount_u16), expect_type="Int32")
+    s.check_hover("utf16 hover formula after ZWJ emoji", app, (zwj_line_0, formula_use_u16), expect_type="String")
+    s.check_definition("utf16 def formula after ZWJ emoji", app, (zwj_line_0, formula_use_u16), expect_file=app, expect_line=36)
+
     # 3. Broken-syntax recovery torture across 7 realistic mid-typing edits.
     scratch_line = 26  # `# scratch line for broken syntax and rapid edits`
     orig_scratch = lines[scratch_line]

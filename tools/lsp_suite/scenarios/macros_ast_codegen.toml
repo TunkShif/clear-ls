@@ -1,0 +1,70 @@
+name = "macros_ast_codegen"
+fixture = "conformance_semantics/macros_ast_codegen"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 278
+text = "  task."
+
+[[steps]]
+action = "completion"
+name = "task. completes define_fsm generated bang transitions"
+file = "src/app.cr"
+line = 278
+col = 7
+expect_includes = ["state", "parse!", "compile!", "link!"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 278
+text = "  calc."
+
+[[steps]]
+action = "completion"
+name = "calc. completes memoize def method and hit/miss counters"
+file = "src/app.cr"
+line = 278
+col = 7
+expect_includes = ["grid_paths", "grid_paths_hits", "grid_paths_misses"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 278
+text = "  header."
+
+[[steps]]
+action = "completion"
+name = "header. completes def_bitpacket getters and updaters"
+file = "src/app.cr"
+line = 278
+col = 9
+expect_includes = ["urgent?", "with_urgent", "channel", "with_channel"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 278
+text = "  Profile."
+
+[[steps]]
+action = "completion"
+name = "Profile. completes macro included class method"
+file = "src/app.cr"
+line = 278
+col = 10
+expect_includes = ["schema_name"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 278
+text = "  # scratch_completion"

@@ -1,0 +1,70 @@
+name = "macros_nested_dsl"
+fixture = "conformance_semantics/macros_nested_dsl"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 95
+text = "  bus."
+
+[[steps]]
+action = "completion"
+name = "bus. completes nested signal_bus channels"
+file = "src/app.cr"
+line = 95
+col = 6
+expect_includes = ["job_finished", "quota_hit"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 95
+text = "  unit."
+
+[[steps]]
+action = "completion"
+name = "unit. completes nested fsm methods"
+file = "src/app.cr"
+line = 95
+col = 7
+expect_includes = ["mode", "previous_mode", "transition_to", "update_state"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 95
+text = "  sensor."
+
+[[steps]]
+action = "completion"
+name = "sensor. completes AST-rewritten component exports and methods"
+file = "src/app.cr"
+line = 95
+col = 9
+expect_includes = ["rate_hz", "enabled", "sample_interval"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 95
+text = "  ItemsTable."
+
+[[steps]]
+action = "completion"
+name = "ItemsTable. completes def_table typed column accessors"
+file = "src/app.cr"
+line = 95
+col = 13
+expect_includes = ["table_name", "id", "title", "score"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 95
+text = "  # scratch_completion"
