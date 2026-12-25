@@ -451,9 +451,19 @@ class Client:
                     return None
                 self.cond.wait(min(left, 0.25))
 
-    def wait_progress_done(self, timeout: float = 30.0, settle: float = 0.25) -> bool:
-        """Waits until all seen `$/progress` tokens have ended and stay quiet for *settle* s."""
-        deadline = time.time() + timeout
+    def wait_progress_done(
+        self,
+        timeout: float = 30.0,
+        settle: float = 0.25,
+        start_timeout: float | None = 1.5,
+    ) -> bool:
+        """Waits until all seen `$/progress` tokens have ended and stay quiet for *settle* s.
+
+        If *start_timeout* is set and no `$/progress` token appears within that window,
+        returns False early instead of blocking until *timeout*.
+        """
+        t0 = time.time()
+        deadline = t0 + timeout
         quiet_since: float | None = None
         while time.time() < deadline:
             with self.cond:
@@ -462,6 +472,8 @@ class Client:
                 if self.closed:
                     return False
             now = time.time()
+            if seen == 0 and start_timeout is not None and (now - t0) >= start_timeout:
+                return False
             if not active and seen > 0:
                 if quiet_since is None:
                     quiet_since = now

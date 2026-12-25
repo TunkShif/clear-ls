@@ -834,6 +834,7 @@ class SuiteSession:
             return self.records[-1]
         if not isinstance(items, list) or not items:
             return self.record(name, prep_method, FAIL, f"prepareCallHierarchy returned {items!r}", ms1)
+        self.record(f"{name} (prepare)", prep_method, PASS, f"{len(items)} item(s)", ms1)
         follow = "callHierarchy/incomingCalls" if direction == "incoming" else "callHierarchy/outgoingCalls"
         ok2, calls, ms2 = self._call(name, follow, {"item": items[0]}, check_capability=False)
         if not ok2:
@@ -870,6 +871,7 @@ class SuiteSession:
             return self.records[-1]
         if not isinstance(items, list) or not items:
             return self.record(name, prep_method, FAIL, f"prepareTypeHierarchy returned {items!r}", ms1)
+        self.record(f"{name} (prepare)", prep_method, PASS, f"{len(items)} item(s)", ms1)
         follow = "typeHierarchy/subtypes" if direction == "subtypes" else "typeHierarchy/supertypes"
         ok2, res, ms2 = self._call(name, follow, {"item": items[0]}, check_capability=False)
         if not ok2:

@@ -54,7 +54,11 @@ def _wait_ready(client: Client, profile: ServerProfile, session: SuiteSession, e
     """Runs the profile's readiness handshake on *entry_file*."""
     full = session.abs_path(entry_file)
     if profile.readiness == "progress_or_documentSymbol":
-        client.wait_progress_done(timeout=15.0, settle=0.2)
+        client.wait_progress_done(timeout=15.0, settle=0.2, start_timeout=1.0)
+    elif profile.readiness == "diagnostics_or_documentSymbol":
+        # Servers like crystalline compile on didOpen and emit publishDiagnostics
+        # (sometimes without $/progress); wait briefly for diagnostics before probing.
+        client.wait_diagnostics(full, timeout=5.0)
     if client.supports("documentSymbolProvider"):
         try:
             client.request(
@@ -64,7 +68,7 @@ def _wait_ready(client: Client, profile: ServerProfile, session: SuiteSession, e
             )
         except Exception:
             pass
-    elif profile.readiness == "progress_or_documentSymbol":
+    elif profile.readiness in ("progress_or_documentSymbol", "diagnostics_or_documentSymbol"):
         time.sleep(0.3)
 
 
