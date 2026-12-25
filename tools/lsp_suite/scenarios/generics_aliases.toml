@@ -1,0 +1,17 @@
+name = "generics_aliases"
+fixture = "conformance_semantics/generics_aliases"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "definition"
+name = "definition of StringMap alias"
+file = "src/app.cr"
+line = 29
+needle = "StringMap"
+expect_file = "src/app.cr"
+expect_line = 27

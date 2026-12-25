@@ -1,0 +1,53 @@
+name = "dispatch_hierarchy"
+fixture = "conformance_semantics/dispatch_hierarchy"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "implementation"
+name = "impl Animal#speak finds Dog and Cat"
+file = "src/app.cr"
+line = 3
+needle = "speak"
+expect_file = "src/app.cr"
+expect_min_count = 2
+
+[[steps]]
+action = "type_hierarchy"
+name = "subtypes of Animal"
+file = "src/app.cr"
+line = 1
+needle = "Animal"
+direction = "subtypes"
+expect_names = ["Cat", "Dog"]
+
+[[steps]]
+action = "type_hierarchy"
+name = "supertypes of Dog"
+file = "src/app.cr"
+line = 10
+needle = "Dog"
+direction = "supertypes"
+expect_names = ["Animal"]
+
+[[steps]]
+action = "call_hierarchy"
+name = "incoming calls to Animal#speak"
+file = "src/app.cr"
+line = 3
+needle = "speak"
+direction = "incoming"
+expect_names = ["announce", "greet"]
+
+[[steps]]
+action = "call_hierarchy"
+name = "outgoing calls from run_all"
+file = "src/app.cr"
+line = 31
+needle = "run_all"
+direction = "outgoing"
+expect_names = ["announce", "greet", "speak"]

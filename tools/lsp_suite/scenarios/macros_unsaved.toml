@@ -1,0 +1,57 @@
+name = "macros_unsaved"
+fixture = "conformance_semantics/macros_unsaved"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "completion"
+name = "complete Metrics# offers macro-generated hits & misses"
+file = "src/app.cr"
+line = 26
+needle = "metrics.hits"
+shift = 8
+expect_includes = ["hits", "misses"]
+
+[[steps]]
+action = "write_file"
+file = "src/added.cr"
+content = """
+class AddedHelper
+  def self.ping : String
+    "pong"
+  end
+end
+"""
+
+[[steps]]
+action = "insert_line"
+file = "src/app.cr"
+line = 1
+text = 'require "./added"'
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 29
+text = "  pong = AddedHelper.ping"
+
+[[steps]]
+action = "hover"
+name = "unsaved require hover pong"
+file = "src/app.cr"
+line = 29
+needle = "pong ="
+expect_type = "String"
+
+[[steps]]
+action = "definition"
+name = "unsaved require def AddedHelper.ping"
+file = "src/app.cr"
+line = 29
+needle = "ping"
+expect_file = "src/added.cr"
+expect_line = 2

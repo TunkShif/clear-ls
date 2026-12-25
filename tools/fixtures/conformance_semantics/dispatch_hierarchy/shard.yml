@@ -1,0 +1,5 @@
+name: dispatch_hierarchy
+version: 0.1.0
+targets:
+  app:
+    main: src/app.cr

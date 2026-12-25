@@ -1,0 +1,17 @@
+name = "blocks_yielding"
+fixture = "conformance_semantics/blocks_yielding"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "completion"
+name = "complete inside with-yield block offers Builder#add"
+file = "src/app.cr"
+line = 49
+needle = "add"
+shift = 2
+expect_includes = ["add"]
