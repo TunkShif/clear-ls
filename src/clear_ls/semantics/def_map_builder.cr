@@ -743,9 +743,9 @@ module ClearLS::Semantics
         return false if new_cst.has_error?
 
         new_child_tree = if exp.wrap_lib?
-                           unwrap_lib_tree(Items::Lower.lower(new_cst)) || return false
+                           unwrap_lib_tree(Items::Lower.lower(new_cst, skip_dynamic_fallback: true)) || return false
                          else
-                           Items::Lower.lower(new_cst, owner_kind_for(def_map, scope_ns))
+                           Items::Lower.lower(new_cst, owner_kind_for(def_map, scope_ns), skip_dynamic_fallback: true)
                          end
         if has_inline_macros?(new_child_tree)
           return false unless new_child_tree.fingerprint == exp.raw_fingerprint
@@ -1056,6 +1056,7 @@ module ClearLS::Semantics
       item_files : Hash(UInt64, FileId)?,
       propagate_skip : Bool = false,
       metadata : CallMetadata? = nil,
+      allow_lazy_fallback : Bool = true,
     ) : Nil
       # A skip already set by the caller (an `inherited` hook that ran
       # before this body) stops the body. Clearing happens on the way out
@@ -1079,6 +1080,7 @@ module ClearLS::Semantics
           raw_ranges: raw_ranges,
           item_files: item_files,
           metadata: metadata,
+          allow_lazy_fallback: allow_lazy_fallback,
         )
       ensure
         @skip_current_scope = false unless propagate_skip && @skip_current_scope
@@ -1103,6 +1105,7 @@ module ClearLS::Semantics
       raw_ranges : Hash(UInt64, TextRange)?,
       item_files : Hash(UInt64, FileId)?,
       metadata : CallMetadata?,
+      allow_lazy_fallback : Bool = true,
     ) : Nil
       r_len = requires ? requires.size : 0
       m_len = top_mixins ? top_mixins.size : 0
@@ -1227,6 +1230,9 @@ module ClearLS::Semantics
               (evaluated_inline_ranges ||= [] of TextRange) << im.range
               @def_map.expansions.record_suppressed_inline(file, im.range) if parent_span_map.nil?
             end
+          elsif allow_lazy_fallback && parent_span_map && parent_tree && exp &&
+                (im.kind == Items::InlineKind::CondIf || im.kind == Items::InlineKind::Begin)
+            walk_dynamic_inline_fallback(im, file, ns, depth, parent_span_map, parent_tree, exp, metadata)
           end
         when 6
           item = items[ti]
@@ -2041,16 +2047,80 @@ module ClearLS::Semantics
           return nil
         end
         if wrap_lib
-          unwrapped = unwrap_lib_tree(Items::Lower.lower(cst))
+          unwrapped = unwrap_lib_tree(Items::Lower.lower(cst, skip_dynamic_fallback: true))
           unless unwrapped
             cst.dispose
             return nil
           end
           {unwrapped, cst, true}
         else
-          {Items::Lower.lower(cst, owner_kind), cst, false}
+          {Items::Lower.lower(cst, owner_kind, skip_dynamic_fallback: true), cst, false}
         end
       end
+    end
+
+    # Lazily lowers and walks the static fallback body of a failed dynamic
+    # `{% if %}` / `{% begin %}` inside a macro expansion whose fallback was
+    # skipped during `lowered_expansion`.
+    private def walk_dynamic_inline_fallback(
+      im : Items::InlineMacro,
+      file : FileId,
+      ns : TypeId,
+      depth : Int32,
+      parent_span_map : Macros::SpanMap,
+      parent_tree : Syntax::Tree,
+      exp : Expansion,
+      metadata : CallMetadata?,
+    ) : Nil
+      node = node_in_tree(parent_tree, im.range) || return
+      fallback = Items::Lower.lower_inline_fallback(
+        parent_tree,
+        node,
+        owner_kind_for(@def_map, ns),
+        im.visibility,
+        im.conditions,
+        im.annotations,
+      )
+      if exp.wrap_lib?
+        fallback = Items::ItemTree.new(
+          fallback.items.map { |it| unshift_item(it, LIB_WRAP_OFFSET) },
+          fallback.requires.map { |r| r.copy_with(range: unshift_range(r.range, LIB_WRAP_OFFSET)) },
+          fallback.recovered,
+          fallback.mixins.map { |m| m.copy_with(range: unshift_range(m.range, LIB_WRAP_OFFSET)) },
+          fallback.macro_calls.map { |c| unshift_macro_call(c, LIB_WRAP_OFFSET) },
+          fallback.inline_macros.map { |x| x.copy_with(range: unshift_range(x.range, LIB_WRAP_OFFSET)) },
+        )
+      end
+      return if fallback.items.empty? && fallback.requires.empty? && fallback.mixins.empty? &&
+                fallback.macro_calls.empty? && fallback.inline_macros.empty?
+
+      raw_ranges = {} of UInt64 => TextRange
+      item_files = {} of UInt64 => FileId
+      fallback.items.each do |it|
+        map_item_spans(it, parent_span_map, exp.id, raw_ranges, item_files)
+      end
+      exp.root_items.concat(fallback.items)
+
+      walk_scope(
+        file: file,
+        ns: ns,
+        items: fallback.items,
+        requires: fallback.requires,
+        top_mixins: fallback.mixins,
+        mixins: nil,
+        macro_calls: fallback.macro_calls,
+        inline_macros: fallback.inline_macros,
+        owner_site: nil,
+        depth: depth,
+        parent_span_map: parent_span_map,
+        parent_tree: parent_tree,
+        exp: exp,
+        raw_ranges: raw_ranges,
+        item_files: item_files,
+        propagate_skip: true,
+        metadata: metadata,
+        allow_lazy_fallback: false,
+      )
     end
 
     private def unwrap_lib_tree(tree : Items::ItemTree) : Items::ItemTree?

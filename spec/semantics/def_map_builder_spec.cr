@@ -5736,4 +5736,30 @@ describe "DefMapBuilder generic hook type parameters" do
     map2.lookup_member(uq2, "self.find").size.should eq 1
     map2.lookup_member(uq2, "checked_first").should be_empty
   end
+
+  it "lazily recovers static fallback items when a dynamic inline macro inside an expansion fails" do
+    # `env(...)` fails closed in the macro interpreter, so the expanded `{% if %}`
+    # fails dynamically and must still recover its static fallback defs lazily.
+    src = <<-CR
+      macro emit_guarded
+        \\{% if env("MISSING_FLAG") == "1" %}
+          def fallback_branch_a : Int32
+            1
+          end
+        \\{% else %}
+          def fallback_branch_b : String
+            "b"
+          end
+        \\{% end %}
+      end
+
+      class Guarded
+        emit_guarded
+      end
+      CR
+    map, _, _, _ = build_in_memory({"/proj/main.cr" => src}, ["/proj/main.cr"])
+    g = map.lookup_path("Guarded").not_nil!
+    map.lookup_member(g, "fallback_branch_a").size.should eq 1
+    map.lookup_member(g, "fallback_branch_b").size.should eq 1
+  end
 end

@@ -52,8 +52,22 @@ module ClearLS::Items
     # ivars, bare enum members, and `forward_missing_to` at the root are
     # dropped. A class/struct/module/enum/lib fragment keeps them, while
     # root `include` / `extend` still land in `ItemTree#mixins`.
-    def self.lower(tree : Syntax::Tree, owner_kind : ItemKind? = nil) : ItemTree
-      new(tree, owner_kind).run
+    def self.lower(tree : Syntax::Tree, owner_kind : ItemKind? = nil, *, skip_dynamic_fallback : Bool = false) : ItemTree
+      new(tree, owner_kind, skip_dynamic_fallback: skip_dynamic_fallback).run
+    end
+
+    # Lazily lowers the static fallback body of a single failed dynamic
+    # `{% if %}` / `{% unless %}` / `{% begin %}` node whose fallback was
+    # skipped during `lower(..., skip_dynamic_fallback: true)`.
+    def self.lower_inline_fallback(
+      tree : Syntax::Tree,
+      node : Syntax::Node,
+      owner_kind : ItemKind? = nil,
+      visibility : Visibility = Visibility::Public,
+      conditions : Array(Cond) = [] of Cond,
+      annotations : Array(String) = [] of String,
+    ) : ItemTree
+      new(tree, owner_kind, skip_dynamic_fallback: false).run_inline_fallback(node, visibility, conditions, annotations)
     end
 
     @requires = [] of Require
@@ -64,8 +78,9 @@ module ClearLS::Items
     @inline_macros = [] of InlineMacro
     @order_stack = [0_u32]
     @fragment_owner : ItemKind? = nil
+    @skip_dynamic_fallback = false
 
-    def initialize(@tree : Syntax::Tree, @fragment_owner : ItemKind? = nil)
+    def initialize(@tree : Syntax::Tree, @fragment_owner : ItemKind? = nil, *, @skip_dynamic_fallback : Bool = false)
     end
 
     # True when *owner* is a type item, or this tree is a fragment being
@@ -85,6 +100,29 @@ module ClearLS::Items
     def run : ItemTree
       items = [] of Item
       lower_top(@tree.root, items)
+      ItemTree.new(items, @requires, @recovered, @mixins, @macro_calls, @inline_macros)
+    end
+
+    def run_inline_fallback(
+      node : Syntax::Node,
+      vis : Visibility,
+      conditions : Array(Cond),
+      annotations : Array(String),
+    ) : ItemTree
+      items = [] of Item
+      @conds = conditions.dup
+      case node.kind
+      when .macro_if?, .macro_unless?
+        lower_macro_if(node, items, nil, vis)
+      when .macro_begin?
+        node.field(Syntax::Field::Body).try { |b| lower_macro_body(b, items, nil, vis) }
+      end
+      unless annotations.empty?
+        items.each { |it| prepend_annotations(it.annotations, annotations) }
+        @macro_calls.each { |mc| prepend_annotations(mc.annotations, annotations) }
+        @inline_macros.each { |im| prepend_annotations(im.annotations, annotations) }
+      end
+      prune_covered_expressions(items, @inline_macros)
       ItemTree.new(items, @requires, @recovered, @mixins, @macro_calls, @inline_macros)
     end
 
@@ -331,13 +369,19 @@ module ClearLS::Items
       when .macro_if?, .macro_unless?
         # Unknown `{% if %}` is recorded before its static fallback items, so a
         # later pass can expand it and skip those items when expansion works.
-        record_inline(InlineKind::CondIf, node, owner, vis) if macro_if_has_unknown?(node)
-        lower_macro_if(node, dest, owner, vis)
+        if macro_if_has_unknown?(node)
+          record_inline(InlineKind::CondIf, node, owner, vis)
+          lower_macro_if(node, dest, owner, vis) unless @skip_dynamic_fallback
+        else
+          lower_macro_if(node, dest, owner, vis)
+        end
       when .macro_begin?
         if (body = node.field(Syntax::Field::Body)) && contains_dynamic_macro?(body)
           record_inline(InlineKind::Begin, node, owner, vis)
+          lower_macro_body(body, dest, owner, vis) unless @skip_dynamic_fallback
+        else
+          node.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
         end
-        node.field(Syntax::Field::Body).try { |b| lower_macro_body(b, dest, owner, vis) }
       when .begin?
         # Plain `begin ... end` (also emitted by `{{ yield }}` around macro
         # block bodies). Exception-handling `begin ... rescue/ensure ... end`
@@ -1028,20 +1072,33 @@ module ClearLS::Items
       pieces << current unless current.empty?
 
       if pieces.size > 1
-        has_err = pieces.any? do |p|
-          Syntax::Parser.with_ranges(@tree.text, p, @tree.line_index, &.has_error?)
-        end
-        if has_err
-          joined_ok = Syntax::Parser.with_ranges(@tree.text, pieces.flatten, @tree.line_index) do |joined|
-            if joined.has_error?
-              false
-            else
-              lower_body(joined.root, dest, owner, vis: vis)
-              lower_macro_splits(body, dest, owner, vis)
-              true
+        parsed_pieces = [] of Syntax::Tree
+        has_err = false
+        begin
+          pieces.each do |p|
+            tree = Syntax::Parser.parse_ranges(@tree.text, p, @tree.line_index)
+            parsed_pieces << tree
+            if tree.has_error?
+              has_err = true
+              break
             end
           end
-          return if joined_ok
+          if has_err
+            joined_ok = Syntax::Parser.with_ranges(@tree.text, pieces.flatten, @tree.line_index) do |joined|
+              if joined.has_error?
+                false
+              else
+                lower_body(joined.root, dest, owner, vis: vis)
+                lower_macro_splits(body, dest, owner, vis)
+                true
+              end
+            end
+            return if joined_ok
+          end
+          lower_macro_ordered(body, dest, owner, vis, parsed_pieces)
+          return
+        ensure
+          parsed_pieces.each(&.dispose)
         end
       end
 
@@ -1066,20 +1123,48 @@ module ClearLS::Items
 
     # Source order: flush Crystal pieces as each split is reached, and
     # give a piece's trailing annotations to that split (they belong to
-    # it, not to the next piece).
-    private def lower_macro_ordered(body : Syntax::Node, dest : Array(Item), owner : Item?, vis : Visibility) : Nil
+    # it, not to the next piece). Reuses any trees already parsed in
+    # `lower_macro_body` so clean multi-piece bodies never parse twice.
+    private def lower_macro_ordered(
+      body : Syntax::Node,
+      dest : Array(Item),
+      owner : Item?,
+      vis : Visibility,
+      parsed_pieces : Array(Syntax::Tree)? = nil,
+    ) : Nil
       pending_ranges = [] of TextRange
       pending_ann = [] of String
+      piece_idx = 0
       body.named_children.each do |child|
         if child.kind.macro_content? || child.kind.macro_expression?
           pending_ranges << child.range
         elsif macro_body_split?(child)
-          pending_ann = flush_macro_ranges(pending_ranges, dest, owner, pending_ann, vis)
-          pending_ranges.clear
+          unless pending_ranges.empty?
+            pending_ann = flush_macro_piece(pending_ranges, dest, owner, pending_ann, vis, parsed_pieces.try(&.[piece_idx]?))
+            piece_idx += 1
+            pending_ranges.clear
+          end
           pending_ann = lower_macro_split(child, dest, owner, pending_ann, vis)
         end
       end
-      flush_macro_ranges(pending_ranges, dest, owner, pending_ann, vis)
+      unless pending_ranges.empty?
+        flush_macro_piece(pending_ranges, dest, owner, pending_ann, vis, parsed_pieces.try(&.[piece_idx]?))
+      end
+    end
+
+    private def flush_macro_piece(
+      ranges : Array(TextRange),
+      dest : Array(Item),
+      owner : Item?,
+      pending_ann : Array(String),
+      vis : Visibility,
+      parsed : Syntax::Tree?,
+    ) : Array(String)
+      if parsed
+        lower_body(parsed.root, dest, owner, pending_ann, vis: vis)
+      else
+        flush_macro_ranges(ranges, dest, owner, pending_ann, vis)
+      end
     end
 
     private def flush_macro_ranges(ranges : Array(TextRange), dest : Array(Item), owner : Item?,

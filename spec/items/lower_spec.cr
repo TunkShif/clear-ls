@@ -1445,4 +1445,35 @@ describe Items do
     win.should contain("win32")
     win.should_not contain("unix")
   end
+
+  it "skips eager static fallback lowering of dynamic macro blocks when requested and supports lazy fallback" do
+    src = <<-CR
+      {% if flag?(:linux) %}
+        def static_flag_def; end
+      {% end %}
+      {% if env("SOME_FLAG") %}
+        def dynamic_if_def; end
+      {% else %}
+        def dynamic_else_def; end
+      {% end %}
+      {% begin %}
+        {% x = 1 %}
+        def dynamic_begin_def; end
+      {% end %}
+      CR
+    Syntax::Parser.with_tree(src) do |tree|
+      skipped = Items::Lower.lower(tree, Items::ItemKind::Class, skip_dynamic_fallback: true)
+      # Flag-known conditionals still lower normally; dynamic ones record only inline macros.
+      skipped.items.map(&.name).should eq ["static_flag_def"]
+      skipped.inline_macros.map(&.kind).should eq [Items::InlineKind::CondIf, Items::InlineKind::Begin]
+
+      if_node = tree.node_at(skipped.inline_macros[0].range.start, skipped.inline_macros[0].range.end, named: true).not_nil!
+      if_fb = Items::Lower.lower_inline_fallback(tree, if_node, Items::ItemKind::Class)
+      if_fb.items.map(&.name).should eq ["dynamic_if_def", "dynamic_else_def"]
+
+      begin_node = tree.node_at(skipped.inline_macros[1].range.start, skipped.inline_macros[1].range.end, named: true).not_nil!
+      begin_fb = Items::Lower.lower_inline_fallback(tree, begin_node, Items::ItemKind::Class)
+      begin_fb.items.map(&.name).should eq ["dynamic_begin_def"]
+    end
+  end
 end
