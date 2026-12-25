@@ -1,0 +1,74 @@
+name = "call_shape_polymorphism"
+fixture = "conformance_semantics/call_shape_polymorphism"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+# Downstream completion proves each call site kept its distinct specialized type.
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 149
+text = "  sum_str."
+
+[[steps]]
+action = "completion"
+name = "sum_str. completes String methods (not Int32)"
+file = "src/app.cr"
+line = 149
+col = 10
+expect_includes = ["upcase", "bytesize"]
+expect_excludes = ["even?"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 149
+text = "  sum_int."
+
+[[steps]]
+action = "completion"
+name = "sum_int. completes Int32 methods (not String)"
+file = "src/app.cr"
+line = 149
+col = 10
+expect_includes = ["even?", "abs"]
+expect_excludes = ["upcase"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 149
+text = "  rec_str."
+
+[[steps]]
+action = "completion"
+name = "rec_str. completes String methods after recursive specialization"
+file = "src/app.cr"
+line = 149
+col = 10
+expect_includes = ["upcase", "size"]
+
+# Live unsaved call site with a brand-new argument type (Int64) — no didSave.
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 149
+text = "  live_i64 = combine(10_i64, 20_i64)"
+
+[[steps]]
+action = "hover"
+name = "unsaved call site specializes combine(Int64, Int64) -> Int64"
+file = "src/app.cr"
+line = 149
+needle = "live_i64"
+expect_type = "Int64"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 149
+text = "  # scratch_edit"
