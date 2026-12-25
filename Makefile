@@ -14,7 +14,8 @@
 #   make syntax-gen      regenerate src/clear_ls/syntax/kinds.cr
 #   make probes          build analysis probes into bin/probes/ (tools/README.md)
 #   make macro-parity    run all macro parity checks against Crystal (issue #49)
-#   make nvim-check      headless Neovim checks against tools/fixtures/
+#   make lsp-check       Python stdio LSP feature suite (tools/lsp_suite/)
+#   make nvim-check      headless Neovim real-editor E2E checks (tools/nvim/)
 #   make distclean  remove deps and build outputs
 
 CRYSTAL ?= crystal
@@ -62,7 +63,7 @@ SOURCES := $(shell find src -name '*.cr' 2>/dev/null)
 # (positions and layout matter) and stays as written.
 FORMAT_PATHS := src spec tools/gen_syntax.cr tools/probes
 
-.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes macro-parity nvim-check showcase clean distclean
+.PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes macro-parity lsp-check nvim-check showcase clean distclean
 
 all: build
 
@@ -185,10 +186,17 @@ macro-parity: bin/probes/macro_eval_batch bin/probes/macro_book_probe
 	python3 tools/macro_parity/ast_roundtrip.py
 	python3 tools/macro_parity/macro_book_diff.py
 
+# Python stdio feature & semantics suite (multi-server, real Crystal stdlib).
+LSP_SUITE_SERVERS ?= clear-ls
+LSP_SUITE_ARGS ?=
+lsp-check: release
+	python3 tools/lsp_suite/cli.py --server $(LSP_SUITE_SERVERS) $(LSP_SUITE_ARGS)
+
 # Copies each fixture project to a temp dir and drives the release binary
-# from headless Neovim; prints results for review (no assertions).
+# from headless Neovim for real-editor E2E checks (completion/snippets,
+# WorkspaceEdit application, autotrigger, multi-root, LspProgress, compiler).
 NVIM ?= nvim
-NVIM_CHECKS ?= smoke calls chains compiler workspace cache editing snippets multiroot navigation annotations ffi facts factbodies macros constants constructors macrocalls defmacros recovery progress typeparams metaclass heredocs entries
+NVIM_CHECKS ?= editing snippets navigation annotations multiroot progress compiler entries
 
 nvim-check: release
 	@for c in $(NVIM_CHECKS); do echo "== $$c"; tools/nvim/run.sh $$c || exit 1; done

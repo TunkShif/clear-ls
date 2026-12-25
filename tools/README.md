@@ -57,37 +57,63 @@ physical footprint on macOS (`footprint -p`; RSS printed next to it).
 | `sweep.py [--root DIR] [--seconds S] [--include-full] [--json OUT]` | random-position hover/definition/completion/... over source files: internal errors and timeouts (exit 1), p50/p95/p99/max per method, answers over 300 ms, optional JSON + memory/perf stats |
 | `session_bench.py [--root DIR] [--warmup on\|off] [--cache warm\|cold\|off] [--json OUT] [--compare A B]` | 8-phase interactive editor session benchmark recording `clearLs/memoryStats` attribution and request latencies, with JSON diffing |
 
-## Headless Neovim checks (`tools/nvim/`, `tools/fixtures/`)
+## Crystal LSP suite (`tools/lsp_suite/`)
 
-`make nvim-check` builds the release binary and runs each check in turn
-(each with its own temp global cache, `CLEAR_LS_CACHE_DIR`).
-Run a single one with `tools/nvim/run.sh NAME` or `make nvim-check
-NVIM_CHECKS=NAME`. `run.sh` copies `tools/fixtures/NAME/` to a temp dir, so
-checks may edit and save files there, then runs `tools/nvim/NAME.lua` with
-`nvim --clean --headless -n`. Checks print what they observe and don't
-assert; read the output against the expectations below.
+Multi-server Crystal LSP feature and semantics suite (issue #79) built on the
+generalized stdio client in `tools/lsp_client.py` and the real installed Crystal
+stdlib + prelude. Built-in server profiles live in `tools/lsp_suite/profiles/`
+for `clear-ls`, `marmennill`, `microlite`, and `crystalline` (override binary
+paths with `CLEAR_LS_BIN`, `MARMENNILL_BIN`, `MICROLITE_BIN`, `CRYSTALLINE_BIN`
+or pass a custom JSON profile path).
 
-| Check | Fixture | Expect |
+```sh
+make lsp-check                                                     # 17 stdio suites on bin/clear-ls
+python3 tools/lsp_suite/cli.py --server clear-ls,marmennill,microlite,crystalline --tag portable
+python3 tools/lsp_suite/cli.py --server clear-ls --track all       # stdio + headless Neovim track
+python3 tools/lsp_suite/cli.py --server clear-ls --json out.json --markdown out.md
+python3 tools/lsp_suite/cli.py --compare before.json after.json
+python3 -m unittest discover -s tools/lsp_suite/tests -v
+```
+
+Assertions are tiered: Stage 0 (`UNSUPPORTED` / `ERROR` / `PROTOCOL_FAIL`),
+Stage 1 (deterministic matchers + Crystal type normalizer), and Stage 2
+(`UNSURE` queue with full source/response context for ambiguous formatting;
+pass `--strict` to fail on `UNSURE`).
+
+Portable stdio suites (`--tag portable`, backed by `tools/fixtures/`): `smoke`,
+`calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`,
+`macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`.
+`clear-ls`-specific lifecycle suites (`--tag clear-ls`): `cache` (2-pass warm
+cache), `facts` (stdlib export), `factbodies` (compiler fact bodies).
+
+## Headless Neovim real-editor E2E checks (`tools/nvim/`, `tools/fixtures/`)
+
+`make nvim-check` builds the release binary and runs the 8 checks that exercise
+genuine Neovim client APIs (`vim.lsp.completion`, `vim.snippet`,
+`vim.lsp.util.apply_workspace_edit`, `vim.lsp.buf.*`, insert-mode autotrigger,
+`LspProgress`, and `/var` → `/private/var` symlink URIs). Run a single one with
+`tools/nvim/run.sh NAME` or `make nvim-check NVIM_CHECKS=NAME`. Each check
+copies `tools/fixtures/NAME/` to a temp dir, runs `nvim --clean --headless -n`,
+asserts its expectations (non-zero exit on failure), and optionally writes JSON
+to `NVIM_REPORT_JSON` and accepts `LSP_CMD_JSON` / `LSP_SERVER_NAME`.
+
+| Check | Fixture | Verifies |
 |---|---|---|
-| `smoke` | `smoke/src/demo.cr` | typed hovers of locals/block args; member completion on inferred receivers; inlay hints (`11:40 : String?` after the `)`); stdlib definition; glob require hover lists `parts/a.cr parts/b.cr` |
-| `calls` | `calls/src/demo.cr` | `IO#gets` overload narrowing (1 vs 4), signature help, named-arg completion, implementation, outgoing calls |
-| `chains` | `chains/src/c.cr` | every collection-chain local typed (no `nil`); inferred return in def hover; `&.\|` completes `Item`'s methods (`discounted label name price` first) |
-| `workspace` | `workspace/` (project + script + spec + nested project) | references of `sq.area` = `scripts/try.cr:3 spec/shapes_spec.cr:6 src/app.cr:8 src/shapes.cr:13`; `Square` definition in `src/shapes.cr` only (not `other/`); incoming `area_of`; subtypes `Circle Square`; `@side` rename; `area` rename edits app×3, shapes×3, try×1, shapes_spec×1; `puts` refused; hover during references answered first; cancelled job in the log; spec DSL hover (`Spec::Methods#describe`, `#it`, `Spec::Expectations#eq`) and `be_` completion; definition of alias `Shapes` at its use = `src/shapes.cr:24`; `Add require "../src/widget"` |
-| `cache` | `cache/` (shard with a `{% for %}` method), run twice on one copy | pass 1 `cache: global 0/N, local 0/2, dirs 0/2`, then `compiler facts: 3 methods`; pass 2 `global N/N, local 2/2, dirs 1/2` (pass 1 added `.clear-ls/` to the root) and index under ~100 ms, facts restored before any check, hover `w : Int32` |
-| `editing` | `editing/` (accessor, operator) | completions converted by Neovim's `vim.lsp.completion` and applied: `item.name`, `item.name = `, `items.each &.name = `, `item + `, `puts` (no `()`), `items.map { \|x\|  }` (cursor on `x`), `items.select` |
-| `navigation` | `navigation/src/demo.cr` | through `vim.lsp.buf`: type definition of `p` = `demo.cr:1`, of `maybe` = `nil.cr:44, demo.cr:1`, of `label` = `string.cr:147`; declaration of `find` = `demo.cr:10`; `vim.lsp.buf.format({range})` on line 20 changes lines 19–22 only (`def b( y )` untouched), whole format then fixes line 24 |
-| `annotations` | `annotations/src/demo.cr` | `[` in the trigger characters; typing `@[` (autotrigger) opens 16 annotations, `@[JSON::` gives `Field Serializable`, `xs = [` opens nothing; explicit `@[Link("m", pk` → `pkg_config:`, `@[JSON::Field(ke` → `key:`; hover `Raises`, `"m"` (`lib : String`, positional #1), `ldflags`, `emit_null` |
-| `ffi` | `ffi/src/demo.cr` | hover `LibDemo.cos` at a use and its declaration, `LibC.strlen` (→ `UInt64`, `lib_c` target path), `raw : Pointer(Void)`, `Void`, a field setter, `sizeof`, a `$global`; definition `cos` = `demo.cr:6`, `strlen` = `string.cr:9`; references of field `y` = 12, 21; completion `LibDemo.` = `cos errno printf`, `LibC.strl` = `strlen`; signature help `printf(fmt : UInt8*, ...) : Int32` |
-| `compiler` | `compiler/` (shard with target) | hover before the check, `@label : String` before the check (assignment rule), async diagnostic at 15:8, inlay hints `12: Int32 13: String` refreshed after the check, 1 diagnostic after `:e`, generated methods/ivars typed after it, cleared after fix+save, `compiler:` types for `twice`, `getter` expansion, formatting edit |
-| `factbodies` | `factbodies/` (a `delegate` and a `{% for %}` method) | before the check `s` has no type; after it `s : Int32` (from `delegate`'s exported body), `w : Int32` (unannotated, from `{% for %}`), and the block arg `i : Int32` from the forwarding overload |
+| `editing` | `editing/` | `vim.lsp.completion` conversion & `vim.snippet.expand` (accessor, setter, operator, `puts`, `map`, `with ... yield`), `apply_workspace_edit` for rename and refactor code action, alias inlay hints |
+| `snippets` | `snippets/` | Neovim snippet expansion for `do ... end`, exhaustive `case`, definition snippets, and `require` path completion |
+| `navigation` | `navigation/src/demo.cr` | `vim.lsp.buf.type_definition`, `vim.lsp.buf.declaration`, and `vim.lsp.buf.format({range})` + whole-document format |
+| `annotations` | `annotations/src/demo.cr` | `[` trigger character, insert-mode `@[` and `@[JSON::` autotrigger (`xs = [` opens nothing), explicit annotation arg completions and hovers |
+| `multiroot` | `multiroot/` | `vim.lsp.buf.add_workspace_folder` / `remove_workspace_folder` across two projects with independent `lib/dep`, diagnostics, and `workspace/symbol` |
+| `progress` | `progress/` | Real `LspProgress` autocmd receiving `begin` → `end` for workspace indexing, compiler checks, and warm-up |
+| `compiler` | `compiler/` | Async `vim.diagnostic.get`, `vim.lsp.inlay_hint` refresh after check, `:e` reload, fix+save clear, `clearLs/expandMacro`, and `apply_text_edits` formatting |
+| `entries` | `entries/` | Convention entry resolution (`lib_ok`) and `window/showMessage` warning on adding `no_entry` workspace folder |
 
-Shared helpers (`start`, `req`, `hover`, `set_line`, `finish`) are in
-`tools/nvim/common.lua`. Every tool runs unchanged on Linux and macOS:
-platform differences are handled inside them (RSS vs footprint,
-`timeout`/`gtimeout`/perl, `ldd`/`otool`). On macOS the fixture copies
-live under the `/var` → `/private/var` symlink on purpose (the server
-must match a folder to buffers Neovim names by real path). A new phase adds a fixture directory and a script
-with the same name.
+Shared helpers (`start`, `req`, `hover`, `set_line`, `check`, `check_eq`,
+`check_contains`, `finish`) are in `tools/nvim/common.lua`. Every tool runs
+unchanged on Linux and macOS: platform differences are handled inside them
+(RSS vs footprint, `timeout`/`gtimeout`/perl, `ldd`/`otool`). On macOS the
+fixture copies live under the `/var` → `/private/var` symlink on purpose (the
+server must match a folder to buffers Neovim names by real path).
 
 ## Grammar coverage (`tools/grammar/coverage.sh`)
 
