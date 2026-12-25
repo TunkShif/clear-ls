@@ -1,4 +1,3 @@
-from __future__ import annotations
 """clear-ls-specific compiler-facts and persistent-cache lifecycle suites."""
 import os
 import re

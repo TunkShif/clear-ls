@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Core portable Crystal LSP feature suites (migrated from tools/nvim/)."""
 import os
 import time

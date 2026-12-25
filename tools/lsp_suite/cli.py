@@ -1,4 +1,3 @@
-from __future__ import annotations
 """CLI entry point for tools/lsp_suite."""
 import argparse
 import json

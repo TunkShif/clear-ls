@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Crystal type and LSP presentation normalizers for cross-server assertions."""
 import re
 from typing import Any

@@ -39,8 +39,6 @@ Options:
   --keep PATH         Write generated Pass 1 Crystal batch to PATH
 """
 
-from __future__ import annotations
-
 import argparse
 import collections
 import json

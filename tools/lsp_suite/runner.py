@@ -1,5 +1,5 @@
-from __future__ import annotations
 """Suite registry, workspace isolation, readiness sync, and execution engine."""
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import os
 import shutil
@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any
 
 TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if TOOLS_DIR not in sys.path:

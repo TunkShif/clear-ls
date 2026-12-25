@@ -1,4 +1,3 @@
-from __future__ import annotations
 import sys
 from lsp_suite.cli import main
 

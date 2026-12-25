@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Report aggregation, terminal tables, Markdown scorecards, and JSON diffing."""
 import json
 from typing import Any

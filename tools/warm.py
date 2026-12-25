@@ -11,7 +11,12 @@ CLEAR_LS_BIN), using a temp global cache dir and the project's
   the background warm-up, with how long the warm-up took and memory (RSS; physical footprint on macOS).
 Prints `EXIT ok|FAIL` lines.
 """
-import os, re, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+import os
+import shutil
+import sys
+import tempfile
+import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lsp_client import Client, pos, REPO
 
@@ -22,7 +27,7 @@ cache = tempfile.mkdtemp(prefix="clear-ls-warm-")
 os.environ["CLEAR_LS_CACHE_DIR"] = cache
 shutil.rmtree(os.path.join(root, ".clear-ls"), ignore_errors=True)
 req_file = os.path.join(root, "src/marten/http/request.cr")
-text = open(req_file).read()
+text = Path(req_file).read_text(encoding="utf-8")
 ln, ch = pos(text, "def method", 4)
 params = {**Client.at(req_file, ln, ch), "context": {"includeDeclaration": True}}
 results = {}

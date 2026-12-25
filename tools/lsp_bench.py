@@ -4,7 +4,11 @@ for semantic tokens, local definition/references/rename and hover.
 
     python3 tools/lsp_bench.py        (after `make release`)
 """
-import json, os, subprocess, time
+from pathlib import Path
+import json
+import os
+import subprocess
+import time
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 p = subprocess.Popen(["./bin/clear-ls", "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
 nid = [0]
@@ -28,7 +32,7 @@ def pos(text, needle, shift=0):
 r, _ = req("initialize", {"rootUri": "file://" + root, "capabilities": {"general": {"positionEncodings": ["utf-16"]}}})
 legend = r["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
 send({"jsonrpc":"2.0","method":"initialized","params":{}})
-f = root + "/src/clear_ls/hir/lower_body.cr"; uri = "file://" + f; text = open(f).read()
+f = root + "/src/clear_ls/hir/lower_body.cr"; uri = "file://" + f; text = Path(f).read_text(encoding="utf-8")
 send({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"crystal","version":1,"text":text}}})
 req("textDocument/documentSymbol", {"textDocument":{"uri":uri}})  # wait for index
 lines = text.count("\n")

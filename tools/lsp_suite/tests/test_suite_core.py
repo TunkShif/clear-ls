@@ -1,4 +1,3 @@
-from __future__ import annotations
 import json
 import os
 import sys
@@ -99,6 +98,15 @@ class TestProfiles(unittest.TestCase):
             prof = load_profile(expected)
             self.assertEqual(prof.name, expected)
             self.assertTrue(len(prof.build_cmd()) >= 1)
+
+    def test_toml_profile_load(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "custom.toml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('name = "custom"\ncmd = ["custom-lsp", "--stdio"]\nreadiness = "documentSymbol"\n')
+            prof = load_profile(p)
+            self.assertEqual(prof.name, "custom")
+            self.assertEqual(prof.build_cmd(), ["custom-lsp", "--stdio"])
 
 
 class TestAssertionsAndReport(unittest.TestCase):

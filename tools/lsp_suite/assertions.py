@@ -1,6 +1,6 @@
-from __future__ import annotations
 """Tiered (Stage 0 / Stage 1 / Stage 2) LSP assertions and SuiteSession harness."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from enum import StrEnum
 import os
 import sys
 import time
@@ -23,14 +23,24 @@ from lsp_suite.types_norm import (  # noqa: E402
     normalize_completion_label,
 )
 
+class Verdict(StrEnum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    UNSUPPORTED = "UNSUPPORTED"
+    ERROR = "ERROR"
+    PROTOCOL_FAIL = "PROTOCOL_FAIL"
+    UNSURE = "UNSURE"
+    SKIP = "SKIP"
+
+
 # Verdict constants
-PASS = "PASS"
-FAIL = "FAIL"
-UNSUPPORTED = "UNSUPPORTED"
-ERROR = "ERROR"
-PROTOCOL_FAIL = "PROTOCOL_FAIL"
-UNSURE = "UNSURE"
-SKIP = "SKIP"
+PASS = Verdict.PASS
+FAIL = Verdict.FAIL
+UNSUPPORTED = Verdict.UNSUPPORTED
+ERROR = Verdict.ERROR
+PROTOCOL_FAIL = Verdict.PROTOCOL_FAIL
+UNSURE = Verdict.UNSURE
+SKIP = Verdict.SKIP
 
 # Map LSP method -> server capability key(s)
 METHOD_CAPABILITY: dict[str, str] = {

@@ -1,4 +1,3 @@
-from __future__ import annotations
 """HTML/CSS editor-card renderer + headless Chrome screenshotter + Pillow GIF
 stitcher for `tools/showcase/`.
 

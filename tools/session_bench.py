@@ -10,7 +10,16 @@ queries `clearLs/memoryStats` after each phase so OS RSS/footprint, Boehm GC
 heap/live/free, libc malloc uordblks/fordblks, live Syntax::Tree count, and
 internal cache cardinalities are attributed side-by-side.
 """
-import argparse, glob, json, os, re, shutil, sys, tempfile, time
+from pathlib import Path
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lsp_client import Client, percentile, REPO
 
@@ -246,7 +255,7 @@ def run_benchmark(args):
         edit_file = None
         edit_info = None
         for p in src_files[:4]:
-            txt = opened_texts.get(p) or open(p).read()
+            txt = opened_texts.get(p) or Path(p).read_text(encoding="utf-8")
             info = find_def_body_line(txt)
             if info:
                 edit_file = p
@@ -427,9 +436,9 @@ def print_report(report):
         print(f"\nServer perf stats: capturing_names_rebuilds={ps['capturing_names_rebuilds']}")
 
 
-def compare_reports(before_path, after_path):
-    a = json.load(open(before_path))
-    b = json.load(open(after_path))
+def compare_reports(before_path: str, after_path: str) -> None:
+    a = json.loads(Path(before_path).read_text(encoding="utf-8"))
+    b = json.loads(Path(after_path).read_text(encoding="utf-8"))
     pa = {p["phase"]: p["summary"] for p in a["phases"]}
     pb = {p["phase"]: p["summary"] for p in b["phases"]}
     print(f"=== compare: {before_path} -> {after_path} ===")

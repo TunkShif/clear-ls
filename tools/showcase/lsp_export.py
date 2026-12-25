@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Drive a real `clear-ls lsp` process to export grounded LSP responses for
 showcase scenarios. Reuses `tools/lsp_client.py`."""
 

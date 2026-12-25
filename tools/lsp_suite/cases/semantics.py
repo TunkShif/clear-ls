@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Portable Crystal language & semantics suites (migrated from tools/nvim/)."""
 from lsp_suite.assertions import SuiteSession
 from lsp_suite.runner import SuiteSpec, register_suite

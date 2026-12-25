@@ -34,8 +34,6 @@ Per-fixture header directives (optional comments):
 Needs `make bin/probes/macro_book_probe`.
 """
 
-from __future__ import annotations
-
 import argparse
 import collections
 import json

@@ -19,8 +19,6 @@ Options:
   --keep PATH         Write the generated .cr batch file to PATH for debugging
 """
 
-from __future__ import annotations
-
 import argparse
 import collections
 import json

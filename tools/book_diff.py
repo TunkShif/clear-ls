@@ -11,15 +11,21 @@ with ` / `.
 A marker line may carry `# cls: TYPE  reason` for an accepted deviation:
 clear-ls printing TYPE then counts as accepted, not as a mismatch.
 """
-import collections, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tools", "fixtures", "book")
 PROBE = os.path.join(ROOT, "bin", "probes", "type_marks")
 
 
-def parse(text):
-    d = collections.OrderedDict()
+def parse(text: str) -> dict[int, list[str]]:
+    d: dict[int, list[str]] = {}
     for line in text.splitlines():
         m = re.match(r"@(\d+) (.*)", line.strip())
         if m:
@@ -45,7 +51,7 @@ for path in files:
         shutil.copy(path, alone)
         cls = subprocess.run([PROBE, tmp, alone], capture_output=True, text=True)
     c, s = parse(comp.stdout), parse(cls.stdout)
-    src = open(path).read().split("\n")
+    src = Path(path).read_text(encoding="utf-8").split("\n")
     ok = bad = accepted = 0
     print(f"### {os.path.basename(path)}")
     for ln in sorted(set(c) | set(s)):

@@ -1,9 +1,9 @@
-from __future__ import annotations
-"""Server profile loader for Crystal LSP targets."""
+"""Server profile loader for Crystal LSP targets (supports .toml and .json)."""
 from dataclasses import dataclass, field
 import json
 import os
 import shutil
+import tomllib
 from typing import Any
 
 SUITE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -61,23 +61,35 @@ class ServerProfile:
 def list_profiles() -> list[str]:
     if not os.path.isdir(PROFILES_DIR):
         return []
-    return sorted(
-        f[:-5] for f in os.listdir(PROFILES_DIR) if f.endswith(".json")
-    )
+    names = {
+        os.path.splitext(f)[0]
+        for f in os.listdir(PROFILES_DIR)
+        if f.endswith((".json", ".toml"))
+    }
+    return sorted(names)
 
 
 def load_profile(name_or_path: str) -> ServerProfile:
     if os.path.isfile(name_or_path):
         path = name_or_path
     else:
-        path = os.path.join(PROFILES_DIR, f"{name_or_path}.json")
-    if not os.path.isfile(path):
+        path = ""
+        for ext in (".toml", ".json"):
+            cand = os.path.join(PROFILES_DIR, f"{name_or_path}{ext}")
+            if os.path.isfile(cand):
+                path = cand
+                break
+    if not path or not os.path.isfile(path):
         avail = ", ".join(list_profiles())
         raise FileNotFoundError(
             f"Unknown server profile {name_or_path!r} (available: {avail})"
         )
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    if path.endswith(".toml"):
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    else:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
     return ServerProfile(
         name=data["name"],
         cmd=list(data["cmd"]),

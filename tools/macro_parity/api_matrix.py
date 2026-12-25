@@ -26,8 +26,6 @@ Options:
                       Crystal added new uncategorized types/methods vs BASELINE
 """
 
-from __future__ import annotations
-
 import argparse
 import collections
 import json

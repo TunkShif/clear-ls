@@ -7,17 +7,20 @@ Prints counts of locals that became unknown (regressions), became known
 (improvements), or changed type, and the first N regressions (default 30).
 Lines are `file:line name type`; `?` is unknown.
 """
+from pathlib import Path
 import sys
 
-def load(path):
-    d = {}
-    for l in open(path):
-        if "INFO" in l:
-            continue
-        parts = l.rstrip("\n").split(" ", 2)
-        if len(parts) < 3:
-            continue
-        d[(parts[0], parts[1])] = parts[2]
+
+def load(path: str) -> dict[tuple[str, str], str]:
+    d: dict[tuple[str, str], str] = {}
+    with Path(path).open(encoding="utf-8") as f:
+        for l in f:
+            if "INFO" in l:
+                continue
+            parts = l.rstrip("\n").split(" ", 2)
+            if len(parts) < 3:
+                continue
+            d[(parts[0], parts[1])] = parts[2]
     return d
 
 a, b = load(sys.argv[1]), load(sys.argv[2])

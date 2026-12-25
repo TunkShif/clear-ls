@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Declarative registry of all `clear-ls` showcase scenarios.
 
 Each scenario queries a real `clear-ls lsp` session (via `ShowcaseSession`) and
@@ -11,9 +10,9 @@ To add a new showcase card:
 """
 
 import html
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from lsp_export import ShowcaseSession
 from renderer import (

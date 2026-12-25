@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-from __future__ import annotations
 """Generate real-LSP visual showcase assets (PNG & animated GIF) for docs/showcase.md.
 
 Usage:

@@ -1,4 +1,3 @@
-from __future__ import annotations
 """Stdio LSP client for tool scripts and tools/lsp_suite.
 
 Supports arbitrary LSP server commands (not only clear-ls), server-to-client
@@ -14,7 +13,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
