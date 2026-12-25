@@ -1,0 +1,161 @@
+# State C: Workspace does NOT compile at LSP startup (sibling compile error in
+# src/broken_wip.cr + invalid call AppEnv.nonexistent_call in src/app.cr).
+# Tests both macro-generated symbols (neutralized Lucky/Avram & Marten patterns:
+# https://luckyframework.org/, https://martenframework.com/) AND everyday
+# non-macro Crystal features (flow narrowing, stdlib chains, generics,
+# definitions, references, rename, signature help, completion, inlay hints,
+# document symbols).
+name = "uncompilable_project"
+fixture = "conformance_semantics/uncompilable_project"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+# --- Macro completions while uncompilable ---
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 22
+text = "  config."
+
+[[steps]]
+action = "completion"
+name = "uncompilable: config. completes namespace-generated plugin"
+file = "src/app.cr"
+line = 22
+col = 9
+expect_includes = ["plugin", "debug"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 22
+text = "  config.plugin."
+
+[[steps]]
+action = "completion"
+name = "uncompilable: config.plugin. completes Plugin::Settings properties"
+file = "src/app.cr"
+line = 22
+col = 16
+expect_includes = ["endpoint_url", "auth_token"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 22
+text = "  # scratch_cfg"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 64
+text = "  AppEnv."
+
+[[steps]]
+action = "completion"
+name = "uncompilable: AppEnv. completes development? and staging?"
+file = "src/app.cr"
+line = 64
+col = 9
+expect_includes = ["development?", "staging?"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 64
+text = "  AccountQuery.new."
+
+[[steps]]
+action = "completion"
+name = "uncompilable: AccountQuery.new. completes macro-generated handle"
+file = "src/app.cr"
+line = 64
+col = 19
+expect_includes = ["handle", "any?"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 64
+text = "  ChannelConfig."
+
+[[steps]]
+action = "completion"
+name = "uncompilable: ChannelConfig. completes inherited get & create"
+file = "src/app.cr"
+line = 64
+col = 16
+expect_includes = ["get", "create"]
+
+# --- Non-macro features while uncompilable ---
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 64
+text = "  names."
+
+[[steps]]
+action = "completion"
+name = "uncompilable: names. completes Array(String) methods"
+file = "src/app.cr"
+line = 64
+col = 8
+expect_includes = ["size", "first", "tally"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 64
+text = '  format_greeting("ada", '
+
+[[steps]]
+action = "signature_help"
+name = "uncompilable: signatureHelp on format_greeting active param 1"
+file = "src/app.cr"
+line = 64
+col = 25
+expect_contains = ["format_greeting", "excited"]
+expect_active_param = 1
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 64
+text = "  # scratch_body"
+
+[[steps]]
+action = "references"
+name = "uncompilable: references of Item#label across files"
+file = "src/app.cr"
+line = 44
+needle = "label"
+expect_entries = ["src/app.cr:44", "src/models.cr:173"]
+
+[[steps]]
+action = "rename"
+name = "uncompilable: rename local names -> labels"
+file = "src/app.cr"
+line = 44
+needle = "names ="
+new_name = "labels"
+expect_min_edits = 2
+expect_applied_contains = { "src/app.cr" = ["labels = items.map", "counts = labels.tally"] }
+
+[[steps]]
+action = "inlay_hints"
+name = "uncompilable: inlay hints on run_mixed"
+file = "src/app.cr"
+start_line = 26
+end_line = 66
+expect_contains = ["Array(String)", "Wrapper(Int32)"]
+expect_min_count = 3
+
+[[steps]]
+action = "document_symbols"
+name = "uncompilable: documentSymbol sees run_mixed"
+file = "src/app.cr"
+expect_names = ["run_mixed"]

@@ -102,7 +102,7 @@ pass `--strict` to fail on `UNSURE`, or adjudicate cached verdicts with
 across all executed servers.
 
 Suite tracks (`--tag`):
-- **`conformance`**: 42-method LSP 3.17 baseline + post-edit unsaved changes (`conformance`), protocol audit (`audit_protocol`: comments/strings/EOF/past-EOL, multibyte UTF-16 offsets & rename, 7 broken-syntax recovery cases, rapid edits + `$/cancelRequest`), plus 8 declarative Crystal semantic suites (`flow_narrowing`, `dispatch_hierarchy`, `blocks_yielding`, `generics_aliases`, `macros_unsaved`, `macro_env_query`, `macro_namespace_model`, `macro_unsaved_edits`) written with inline `# ^ ...` annotations (`tools/lsp_suite/annotated.py`) and `.toml` scenario manifests (`tools/lsp_suite/scenarios/`).
+- **`conformance`**: 42-method LSP 3.17 baseline + post-edit unsaved changes (`conformance`), protocol audit (`audit_protocol`: comments/strings/EOF/past-EOL, multibyte UTF-16 offsets & rename, 7 broken-syntax recovery cases, rapid edits + `$/cancelRequest`), plus 9 declarative Crystal semantic suites (`flow_narrowing`, `dispatch_hierarchy`, `blocks_yielding`, `generics_aliases`, `macros_unsaved`, `macro_env_query`, `macro_namespace_model`, `macro_unsaved_edits`, `uncompilable_project`) written with inline `# ^ ...` annotations (`tools/lsp_suite/annotated.py`) and `.toml` scenario manifests (`tools/lsp_suite/scenarios/`).
 - **`audit`**: deterministic protocol audit (`audit_protocol`), plus `--audit-root DIR` for multi-server corpus fuzzing over real Crystal projects.
 - **`portable`**: all conformance + audit suites plus the 14 migrated `tools/fixtures/` suites (`smoke`, `calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`, `macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`).
 - **`clear-ls`**: `clear-ls`-specific lifecycle suites (`cache`, `facts`, `factbodies`).
@@ -123,8 +123,8 @@ manifest into `tools/lsp_suite/scenarios/` (auto-discovered).
   evaluation patterns.
 - [Lucky / Avram](https://luckyframework.org/) and
   [Marten](https://martenframework.com/): real-world Crystal framework macro
-  patterns reproduced in minimal, neutralized form in `macro_env_query` and
-  `macro_namespace_model`.
+  patterns reproduced in minimal, neutralized form in `macro_env_query`,
+  `macro_namespace_model`, `macro_unsaved_edits`, and `uncompilable_project`.
 
 ## Headless Neovim real-editor E2E checks (`tools/nvim/`, `tools/fixtures/`)
 
