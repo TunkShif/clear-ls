@@ -82,8 +82,8 @@ installed Crystal stdlib + prelude. Built-in server profiles live in
 path).
 
 ```sh
-make lsp-check                                                     # 17 stdio suites on bin/clear-ls
-python3 tools/lsp_suite/cli.py --server clear-ls,marmennill,microlite,crystalline --tag portable
+make lsp-check                                                     # all 23 stdio suites on bin/clear-ls
+python3 tools/lsp_suite/cli.py --server clear-ls,marmennill,microlite,crystalline --tag conformance --matrix
 python3 tools/lsp_suite/cli.py --server clear-ls --track all       # stdio + headless Neovim track
 python3 tools/lsp_suite/cli.py --server clear-ls --json out.json --markdown out.md
 python3 tools/lsp_suite/cli.py --compare before.json after.json
@@ -93,13 +93,18 @@ python3 -m unittest discover -s tools/lsp_suite/tests -v
 Assertions are tiered: Stage 0 (`UNSUPPORTED` / `ERROR` / `PROTOCOL_FAIL`),
 Stage 1 (deterministic matchers + Crystal type normalizer), and Stage 2
 (`UNSURE` queue with full source/response context for ambiguous formatting;
-pass `--strict` to fail on `UNSURE`).
+pass `--strict` to fail on `UNSURE`). `--matrix` prints (and `--markdown`
+exports) a per-LSP-method conformance matrix across all executed servers.
 
-Portable stdio suites (`--tag portable`, backed by `tools/fixtures/`): `smoke`,
-`calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`,
-`macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`.
-`clear-ls`-specific lifecycle suites (`--tag clear-ls`): `cache` (2-pass warm
-cache), `facts` (stdlib export), `factbodies` (compiler fact bodies).
+Suite tracks (`--tag`):
+- **`conformance`**: 42-method LSP 3.17 baseline + post-edit unsaved changes (`conformance`) plus 5 declarative Crystal semantic suites (`flow_narrowing`, `dispatch_hierarchy`, `blocks_yielding`, `generics_aliases`, `macros_unsaved`) written with inline `# ^ ...` annotations (`tools/lsp_suite/annotated.py`) and `.toml` scenario manifests (`tools/lsp_suite/scenarios/`).
+- **`portable`**: all conformance suites plus the 14 migrated `tools/fixtures/` suites (`smoke`, `calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`, `macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`).
+- **`clear-ls`**: `clear-ls`-specific lifecycle suites (`cache`, `facts`, `factbodies`).
+
+To add a new portable test without writing Python, add a compilable real-stdlib
+fixture with `shard.yml` `targets:` under `tools/fixtures/conformance_semantics/`,
+annotate positions with `# ^ hover:Type def:file:line ...`, and drop a `.toml`
+manifest into `tools/lsp_suite/scenarios/` (auto-discovered).
 
 ## Headless Neovim real-editor E2E checks (`tools/nvim/`, `tools/fixtures/`)
 
