@@ -1,0 +1,165 @@
+# Tests live unsaved `didChange` macro mutations (NEVER calling didSave) and
+# mid-typing uncompilable buffer states across macro-generated methods/types.
+# Pattern credits: Lucky/Avram (https://luckyframework.org/) and Marten (https://martenframework.com/).
+name = "macro_unsaved_edits"
+fixture = "conformance_semantics/macro_unsaved_edits"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "open"
+file = "src/defs.cr"
+
+# --- 1. Unsaved top-level `AppEnv.register_env :preview` (no didSave) ---
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 3
+text = "AppEnv.register_env :preview"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 4
+text = "preview_flag = AppEnv.preview?"
+
+[[steps]]
+action = "hover"
+name = "unsaved register_env :preview hover preview_flag"
+file = "src/app.cr"
+line = 4
+needle = "preview_flag"
+expect_type = "Bool"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 16
+text = "  AppEnv."
+
+[[steps]]
+action = "completion"
+name = "unsaved AppEnv. completes preview? without saving"
+file = "src/app.cr"
+line = 16
+col = 9
+expect_includes = ["preview?", "development?"]
+
+# --- 2. Unsaved schema `field bio : String` in defs.cr (no didSave) ---
+[[steps]]
+action = "edit_line"
+file = "src/defs.cr"
+line = 6
+text = "    field bio : String"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 8
+text = '  bio_val = AccountQuery.new.bio("hi").first?.try(&.bio)'
+
+[[steps]]
+action = "hover"
+name = "unsaved schema field hover bio_val chain"
+file = "src/app.cr"
+line = 8
+needle = "bio_val"
+expect_type = "String?"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 16
+text = "  AccountQuery.new."
+
+[[steps]]
+action = "completion"
+name = "unsaved AccountQuery.new. completes newly added bio"
+file = "src/app.cr"
+line = 16
+col = 19
+expect_includes = ["bio", "handle"]
+
+# --- 3. Unsaved setting property & brand-new `namespace :cache` (no didSave) ---
+[[steps]]
+action = "edit_line"
+file = "src/defs.cr"
+line = 17
+text = "    property timeout_ms = 500"
+
+[[steps]]
+action = "edit_line"
+file = "src/defs.cr"
+line = 20
+text = "class CacheSettings < MiniWeb::Conf::Settings; namespace :cache; property ttl = 60; end"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 12
+text = "    t_out = config.plugin.timeout_ms; c_ttl = config.cache.ttl"
+
+[[steps]]
+action = "hover"
+name = "unsaved setting property hover timeout_ms"
+file = "src/app.cr"
+line = 12
+needle = "t_out"
+expect_type = "Int32"
+
+[[steps]]
+action = "hover"
+name = "unsaved brand-new namespace :cache hover ttl"
+file = "src/app.cr"
+line = 12
+needle = "c_ttl"
+expect_type = "Int32"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 12
+text = "    config.cache."
+
+[[steps]]
+action = "completion"
+name = "mid-typing unsaved config.cache. completes ttl (file uncompilable)"
+file = "src/app.cr"
+line = 12
+col = 17
+expect_includes = ["ttl"]
+
+# --- 4. Unsaved model `field :digest_enabled, :bool` while line 12 is STILL broken/uncompilable ---
+[[steps]]
+action = "edit_line"
+file = "src/defs.cr"
+line = 24
+text = "  field :digest_enabled, :bool"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 15
+text = "  digest_on = rec.digest_enabled?"
+
+[[steps]]
+action = "hover"
+name = "unsaved model field hover digest_on while buffer has broken syntax above"
+file = "src/app.cr"
+line = 15
+needle = "digest_on"
+expect_type = "Bool"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 16
+text = "  rec."
+
+[[steps]]
+action = "completion"
+name = "mid-typing rec. completes unsaved digest_enabled? while uncompilable"
+file = "src/app.cr"
+line = 16
+col = 6
+expect_includes = ["digest_enabled?", "channel_id"]
