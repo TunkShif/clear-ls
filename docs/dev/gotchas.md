@@ -253,7 +253,31 @@ changing it. Grammar quirks are in
   contexts) instead of allocating ad-hoc `Syntax::Parser.new` or ephemeral
   `@parser` ivars, and use `Syntax::Parser.with_tree` / `.with_ranges` (or
   explicit `#dispose`) for every non-escaping transient tree. For `@[...]`
-  annotation reflection, use `Syntax::AnnotationCache.get`.
+  annotation reflection, use `Syntax::AnnotationCache.get`. Inside
+  `DefMapBuilder`, always collect pinned tree `object_id`s from committed
+  `DefMap#constant_values` (`Macros.collect_node_trees`) before disposing
+  transient expansion or `parse_ranges` trees so `NodeV`s stored in constant
+  containers never dangle.
+- **Cooperative `DefMapBuilder#build` yielding vs `ItemTree` mutation (#62).**
+  `Index#update_with_changes` mutates `ItemTree`s in place (`ItemTree#move_to`
+  and `DefMapBuilder.apply_tree_splice`), `make_builder` closures read/write
+  unsynchronized `Index` state, and `Macros.guard_container` uses
+  unsynchronized `@@walk_depth` / `@@walk_seen`. Keep `DefMapBuilder#build` on
+  the cooperative LSP thread (yielding via `on_yield` → `LSP::Job.checkpoint` /
+  `Cooperative.checkpoint_now` only at statement/expansion boundaries, never
+  inside `guard_container`), guard concurrent builds of one `View` with
+  `View#building`, and bump `Index#@tree_generation` on every edit/invalidation
+  so paused builds discard partial state instead of reading shifted trees.
+- **Selective `DefMap` cache invalidation.** `DefMap#declare_namespace` and
+  `#add_include` skip full `@ancestors_cache`/`@path_cache`/`@subtypes_index`
+  clears for unreferenced leaf types, but MUST still clear when an implicit
+  intermediate namespace (`class A::B` before `class A`) receives its first
+  real declaration (upgrading `Module` → `Class`/`Struct`/`Enum` adds an
+  implicit superclass), when any newly created type's name matches a recorded
+  reference or cached path segment, or when a leaf `add_include` matches a
+  cached path segment (`Leaf::Nested`) or lookup scope. `add_extend` affects
+  only metaclass lookups and does not invalidate `@ancestors_cache`,
+  `@path_cache`, or `@subtypes_index`.
 - `String#hash` / `Object#hash` are seeded per process: never persist
   them or compare them across processes (Phase 11 cache, compiler fact
   digests). Use `ClearLS::StableHash`.

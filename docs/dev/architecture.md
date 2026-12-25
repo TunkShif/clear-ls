@@ -339,7 +339,10 @@ big tables via `truncated_value`.
 - `lsp/warmup.cr`: after indexing, a fiber infers workspace project and
   grouped spec views (`Index#warmup_files`, excluding loose scripts) while
   the server is idle (300 ms without messages, no job), reading closed files
-  transiently and restarting on declaration changes. Each body runs in
+  transiently and restarting on declaration changes. Cold view `DefMap`
+  builds triggered by warm-up arm a `Cooperative` yield hook
+  (`Cooperative.checkpoint_now`) so interactive requests are never blocked
+  behind large spec-view builds. Each body runs in
   100 ms `Cooperative` slices (`MAX_SLICES = 200`, aborting and resuming from
   cached summaries so interactive requests never freeze). Complete files set
   `mark_call_facts_complete` only when all bodies fit; `Typing#call_facts`
@@ -435,13 +438,25 @@ big tables via `truncated_value`.
   `Statement`, `CondIf`, `Begin`), and explicit statement `order : UInt32`.
   `DefMapBuilder` runs a single-pass program-order DFS walk (`prelude` →
   view roots → `require` at statement order), building `DefMap`
-  incrementally and expanding declaration macro calls, inline declaration
+  incrementally (with selective hierarchy/path cache invalidation, incremental
+  `@subtypes_index` updates, and cached single-annotation digests) and
+  expanding declaration macro calls, inline declaration
   macros, and Crystal hooks (`inherited`, `included`, `extended`,
   `method_added`, FIFO `finished`) via `Macros::Expander` +
   `DeclHost`/`DeclTypeRef`/`UnionTypeRef` over the partial `DefMap` (with
   `DeclTypeExpr` parsing unions, nilables, pointers, metaclasses, aliases, and
-  instantiated fixed-arity generics, `HostRead` dependency logging, and
-  depth/step/output budgets). Mutated compile-time
+  instantiated fixed-arity generics, deduplicated `HostRead` dependency
+  logging, and depth/step/output budgets). Expansion fragments lower with
+  `skip_dynamic_fallback: true` and lazily lower a dynamic `{% if %}` /
+  `{% begin %}` node via `Items::Lower.lower_inline_fallback` only if
+  expansion fails; transient expansion and `parse_ranges` CSTs are
+  deterministically disposed on exit unless seeded into `ExpansionStore` or
+  pinned by a `NodeV` committed to `DefMap#constant_values`
+  (`Macros.collect_node_trees`). Inside background jobs and warm-up,
+  `DefMapBuilder#build` yields cooperatively every ~5 ms via `on_yield`
+  (`Index#on_build_yield` → `LSP::Job.checkpoint` /
+  `Cooperative.checkpoint_now`), with single-flight per-`View` waiting and
+  `@tree_generation` retry/discard if edits arrive mid-build. Mutated compile-time
   constant containers (`ArrV`, `HashV`, `NTupV`, `TupV`) are staged per
   expansion on `DeclHost` and committed atomically on success to
   `DefMap#constant_values` keyed by `{declaring_type_id, name}`, with
