@@ -3,7 +3,8 @@
 ## Setup
 
 Crystal 1.22 (1.21.0 crashed at startup), a C compiler, `git`, `make`;
-Neovim ≥ 0.11 and Python 3 for the checks in `tools/`. Linux and macOS
+Neovim ≥ 0.11 and Python ≥ 3.14 (tested on 3.15) for the checks in
+`tools/`. Linux and macOS
 (Homebrew Crystal) both work with the same commands; the `tree-sitter`
 CLI for `make grammar-check` is `brew install tree-sitter-cli` there.
 
@@ -30,7 +31,7 @@ tools/external.sh             # Marten for soak.py / sweep.py
 crystal --version             # 1.22.x
 make && make spec             # all green
 make verify-static
-make release && make nvim-check
+make release && make lsp-check && make nvim-check
 python3 tools/warm.py         # warm-start criteria on Marten
 bin/clear-ls settings-doc > docs/settings.md   # after changing settings.cr
 ```
@@ -55,9 +56,12 @@ Every change starts from a [GitHub issue](https://github.com/TunkShif/clear-ls/i
    finishing commit `Fixes #N`). Run `make format` before committing;
    `make format-check` passes on every commit
    ([Formatting](#formatting)).
-4. **Verify in a real client** before closing: `make spec`, `make
-   nvim-check`, plus a new check under `tools/nvim/` for user-visible
-   behaviour.
+4. **Verify end to end** before closing: `make spec`, `make lsp-check`,
+   and `make nvim-check`. Add a new assertion case under
+   `tools/lsp_suite/` for user-visible LSP semantics/features (or under
+   `tools/nvim/` only when the behaviour depends on real Neovim client
+   APIs such as completion/snippet insertion, `apply_workspace_edit`,
+   insert-mode autotrigger, or `LspProgress`).
 5. **Bump the version** with the change that needs it
    ([Versions](#versions)).
 6. **After the change:** update `docs/features.md` and the README
@@ -108,6 +112,16 @@ While pre-1.0, `0.<minor>.<patch>`:
 - Bumping the cache `SCHEMA` (format change) also bumps the patch.
 
 ## Tests
+
+Where to put a new test (three complementary layers):
+
+| Layer | Command | When to add a test here |
+|---|---|---|
+| **Unit & feature specs** (`spec/`) | `make spec` / `make spec-fast` | Every bug fix or feature: fast in-process white-box specs via `FeatureClient` (fake prelude by default). |
+| **Black-box stdio suite** (`tools/lsp_suite/`) | `make lsp-check` | User-visible LSP features, Crystal semantics against the real stdlib + prelude, protocol behavior, and portable cross-server checks (`clear-ls`, `marmennill`, `microlite`, `crystalline`). |
+| **Headless Neovim E2E** (`tools/nvim/`) | `make nvim-check` | Real-editor client behavior only: `vim.lsp.completion` conversion & `vim.snippet` expansion, `apply_workspace_edit`, insert-mode autotrigger, `LspProgress`, multi-root folder UI, diagnostics reload, or macOS `/var` symlink URI handling. |
+
+Avoid adding pure JSON-RPC `request_sync` hover/definition/completion checks to `tools/nvim/`; put those in `tools/lsp_suite/` so they run faster without Neovim debounce overhead and work across all Crystal LSP profiles.
 
 Layout:
 
@@ -163,7 +177,8 @@ edits) and LineIndex round-trips.
 ## Tools
 
 See [tools/README.md](../../tools/README.md): analysis probes (`make probes`),
-headless Neovim checks (`make nvim-check`), an LSP timing script, and a
+multi-server Python stdio LSP suite (`make lsp-check`), headless Neovim
+real-editor E2E checks (`make nvim-check`), an LSP timing script, and a
 type-regression diff.
 
 **Language parity:** `make bin/probes/type_marks && tools/book_diff.py`

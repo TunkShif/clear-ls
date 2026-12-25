@@ -59,12 +59,13 @@ physical footprint on macOS (`footprint -p`; RSS printed next to it).
 
 ## Crystal LSP suite (`tools/lsp_suite/`)
 
-Multi-server Crystal LSP feature and semantics suite (issue #79) built on the
-generalized stdio client in `tools/lsp_client.py` and the real installed Crystal
-stdlib + prelude. Built-in server profiles live in `tools/lsp_suite/profiles/`
-for `clear-ls`, `marmennill`, `microlite`, and `crystalline` (override binary
-paths with `CLEAR_LS_BIN`, `MARMENNILL_BIN`, `MICROLITE_BIN`, `CRYSTALLINE_BIN`
-or pass a custom JSON profile path).
+Multi-server Crystal LSP feature and semantics suite (issue #79, Python ≥ 3.14)
+built on the generalized stdio client in `tools/lsp_client.py` and the real
+installed Crystal stdlib + prelude. Built-in server profiles live in
+`tools/lsp_suite/profiles/` for `clear-ls`, `marmennill`, `microlite`, and
+`crystalline` (override binary paths with `CLEAR_LS_BIN`, `MARMENNILL_BIN`,
+`MICROLITE_BIN`, `CRYSTALLINE_BIN`, or pass a custom `.toml`/`.json` profile
+path).
 
 ```sh
 make lsp-check                                                     # 17 stdio suites on bin/clear-ls

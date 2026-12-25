@@ -153,7 +153,8 @@ For contributors:
 make            # debug build of bin/clear-ls
 make spec       # run the specs
 make verify-static
-make nvim-check # headless Neovim checks against tools/fixtures/
+make lsp-check  # Python stdio LSP feature suite (tools/lsp_suite/)
+make nvim-check # headless Neovim real-editor E2E checks (tools/nvim/)
 ```
 
 See [docs/dev/development.md](docs/dev/development.md) for the workflow and
