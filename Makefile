@@ -188,7 +188,7 @@ macro-parity: bin/probes/macro_eval_batch bin/probes/macro_book_probe
 
 # Python stdio feature & semantics suite (multi-server, real Crystal stdlib).
 LSP_SUITE_SERVERS ?= clear-ls
-LSP_SUITE_ARGS ?=
+LSP_SUITE_ARGS ?= --exclude-tag tradeoffs
 lsp-check: release
 	python3 tools/lsp_suite/cli.py --server $(LSP_SUITE_SERVERS) $(LSP_SUITE_ARGS)
 

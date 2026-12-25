@@ -55,3 +55,19 @@ end
 
 run_blocks([1, 2])
 run_blocks(["a", "b"])
+
+class ItemRepo
+  def all_items : Array(String)
+    ["a", "b"]
+  end
+end
+
+def run_shorthand_chains(opt_text : String?, opt_repo : ItemRepo?) : Nil
+  span = opt_text.try(&.to_i?).try &.seconds
+  # ^ hover:Time::Span?
+  all = opt_repo.try(&.all_items)
+  # ^ hover:"Array(String)?"
+  _ = {span, all}
+end
+
+run_shorthand_chains("5", ItemRepo.new)

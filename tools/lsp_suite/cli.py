@@ -46,7 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--tag",
         default=None,
-        help="Comma-separated suite tags to include (e.g. portable, clear-ls).",
+        help="Comma-separated suite tags to include (e.g. portable, clear-ls, tradeoffs).",
+    )
+    ap.add_argument(
+        "--exclude-tag",
+        default=None,
+        help="Comma-separated suite tags to exclude (e.g. tradeoffs).",
     )
     ap.add_argument(
         "--track",
@@ -145,11 +150,13 @@ def main(argv: list[str] | None = None) -> int:
 
     suite_filter = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
     tags = [t.strip() for t in args.tag.split(",") if t.strip()] if args.tag else None
+    exclude_tags = [t.strip() for t in args.exclude_tag.split(",") if t.strip()] if args.exclude_tag else None
 
     report = run_all(
         server_names=servers,
         suite_filter=suite_filter,
         tags=tags,
+        exclude_tags=exclude_tags,
         strict_unsure=args.strict,
         track=args.track,
     )

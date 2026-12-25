@@ -171,6 +171,7 @@ def run_all(
     server_names: list[str],
     suite_filter: list[str] | None = None,
     tags: list[str] | None = None,
+    exclude_tags: list[str] | None = None,
     strict_unsure: bool = False,
     track: str = "stdio",
 ) -> dict[str, Any]:
@@ -181,6 +182,9 @@ def run_all(
     if tags:
         wanted_tags = set(tags)
         suites = [s for s in suites if wanted_tags.intersection(s.tags)]
+    if exclude_tags:
+        blocked_tags = set(exclude_tags)
+        suites = [s for s in suites if not blocked_tags.intersection(s.tags)]
 
     server_results: list[dict[str, Any]] = []
     for srv_spec in server_names:

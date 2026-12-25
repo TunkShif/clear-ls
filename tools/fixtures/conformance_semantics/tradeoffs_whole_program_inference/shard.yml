@@ -1,0 +1,5 @@
+name: tradeoffs_whole_program_inference
+version: 0.1.0
+targets:
+  app:
+    main: src/app.cr

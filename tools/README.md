@@ -73,16 +73,29 @@ physical footprint on macOS (`footprint -p`; RSS printed next to it).
 
 ## Crystal LSP suite (`tools/lsp_suite/`)
 
-Multi-server Crystal LSP feature and semantics suite (issue #79, Python ≥ 3.14)
-built on the generalized stdio client in `tools/lsp_client.py` and the real
-installed Crystal stdlib + prelude. Built-in server profiles live in
-`tools/lsp_suite/profiles/` for `clear-ls`, `marmennill`, `microlite`, and
+Multi-server Crystal **semantic analysis** comparison suite (issue #79,
+Python ≥ 3.14) built on the generalized stdio client in `tools/lsp_client.py`
+and the real installed Crystal stdlib + prelude. Built-in server profiles live
+in `tools/lsp_suite/profiles/` for `clear-ls`, `marmennill`, `microlite`, and
 `crystalline` (override binary paths with `CLEAR_LS_BIN`, `MARMENNILL_BIN`,
 `MICROLITE_BIN`, `CRYSTALLINE_BIN`, or pass a custom `.toml`/`.json` profile
 path).
 
+**Goal & scope:** the primary target is evaluating and comparing each server's
+underlying **Crystal semantic analysis ability** — type inference, flow
+narrowing, generic & call-shape polymorphism, macro expansion, cross-file
+resolution, and resilience on unsaved or uncompilable code — using semantic LSP
+requests (`hover`, `definition`, `typeDefinition`, `implementation`,
+`completion`, `signatureHelp`, `inlayHint`, `references`, `rename`,
+`documentSymbol`) as direct observable probes, alongside a lightweight LSP 3.17
+protocol sanity/robustness baseline (`conformance`, `audit_protocol`).
+Non-semantic IDE/editor UX features (code actions / refactorings, formatting
+preferences, snippet ergonomics, custom editor commands) are intentionally kept
+out of cross-server semantic scoring and tested in `spec/` and `tools/nvim/`
+instead.
+
 ```sh
-make lsp-check                                                     # all 24 stdio suites on bin/clear-ls
+make lsp-check                                                     # default stdio suites on bin/clear-ls (excludes tradeoffs)
 python3 tools/lsp_suite/cli.py --server clear-ls,marmennill,microlite,crystalline --tag conformance --matrix
 python3 tools/lsp_suite/cli.py --server clear-ls --track all       # stdio + headless Neovim track
 python3 tools/lsp_suite/cli.py --server clear-ls --audit-root . --seconds 20   # corpus protocol fuzzer
@@ -103,6 +116,7 @@ across all executed servers.
 
 Suite tracks (`--tag`):
 - **`conformance`**: 42-method LSP 3.17 baseline + post-edit unsaved changes (`conformance`), protocol audit (`audit_protocol`: comments/strings/EOF/past-EOL, multibyte & ZWJ-emoji UTF-16 offsets & rename, 7 broken-syntax recovery cases, rapid edits + `$/cancelRequest`), plus 14 declarative Crystal semantic suites (`flow_narrowing`, `dispatch_hierarchy`, `blocks_yielding`, `generics_aliases`, `call_shape_polymorphism`, `macros_unsaved`, `macro_env_query`, `macro_namespace_model`, `macro_unsaved_edits`, `uncompilable_project`, `stdlib_advanced_types`, `lowlevel_c_abi`, `macros_ast_codegen`, `macros_nested_dsl`) written with inline `# ^ ...` annotations (`tools/lsp_suite/annotated.py`) and `.toml` scenario manifests (`tools/lsp_suite/scenarios/`).
+- **`tradeoffs`**: architectural comparison suite (`tradeoffs_whole_program_inference`) covering genuine whole-program single-entry compiler vs. modular static analysis tradeoffs (unannotated parameter inference inside def bodies, concrete generic instantiation vs. declared `T`, abstract supertype narrowing by sole caller, abstract-def `definition` dispatch, and unconstrained generic module parameter completion). Excluded from `make lsp-check` via `--exclude-tag tradeoffs`, included in multi-server comparison runs.
 - **`audit`**: deterministic protocol audit (`audit_protocol`), plus `--audit-root DIR` for multi-server corpus fuzzing over real Crystal projects.
 - **`portable`**: all conformance + audit suites plus the 14 migrated `tools/fixtures/` suites (`smoke`, `calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`, `macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`).
 - **`clear-ls`**: `clear-ls`-specific lifecycle suites (`cache`, `facts`, `factbodies`).

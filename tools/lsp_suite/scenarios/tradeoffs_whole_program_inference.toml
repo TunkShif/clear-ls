@@ -1,0 +1,84 @@
+# Architectural comparison suite (excluded from `make lsp-check` via
+# `--exclude-tag tradeoffs`, included in multi-server benchmark runs).
+# Contains only genuine whole-program single-entry compiler vs. modular
+# per-declaration static analysis tradeoffs.
+# Pattern credit: marmenlind/marmennill-lsp-bench (https://github.com/marmenlind/marmennill-lsp-bench).
+name = "tradeoffs_whole_program_inference"
+fixture = "conformance_semantics/tradeoffs_whole_program_inference"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "tradeoffs"]
+
+# 1. Unannotated def parameters inside body (whole-program vs modular)
+[[steps]]
+action = "hover"
+name = "unannotated param `cfg` inside body -> AppConfig (whole-program)"
+file = "src/app.cr"
+line = 18
+needle = "cfg.host"
+expect_type = "AppConfig"
+
+[[steps]]
+action = "hover"
+name = "unannotated param `buf` inside body -> IO::Memory (whole-program)"
+file = "src/app.cr"
+line = 19
+needle = "buf <<"
+expect_type = "IO::Memory"
+
+# 2. Concrete instantiation vs declared generic `T` inside generic class
+[[steps]]
+action = "hover"
+name = "generic param `resource` inside Pool(T)#checkout -> Connection (concrete instantiation)"
+file = "src/app.cr"
+line = 29
+needle = "resource"
+expect_type = "Connection"
+
+[[steps]]
+action = "type_definition"
+name = "typeDefinition on generic `resource : T` -> Connection"
+file = "src/app.cr"
+line = 29
+needle = "resource"
+expect_file = "src/app.cr"
+expect_line = 12
+
+# 3. Abstract supertype param vs sole concrete caller subtype
+[[steps]]
+action = "hover"
+name = "abstract param `num : Int` narrowed to Int32 by sole caller"
+file = "src/app.cr"
+line = 36
+needle = "num +"
+expect_type = "Int32"
+
+# 4. Abstract def call site navigation (concrete override vs abstract declaration)
+[[steps]]
+action = "definition"
+name = "definition of abstract call `build_label` resolves concrete JsonFactory#build_label"
+file = "src/app.cr"
+line = 44
+needle = "build_label"
+expect_file = "src/app.cr"
+expect_line = 49
+
+# 5. Unconstrained generic module param `Stmt` dot-completion inside `QueryMethods(Stmt)`
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 65
+text = "    build(sql)."
+
+[[steps]]
+action = "completion"
+name = "build(sql). inside QueryMethods(Stmt) completes Statement#scalar (whole-program instantiation)"
+file = "src/app.cr"
+line = 65
+col = 15
+expect_includes = ["scalar"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 65
+text = "    # scratch_stmt"

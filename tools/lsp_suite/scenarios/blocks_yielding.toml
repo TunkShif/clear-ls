@@ -15,3 +15,28 @@ line = 49
 needle = "add"
 shift = 2
 expect_includes = ["add"]
+
+[[steps]]
+action = "definition"
+name = "definition of &.to_i? inside opt_text.try(&.to_i?)"
+file = "src/app.cr"
+line = 66
+needle = "to_i?"
+expect_min_count = 1
+
+[[steps]]
+action = "definition"
+name = "definition of &.seconds chained after .try(&.to_i?)"
+file = "src/app.cr"
+line = 66
+needle = "seconds"
+expect_min_count = 1
+
+[[steps]]
+action = "definition"
+name = "definition of &.all_items inside opt_repo.try(&.all_items)"
+file = "src/app.cr"
+line = 68
+needle = "all_items"
+expect_file = "src/app.cr"
+expect_line = 60
