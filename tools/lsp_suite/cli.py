@@ -16,6 +16,14 @@ from lsp_suite.report import (  # noqa: E402
     format_method_matrix,
     format_terminal_report,
 )
+from lsp_suite.review import (  # noqa: E402
+    export_unsure_jsonl,
+    format_adjudicated_report,
+    import_verdicts_jsonl,
+    load_cache,
+    run_review_cmd,
+    suggest_normalizer_rules,
+)
 from lsp_suite.runner import all_suites, run_all  # noqa: E402
 
 
@@ -65,6 +73,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seconds", type=float, default=20.0, help="Duration in seconds for --audit-root (default: 20).")
     ap.add_argument("--per-file", type=int, default=12, help="Sampled positions per file for --audit-root (default: 12).")
     ap.add_argument("--seed", type=int, default=7, help="RNG seed for --audit-root (default: 7).")
+    ap.add_argument("--review", default=None, metavar="REPORT.json", help="Inspect or adjudicate UNSURE items in a saved JSON report.")
+    ap.add_argument("--adjudications", default=None, metavar="CACHE.json", help="Path to cached AI adjudications JSON.")
+    ap.add_argument("--export-unsure", default=None, metavar="OUT.jsonl", help="Export uncached UNSURE prompts as JSONL (with --review).")
+    ap.add_argument("--import-verdicts", default=None, metavar="IN.jsonl", help="Import `{key, verdict, reason}` JSONL into adjudication cache.")
+    ap.add_argument("--review-cmd", default=None, metavar="CMD", help="Run shell command CMD on stdin prompt for each uncached UNSURE item.")
+    ap.add_argument("--suggest-rules", action="store_true", help="Suggest Stage-1 normalizer rules from cached PASS_AI adjudications.")
     ap.add_argument("--list", action="store_true", help="List available suites and profiles.")
     args = ap.parse_args(argv)
 
@@ -78,6 +92,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.compare:
         print(compare_reports(args.compare[0], args.compare[1]))
+        return 0
+
+    if args.review or args.suggest_rules:
+        cache_path = args.adjudications or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "adjudications.json"
+        )
+        cache = load_cache(cache_path)
+        if args.review:
+            with open(args.review, encoding="utf-8") as f:
+                rep = json.load(f)
+            if args.import_verdicts:
+                n = import_verdicts_jsonl(args.import_verdicts, cache, cache_path, report=rep)
+                print(f"Imported {n} verdict(s) into {cache_path}")
+            if args.review_cmd:
+                n = run_review_cmd(rep, cache, cache_path, args.review_cmd)
+                print(f"Adjudicated {n} uncached UNSURE item(s) via review command")
+            if args.export_unsure:
+                n = export_unsure_jsonl(rep, cache, args.export_unsure)
+                print(f"Exported {n} uncached UNSURE prompt(s) to {args.export_unsure}")
+            print(format_adjudicated_report(rep, cache))
+        if args.suggest_rules:
+            print(suggest_normalizer_rules(cache))
         return 0
 
     servers = [s.strip() for s in args.server.split(",") if s.strip()]
