@@ -1,0 +1,84 @@
+name = "lowlevel_c_abi"
+fixture = "conformance_semantics/lowlevel_c_abi"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 106
+text = "  LibNativeMath."
+
+[[steps]]
+action = "completion"
+name = "LibNativeMath. completes C funs"
+file = "src/app.cr"
+line = 106
+col = 16
+expect_includes = ["hypot", "qsort"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 106
+text = "  LibNativeMath::"
+
+[[steps]]
+action = "completion"
+name = "LibNativeMath:: completes C union and extern struct types"
+file = "src/app.cr"
+line = 106
+col = 17
+expect_includes = ["FloatBits", "WeightedKey"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 106
+text = "  bits."
+
+[[steps]]
+action = "completion"
+name = "bits. completes C union fields"
+file = "src/app.cr"
+line = 106
+col = 7
+expect_includes = ["flt", "raw"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 106
+text = "  packet_bytes."
+
+[[steps]]
+action = "completion"
+name = "packet_bytes. completes Bytes/Slice methods"
+file = "src/app.cr"
+line = 106
+col = 15
+expect_includes = ["size", "hexstring"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 106
+text = "  ring."
+
+[[steps]]
+action = "completion"
+name = "ring. completes generic RingBuf methods"
+file = "src/app.cr"
+line = 106
+col = 7
+expect_includes = ["push", "shift?", "size"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 106
+text = "  # scratch_completion"

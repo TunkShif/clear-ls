@@ -64,6 +64,8 @@ class TestTypesNorm(unittest.TestCase):
         self.assertEqual(normalize_crystal_type("Int32 | String"), normalize_crystal_type("String | Int32"))
         self.assertEqual(normalize_crystal_type("::Array(::String?)"), "Array(Nil | String)")
         self.assertEqual(normalize_crystal_type("{Int32, String}"), "Tuple(Int32, String)")
+        self.assertEqual(normalize_crystal_type("Bytes"), "Slice(UInt8)")
+        self.assertEqual(normalize_crystal_type("::Bytes?"), "Nil | Slice(UInt8)")
         self.assertEqual(
             normalize_crystal_type("NamedTuple(a: Int32?, b: ::String)"),
             "NamedTuple(a: Int32 | Nil, b: String)",
@@ -88,6 +90,7 @@ class TestTypesNorm(unittest.TestCase):
         self.assertEqual(normalize_completion_label("name ="), "name=")
         self.assertEqual(normalize_completion_label("div { … }"), "div")
         self.assertEqual(normalize_completion_label("red?"), "red?")
+        self.assertEqual(normalize_completion_label("LibNativeMath::FloatBits"), "FloatBits")
 
 
 class TestProfiles(unittest.TestCase):

@@ -81,6 +81,10 @@ def normalize_crystal_type(type_str: str) -> str:
     if s.startswith("::"):
         s = s[2:]
 
+    # Stdlib prelude alias: `Bytes` == `Slice(UInt8)`.
+    if s == "Bytes":
+        return "Slice(UInt8)"
+
     # Tuple literal `{A, B}` -> `Tuple(A, B)`.
     if s.startswith("{") and s.endswith("}") and "=>" not in s:
         inner = s[1:-1].strip()
@@ -221,4 +225,7 @@ def normalize_completion_label(label: str) -> str:
     m = re.match(r"^(@?[a-zA-Z_][a-zA-Z0-9_?!]*=?)(?:\s*\(|\s*\{)", s)
     if m:
         return m.group(1)
+    # Strip namespace prefix on qualified constant/type completions (`Lib::Foo` -> `Foo`).
+    if re.match(r"^(?:::)?[A-Z][a-zA-Z0-9_]*(?:::[A-Z][a-zA-Z0-9_]*)+$", s):
+        return s.rsplit("::", 1)[-1]
     return s
