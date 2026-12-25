@@ -1,0 +1,37 @@
+# Pattern credit: Lucky / Avram (https://luckyframework.org/), neutralized.
+name = "macro_env_query"
+fixture = "conformance_semantics/macro_env_query"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 30
+text = "AppEnv."
+
+[[steps]]
+action = "completion"
+name = "AppEnv. completes module-body development? and dynamic staging?"
+file = "src/app.cr"
+line = 30
+col = 7
+expect_includes = ["development?", "production?", "staging?", "canary?"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 30
+text = "AccountQuery.new."
+
+[[steps]]
+action = "completion"
+name = "AccountQuery.new. completes macro-generated handle and active"
+file = "src/app.cr"
+line = 30
+col = 17
+expect_includes = ["handle", "active", "any?"]

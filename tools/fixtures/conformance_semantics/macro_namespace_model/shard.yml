@@ -1,0 +1,5 @@
+name: macro_namespace_model
+version: 0.1.0
+targets:
+  app:
+    main: src/app.cr

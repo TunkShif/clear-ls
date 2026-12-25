@@ -1,15 +1,17 @@
-# Minimal reproduction of Marten::Conf::Settings `namespace` macro reopening
-# `::MiniMarten::Conf::GlobalSettings` with a narrower body type, plus
-# Marten::Model Querying/Persistence `included -> extend ClassMethods` and
-# `@type`-based Query::Set({{ @type }}) inference.
-module MiniMarten
+# Minimal, neutralized reproduction of:
+# 1. Settings `namespace` macro reopening root-qualified `GlobalConfig` with a
+#    narrower concrete body type behind an abstract return annotation.
+# 2. Model `included -> extend ClassMethods` with `@type`-based generic QuerySet
+#    and field-generator macros.
+# Pattern credit: Marten web framework (https://martenframework.com/).
+module MiniWeb
   module Conf
-    class GlobalSettings
+    class GlobalConfig
       @@namespaces = [] of String
 
       property debug : Bool = false
 
-      def self.register_settings_namespace(name : String) : Nil
+      def self.register_namespace(name : String) : Nil
         @@namespaces << name
       end
     end
@@ -19,10 +21,10 @@ module MiniMarten
         {% sanitized_ns = ns.is_a?(StringLiteral) || ns.is_a?(SymbolLiteral) ? ns.id : nil %}
         {% if sanitized_ns.is_a?(NilLiteral) %}{% raise "Invalid namespace" %}{% end %}
 
-        MiniMarten::Conf::GlobalSettings.register_settings_namespace({{ sanitized_ns.stringify }})
+        MiniWeb::Conf::GlobalConfig.register_namespace({{ sanitized_ns.stringify }})
 
-        class ::MiniMarten::Conf::GlobalSettings
-          def {{ sanitized_ns }} : ::MiniMarten::Conf::Settings
+        class ::MiniWeb::Conf::GlobalConfig
+          def {{ sanitized_ns }} : ::MiniWeb::Conf::Settings
             @{{ sanitized_ns }} ||= ::{{ @type }}.new
           end
         end
@@ -30,12 +32,12 @@ module MiniMarten
     end
   end
 
-  def self.settings : Conf::GlobalSettings
-    @@settings ||= Conf::GlobalSettings.new
+  def self.config : Conf::GlobalConfig
+    @@config ||= Conf::GlobalConfig.new
   end
 
-  def self.configure(env : Symbol? = nil, & : Conf::GlobalSettings ->) : Nil
-    yield settings
+  def self.configure(env : Symbol? = nil, & : Conf::GlobalConfig ->) : Nil
+    yield config
   end
 
   module DB
@@ -60,7 +62,7 @@ module MiniMarten
     abstract class Model
       module Querying
         macro included
-          extend MiniMarten::DB::Model::Querying::ClassMethods
+          extend MiniWeb::DB::Model::Querying::ClassMethods
         end
 
         module ClassMethods
@@ -69,7 +71,7 @@ module MiniMarten
               {% if @type.abstract? %}
                 raise "abstract"
               {% else %}
-                MiniMarten::DB::Query::Set({{ @type }}).new
+                MiniWeb::DB::Query::Set({{ @type }}).new
               {% end %}
             {% end %}
           end
@@ -94,7 +96,7 @@ module MiniMarten
 
       module Persistence
         macro included
-          extend MiniMarten::DB::Model::Persistence::ClassMethods
+          extend MiniWeb::DB::Model::Persistence::ClassMethods
         end
 
         module ClassMethods
@@ -113,8 +115,8 @@ module MiniMarten
       include Querying
       include Persistence
 
-      macro db_table(name)
-        def self.db_table : String
+      macro table_name(name)
+        def self.table_name : String
           {{ name.id.stringify }}
         end
       end

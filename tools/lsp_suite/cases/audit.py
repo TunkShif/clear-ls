@@ -1,4 +1,7 @@
-"""Deterministic protocol audit suite: comments/strings/EOF, UTF-16, broken syntax, cancel races."""
+"""Deterministic protocol audit suite: comments/strings/EOF, UTF-16, broken syntax, cancel races.
+
+Inspired by marmenlind/marmennill-lsp-bench (https://github.com/marmenlind/marmennill-lsp-bench).
+"""
 from lsp_client import apply_text_edits, extract_workspace_edits, uri_for
 from lsp_suite.assertions import ERROR, FAIL, METHOD_CAPABILITY, PASS, PROTOCOL_FAIL, SuiteSession
 from lsp_suite.audit import POS_AUDIT_METHODS, utf16_col, validate_response_invariants

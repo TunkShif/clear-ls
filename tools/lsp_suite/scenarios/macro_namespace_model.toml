@@ -1,5 +1,6 @@
-name = "framework_marten"
-fixture = "conformance_semantics/framework_marten"
+# Pattern credit: Marten web framework (https://martenframework.com/), neutralized.
+name = "macro_namespace_model"
+fixture = "conformance_semantics/macro_namespace_model"
 entry_file = "src/app.cr"
 tags = ["portable", "conformance", "semantics", "macros"]
 
@@ -15,25 +16,25 @@ text = "  config."
 
 [[steps]]
 action = "completion"
-name = "config. completes namespace-generated dian"
+name = "config. completes namespace-generated plugin"
 file = "src/app.cr"
 line = 14
 col = 9
-expect_includes = ["dian", "debug"]
+expect_includes = ["plugin", "debug"]
 
 [[steps]]
 action = "edit_line"
 file = "src/app.cr"
 line = 14
-text = "  config.dian."
+text = "  config.plugin."
 
 [[steps]]
 action = "completion"
-name = "config.dian. completes Dian::Settings properties"
+name = "config.plugin. completes Plugin::Settings properties"
 file = "src/app.cr"
 line = 14
-col = 14
-expect_includes = ["napcat_http_url", "napcat_token", "steam_api_key"]
+col = 16
+expect_includes = ["endpoint_url", "auth_token", "api_key"]
 
 [[steps]]
 action = "edit_line"
@@ -45,12 +46,12 @@ text = "  # scratch_config"
 action = "edit_line"
 file = "src/app.cr"
 line = 31
-text = "  GroupSetting."
+text = "  ChannelConfig."
 
 [[steps]]
 action = "completion"
-name = "GroupSetting. completes inherited ORM methods get, create, filter, all"
+name = "ChannelConfig. completes inherited model methods get, create, filter, all"
 file = "src/app.cr"
 line = 31
-col = 15
-expect_includes = ["get", "create", "filter", "all", "db_table"]
+col = 16
+expect_includes = ["get", "create", "filter", "all", "table_name"]

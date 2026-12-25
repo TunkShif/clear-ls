@@ -1,4 +1,7 @@
-"""42-method LSP 3.17 baseline conformance suite (baseline + post-edit unsaved changes)."""
+"""42-method LSP 3.17 baseline conformance suite (baseline + post-edit unsaved changes).
+
+Inspired by nobodywasishere/lsp-conformance (https://github.com/nobodywasishere/lsp-conformance).
+"""
 from lsp_client import uri_for
 from lsp_suite.assertions import FAIL, PASS, SuiteSession
 from lsp_suite.runner import SuiteSpec, register_suite

@@ -1,4 +1,4 @@
-name: framework_marten
+name: macro_env_query
 version: 0.1.0
 targets:
   app:
