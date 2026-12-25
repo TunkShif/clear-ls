@@ -1,0 +1,5 @@
+name: framework_lucky_avram
+version: 0.1.0
+targets:
+  app:
+    main: src/start_server.cr

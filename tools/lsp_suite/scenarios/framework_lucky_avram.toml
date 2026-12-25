@@ -1,0 +1,36 @@
+name = "framework_lucky_avram"
+fixture = "conformance_semantics/framework_lucky_avram"
+entry_file = "src/start_server.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "annotated"
+file = "src/start_server.cr"
+
+[[steps]]
+action = "edit_line"
+file = "src/start_server.cr"
+line = 30
+text = "LuckyEnv."
+
+[[steps]]
+action = "completion"
+name = "LuckyEnv. completes built-in development? and dynamic foobaz?"
+file = "src/start_server.cr"
+line = 30
+col = 9
+expect_includes = ["development?", "production?", "foobaz?", "hahaha?"]
+
+[[steps]]
+action = "edit_line"
+file = "src/start_server.cr"
+line = 30
+text = "UserQuery.new."
+
+[[steps]]
+action = "completion"
+name = "UserQuery.new. completes macro-generated email and active"
+file = "src/start_server.cr"
+line = 30
+col = 14
+expect_includes = ["email", "active", "any?"]

@@ -1,0 +1,56 @@
+name = "framework_marten"
+fixture = "conformance_semantics/framework_marten"
+entry_file = "src/app.cr"
+tags = ["portable", "conformance", "semantics", "macros"]
+
+[[steps]]
+action = "annotated"
+file = "src/app.cr"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 14
+text = "  config."
+
+[[steps]]
+action = "completion"
+name = "config. completes namespace-generated dian"
+file = "src/app.cr"
+line = 14
+col = 9
+expect_includes = ["dian", "debug"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 14
+text = "  config.dian."
+
+[[steps]]
+action = "completion"
+name = "config.dian. completes Dian::Settings properties"
+file = "src/app.cr"
+line = 14
+col = 14
+expect_includes = ["napcat_http_url", "napcat_token", "steam_api_key"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 14
+text = "  # scratch_config"
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 31
+text = "  GroupSetting."
+
+[[steps]]
+action = "completion"
+name = "GroupSetting. completes inherited ORM methods get, create, filter, all"
+file = "src/app.cr"
+line = 31
+col = 15
+expect_includes = ["get", "create", "filter", "all", "db_table"]
