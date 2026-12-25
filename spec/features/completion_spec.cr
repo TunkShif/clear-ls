@@ -532,9 +532,11 @@ describe "block completion of mixed-overload methods" do
       block["textEdit"]["newText"].as_s.should start_with "each { |"
       block["detail"].as_s.should start_with "each(&"
       # `each_slice(n, &)` has no block overload callable without an
-      # argument: no variant, no snippet on the plain item.
+      # argument: no variant, no snippet on the plain item, full overload count.
       labels.should_not contain "each_slice { … }"
-      r["items"].as_a.find(&.["label"].==("each_slice")).not_nil!["textEdit"]?.should be_nil
+      each_slice = r["items"].as_a.find(&.["label"].==("each_slice")).not_nil!
+      each_slice["textEdit"]?.should be_nil
+      each_slice["detail"].as_s.should eq "each_slice(n : Int32) : Int32  (+1 overloads)"
       # `map` is block-only: one item, still the old form.
       r["items"].as_a.find(&.["label"].==("map")).not_nil!["textEdit"]["newText"].as_s.should start_with "map { |"
       labels.should_not contain "map { … }"
@@ -543,9 +545,10 @@ describe "block completion of mixed-overload methods" do
       labels = r["items"].as_a.map(&.["label"].as_s)
       labels.should contain "each"
       labels.should contain "each { … }"
-      # After `&.` and before `(`: never a block item.
-      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 20, character: 14}})
+      # After `&.` and before `(`: never a block item, full overload count kept.
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 20, character: 13}})
       r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r["items"].as_a.find(&.["label"].==("each")).not_nil!["detail"].as_s.should contain "(+1 overloads)"
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 19, character: 4}})
       r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
     ensure
@@ -559,6 +562,7 @@ describe "block completion of mixed-overload methods" do
       u = c.open("src/b.cr")
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 18, character: 2}})
       r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r["items"].as_a.find(&.["label"].==("each")).not_nil!["detail"].as_s.should contain "(+1 overloads)"
     ensure
       c.cleanup
     end
@@ -568,6 +572,137 @@ describe "block completion of mixed-overload methods" do
       u = c.open("src/b.cr")
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 18, character: 2}})
       r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r["items"].as_a.find(&.["label"].==("each")).not_nil!["detail"].as_s.should contain "(+1 overloads)"
+    ensure
+      c.cleanup
+    end
+  end
+
+  # #66: bare `self` and `with x yield` completion keeps block snippets and
+  # reports accurate overload counts whether or not a companion item is emitted.
+  it "offers block snippets and accurate overload counts on bare self and `with x yield` calls" do
+    dsl = <<-CR
+      class Page
+        def div(**attributes, &block) : Nil
+          yield
+        end
+
+        def div(**attributes) : Nil
+        end
+
+        def div(attributes : NamedTuple | Hash, &block) : Nil
+          yield
+        end
+
+        def div(attributes : NamedTuple | Hash) : Nil
+        end
+
+        def wrap(&) : Nil
+          yield
+        end
+
+        def render(x : Int32, &) : Nil
+          yield x
+        end
+
+        def render(x : Int32) : Nil
+        end
+
+        def self.build(&) : Nil
+          with new yield
+        end
+
+        def inside_self
+          
+          di()
+        end
+
+        def shadowed
+          div = 1
+          di
+        end
+      end
+
+      Page.build do
+        
+      end
+      CR
+    dsl_files = {"src/p.cr" => dsl}
+
+    # Braces style with snippet + insertTextMode support
+    c = FeatureClient.new(dsl_files, PRELUDE_FILES, text_document_caps: SNIPPET_CAPS)
+    begin
+      u = c.open("src/p.cr")
+      # Bare inside `def inside_self`
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 31, character: 4}})
+      sorted = r["items"].as_a.sort_by(&.["sortText"].as_s)
+      ls = sorted.map(&.["label"].as_s)
+      ls.index!("div { … }").should eq ls.index!("div") + 1
+      div_plain = sorted.find(&.["label"].==("div")).not_nil!
+      div_plain["textEdit"]?.should be_nil
+      div_plain["detail"].as_s.should eq "div(**attributes) : Nil  (+1 overloads)"
+      div_block = sorted.find(&.["label"].==("div { … }")).not_nil!
+      div_block["insertTextFormat"].should eq 2
+      div_block["filterText"].should eq "div"
+      div_block["textEdit"]["newText"].as_s.should eq "div { $0 }"
+      div_block["detail"].as_s.should eq "div(**attributes, &block) : Nil  (+1 overloads)"
+      div_block["insertTextMode"]?.should be_nil
+      wrap = sorted.find(&.["label"].==("wrap")).not_nil!
+      wrap["insertTextFormat"].should eq 2
+      wrap["textEdit"]["newText"].as_s.should eq "wrap { $0 }"
+      ls.should_not contain "wrap { … }"
+      # `render` requires a positional argument on its block overload: no
+      # companion item, and full overload count is preserved.
+      ls.should_not contain "render { … }"
+      render_item = sorted.find(&.["label"].==("render")).not_nil!
+      render_item["textEdit"]?.should be_nil
+      render_item["detail"].as_s.should eq "render(x : Int32) : Nil  (+1 overloads)"
+
+      # Lookahead before `(` suppresses the block variant and restores full count.
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 32, character: 6}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r["items"].as_a.find(&.["label"].==("div")).not_nil!["detail"].as_s.should eq "div(**attributes) : Nil  (+3 overloads)"
+
+      # Local shadowing `div` suppresses both the method and its block variant.
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 37, character: 6}})
+      r["items"].as_a.none? { |i| i["label"].as_s == "div { … }" }.should be_true
+      r["items"].as_a.find(&.["label"].==("div")).not_nil!["kind"].should eq 6
+
+      # Bare inside `Page.build do` (`with new yield`)
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 42, character: 2}})
+      ls = r["items"].as_a.map(&.["label"].as_s)
+      ls.should contain "div"
+      ls.should contain "div { … }"
+      r["items"].as_a.find(&.["label"].==("div { … }")).not_nil!["textEdit"]["newText"].as_s.should eq "div { $0 }"
+      r["items"].as_a.find(&.["label"].==("wrap")).not_nil!["textEdit"]["newText"].as_s.should eq "wrap { $0 }"
+
+      # `blockStyle = "do"`: zero-arg block has no trailing space after `do` and sets adjustIndentation.
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockStyle: "do"}}}})
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 42, character: 2}})
+      div_do = r["items"].as_a.find(&.["label"].==("div { … }")).not_nil!
+      div_do["textEdit"]["newText"].as_s.should eq "div do\n\t$0\nend"
+      div_do["insertTextMode"].should eq 2
+      wrap_do = r["items"].as_a.find(&.["label"].==("wrap")).not_nil!
+      wrap_do["textEdit"]["newText"].as_s.should eq "wrap do\n\t$0\nend"
+      wrap_do["insertTextMode"].should eq 2
+
+      # With `blockSnippets: false`, no companion item and full overload count (`+3`).
+      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockSnippets: false}}}})
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 42, character: 2}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r["items"].as_a.find(&.["label"].==("div")).not_nil!["detail"].as_s.should eq "div(**attributes) : Nil  (+3 overloads)"
+      r["items"].as_a.find(&.["label"].==("wrap")).not_nil!["textEdit"]?.should be_nil
+    ensure
+      c.cleanup
+    end
+
+    # Without snippet support: full overload count is kept.
+    c = FeatureClient.new(dsl_files, PRELUDE_FILES)
+    begin
+      u = c.open("src/p.cr")
+      r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 42, character: 2}})
+      r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
+      r["items"].as_a.find(&.["label"].==("div")).not_nil!["detail"].as_s.should eq "div(**attributes) : Nil  (+3 overloads)"
     ensure
       c.cleanup
     end

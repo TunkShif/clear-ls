@@ -70,4 +70,23 @@ if a and a.edit then
 else
   print("block action: " .. vim.inspect(a))
 end
+-- #66: bare self / `with x yield` block completion (block-only and mixed overloads)
+local base_end = vim.api.nvim_buf_line_count(0)
+vim.api.nvim_buf_set_lines(0, base_end, base_end, false, {
+  "class Page",
+  "  def div(**attrs, &) : Nil; yield; end",
+  "  def div(**attrs) : Nil; end",
+  "  def wrap(&) : Nil; yield; end",
+  "  def self.build(&) : Nil; with new yield; end",
+  "end",
+  "Page.build do",
+  "  ",
+  "end",
+})
+last = base_end + 7
+for _, c in ipairs({
+  { "  wra", "wrap" }, { "  di", "div" }, { "  di", "div { … }" },
+}) do
+  print(("%-18s accept %-10s -> %s"):format(c[1], c[2], vim.inspect(accept(c[1], c[2]))))
+end
 H.finish()

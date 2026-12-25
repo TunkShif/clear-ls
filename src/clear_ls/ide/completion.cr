@@ -49,6 +49,9 @@ module ClearLS::IDE
     # Detail of the `name { … }` item of a mixed method (the block
     # overloads' signatures).
     block_detail : String? = nil,
+    # Detail of the plain item of a mixed method when a companion
+    # `name { … }` item is emitted (the non-block overloads' signatures).
+    plain_detail : String? = nil,
     # Replaces *edit_range* (instead of the word before the cursor) with
     # *insert_text*; for setters and operators, which rewrite `.`.
     edit_range : TextRange? = nil,
@@ -333,20 +336,22 @@ module ClearLS::IDE
         "${#{k + 1}:#{n || fallback[k]? || "x#{k}"}}"
       end
       bar = params.empty? ? "" : "|#{params.join(", ")}| "
-      text = if @options.block_style == "do"
-               "#{i.label} do #{bar.rstrip}\n\t$0\nend"
+      do_style = @options.block_style == "do"
+      text = if do_style
+               bar.empty? ? "#{i.label} do\n\t$0\nend" : "#{i.label} do #{bar.rstrip}\n\t$0\nend"
              else
                "#{i.label} { #{bar}$0 }"
              end
       edit = TextRange.new(start, offset)
       if i.block_only
-        [i.copy_with(insert_text: text, edit_range: edit, filter_text: i.label, snippet: true)]
+        [i.copy_with(insert_text: text, edit_range: edit, filter_text: i.label, snippet: true, adjust_indent: do_style)]
       else
         # `!` sorts the variant right after the plain item (before "_"
         # and letters: `each { … }` before `each_slice`).
-        [i, i.copy_with(label: "#{i.label} { … }", detail: i.block_detail, documentation: Docs.for(@typing.def_map, site),
+        plain = i.plain_detail ? i.copy_with(detail: i.plain_detail) : i
+        [plain, i.copy_with(label: "#{i.label} { … }", detail: i.block_detail, documentation: Docs.for(@typing.def_map, site),
           sort_text: "#{i.sort_text}!", insert_text: text, edit_range: edit,
-          filter_text: i.label, snippet: true)]
+          filter_text: i.label, snippet: true, adjust_indent: do_style)]
       end
     end
 
@@ -473,13 +478,15 @@ module ClearLS::IDE
       items = by_name.map do |name, (sites, depth)|
         blocks, plains = sites.partition { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false }
         block_only = plains.empty?
-        # A mixed method's plain item describes the non-block overloads;
-        # the block ones go on the `name { … }` variant.
+        # A mixed method's plain item lists the non-block signature first.
+        # Its default `detail` counts every overload; `with_block` narrows
+        # it to `plain_detail` only when a companion `name { … }` item is
+        # actually emitted for the block overloads.
         shown = block_only ? sites : plains
         first = shown.first?
         sig = first.try(&.item.signature)
-        detail = sig ? "#{name}#{sig}" : name
-        detail += "  (+#{shown.size - 1} overloads)" if shown.size > 1
+        base_detail = sig ? "#{name}#{sig}" : name
+        detail = sites.size > 1 ? "#{base_detail}  (+#{sites.size - 1} overloads)" : base_detail
         tier = member_tier(name, sites)
         block_site = if block_only
                        sites.first?
@@ -492,6 +499,9 @@ module ClearLS::IDE
                          s.item.signature.try(&.params.none? { |p| p.kind.positional? && p.default.nil? }) || false
                        end
                      end
+        plain_detail = if !block_only && block_site
+                         plains.size > 1 ? "#{base_detail}  (+#{plains.size - 1} overloads)" : base_detail
+                       end
         block_detail = if !block_only && (s = block_site)
                          d = s.item.signature ? "#{name}#{s.item.signature}" : name
                          d += "  (+#{blocks.size - 1} overloads)" if blocks.size > 1
@@ -501,7 +511,7 @@ module ClearLS::IDE
           detail: detail, documentation: first.try { |s| Docs.for(map, s) },
           sort_text: "#{tier}#{depth.to_s.rjust(2, '0')}#{name}", overloads: sites.size,
           nullary: sites.any? { |s| s.item.signature.try(&.params.none? { |p| p.kind.positional? || p.kind.splat? }) || false },
-          block_site: block_site, block_only: block_only, block_detail: block_detail)
+          block_site: block_site, block_only: block_only, block_detail: block_detail, plain_detail: plain_detail)
       end
       if (list = ctors) && !list.empty? && members.all? { |m| table[m].kind.metaclass? }
         items << constructor_item(list)
@@ -736,15 +746,22 @@ module ClearLS::IDE
         state.try(&.tree.dispose)
       end
       unless @typing.table.unknown?(self_t)
+        allow_blocks = @options.snippets && @options.block_snippets && !call_continues_after?(text, offset)
         method_items(self_t, prefix).each do |i|
-          items << CompletionItem.new(i.label, i.kind, i.detail, i.documentation, "1#{i.sort_text}", i.insert_text, i.overloads) if seen.add?(i.label)
+          next unless seen.add?(i.label)
+          item = i.copy_with(sort_text: "1#{i.sort_text}")
+          if allow_blocks
+            with_block(item, start, offset).each { |b| items << b }
+          else
+            items << item
+          end
         end
         # Instance self: bare macro calls still reach the class's
         # macros (the compiler's `Call#lookup_macro`).
         if @typing.table[self_t].kind.named?
           method_items(@typing.table.metaclass(self_t), prefix).each do |i|
             next unless i.kind.macro?
-            items << CompletionItem.new(i.label, i.kind, i.detail, i.documentation, "1#{i.sort_text}", i.insert_text, i.overloads) if seen.add?(i.label)
+            items << i.copy_with(sort_text: "1#{i.sort_text}") if seen.add?(i.label)
           end
         end
       end
