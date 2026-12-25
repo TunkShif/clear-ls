@@ -1,4 +1,4 @@
-# clear-ls side of tools/macro_diff (issue #25): for each macro
+# clear-ls side of tools/macros/diff (issue #25): for each macro
 # call site on stdin, the macro evaluator's expansion and the call's
 # inferred type.
 #

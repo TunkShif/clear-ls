@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static macro API matrix diff: Crystal compiler vs clear-ls.
 
-    tools/macro_parity/api_matrix.py [options]
+    tools/macros/parity/api_matrix.py [options]
 
 Parses the installed Crystal compiler's macro interpreter sources
 (`compiler/crystal/macros/{types,methods}.cr` via `crystal env CRYSTAL_PATH`)
@@ -17,7 +17,7 @@ Compares:
 
 Options:
   --crystal-src DIR   Path to Crystal `src/` (default: detected via `crystal env`)
-  --survey PATH       Optional `tools/macro_survey/out/records.jsonl` for weighting
+  --survey PATH       Optional `tools/macros/survey/out/records.jsonl` for weighting
   --class NAME        Filter method table to one receiver class
   --missing           Print every missing method grouped by class (default: on)
   --all               Print all cells (implemented, unsupported, missing, extra)
@@ -35,13 +35,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 CLEAR_VALUE = ROOT / "src/clear_ls/macros/value.cr"
 CLEAR_INTERP = ROOT / "src/clear_ls/macros/interpreter.cr"
 CLEAR_METHODS = ROOT / "src/clear_ls/macros/methods.cr"
 CLEAR_DECL_HOST = ROOT / "src/clear_ls/semantics/decl_host.cr"
 CLEAR_MACRO_TYPES = ROOT / "src/clear_ls/ide/macro_types.cr"
-DEFAULT_SURVEY = ROOT / "tools/macro_survey/out/records.jsonl"
+DEFAULT_SURVEY = ROOT / "tools/macros/survey/out/records.jsonl"
 
 # Crystal defines `class MetaMacroVar` in methods.cr, registered as `MetaVar` in types.cr.
 CRYSTAL_CLASS_ALIASES = {
@@ -434,7 +434,7 @@ def parse_type_ref_methods(path: Path, class_prefix: str) -> set[str]:
 
 
 def load_survey_weights(path: Path) -> dict[str, int]:
-    """Counts method call names observed in tools/macro_survey/out/records.jsonl."""
+    """Counts method call names observed in tools/macros/survey/out/records.jsonl."""
     counts: dict[str, int] = collections.Counter()
     if not path.is_file():
         return counts

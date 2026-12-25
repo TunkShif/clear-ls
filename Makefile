@@ -61,7 +61,7 @@ export PKG_CONFIG_PATH := $(PC_DIR):$(PKG_CONFIG_PATH)
 SOURCES := $(shell find src -name '*.cr' 2>/dev/null)
 # Formatted with `crystal tool format`. tools/fixtures/ is test input
 # (positions and layout matter) and stays as written.
-FORMAT_PATHS := src spec tools/gen_syntax.cr tools/probes
+FORMAT_PATHS := src spec tools/build/gen_syntax.cr tools/probes
 
 .PHONY: all build release deps spec spec-fast format format-check verify-static grammar-check grammar-check-ext grammar-test grammar-update syntax-gen probes macro-parity lsp-check nvim-check showcase clean distclean
 
@@ -157,7 +157,7 @@ grammar-check: | $(GRAMMAR_DIR)
 	@cd $(GRAMMAR_DIR) && $(TREE_SITTER_CLI) parse -r -q -s --paths $(BUILD)/stdlib-files.txt 2>&1 | \
 	  sed 's|$(STDLIB)/||' | grep -E 'ERROR|MISSING|Total parses' || true
 
-# lib/ (shards) and the external projects of tools/external.sh.
+# lib/ (shards) and the external projects of tools/bench/external.sh.
 EXTERNAL := $(wildcard tools/external/marten/src tools/external/athena/src)
 
 grammar-check-ext: | $(GRAMMAR_DIR)
@@ -170,7 +170,7 @@ grammar-test: | $(GRAMMAR_DIR)
 	@cd $(GRAMMAR_DIR) && $(TREE_SITTER_CLI) test -r 2>&1 | grep -E 'Total parses|✗|failure' || true
 
 syntax-gen: | $(GRAMMAR_DIR)
-	$(CRYSTAL) run tools/gen_syntax.cr -- $(GRAMMAR_DIR)/src/node-types.json src/clear_ls/syntax/kinds.cr
+	$(CRYSTAL) run tools/build/gen_syntax.cr -- $(GRAMMAR_DIR)/src/node-types.json src/clear_ls/syntax/kinds.cr
 
 PROBES := $(patsubst tools/probes/%.cr,bin/probes/%,$(wildcard tools/probes/*.cr))
 
@@ -181,10 +181,10 @@ bin/probes/%: tools/probes/%.cr $(wildcard tools/probes/support/*.cr) $(DEP_FILE
 	$(CRYSTAL) build --release $(CRYSTAL_FLAGS) $< -o $@
 
 macro-parity: bin/probes/macro_eval_batch bin/probes/macro_book_probe
-	python3 tools/macro_parity/api_matrix.py --check tools/macro_parity/baseline_1.22.json
-	python3 tools/macro_parity/method_fuzz.py --random 200
-	python3 tools/macro_parity/ast_roundtrip.py
-	python3 tools/macro_parity/macro_book_diff.py
+	python3 tools/macros/parity/api_matrix.py --check tools/macros/parity/baseline_1.22.json
+	python3 tools/macros/parity/method_fuzz.py --random 200
+	python3 tools/macros/parity/ast_roundtrip.py
+	python3 tools/macros/parity/macro_book_diff.py
 
 # Python stdio feature & semantics suite (multi-server, real Crystal stdlib).
 LSP_SUITE_SERVERS ?= clear-ls

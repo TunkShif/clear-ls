@@ -259,7 +259,7 @@ module ClearLS::Semantics
 
     # TypeNode methods intentionally kept fail-closed at declaration time
     # (they depend on post-semantic instance/class variable inference).
-    # Tracked by `tools/macro_parity/api_matrix.py`.
+    # Tracked by `tools/macros/parity/api_matrix.py`.
     UNSUPPORTED_TYPE_NODE_METHODS = Set{
       "class_vars",
       "has_inner_pointers?",

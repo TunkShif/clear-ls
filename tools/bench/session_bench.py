@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Interactive editor session benchmark for clear-ls memory and latency.
 
-    python3 tools/session_bench.py [--root DIR] [--warmup on|off] [--cache warm|cold|off]
-                                   [--edits N] [--churn N] [--json OUT]
-    python3 tools/session_bench.py --compare BEFORE.json AFTER.json
+    python3 tools/bench/session_bench.py [--root DIR] [--warmup on|off] [--cache warm|cold|off]
+                                         [--edits N] [--churn N] [--json OUT]
+    python3 tools/bench/session_bench.py --compare BEFORE.json AFTER.json
 
 Drives bin/clear-ls (or CLEAR_LS_BIN) through 8 realistic editor phases and
 queries `clearLs/memoryStats` after each phase so OS RSS/footprint, Boehm GC
@@ -20,7 +20,7 @@ import shutil
 import sys
 import tempfile
 import time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lsp_client import Client, percentile, REPO
 
 

@@ -1,7 +1,7 @@
 module ClearLS::Macros
   class Interpreter
     # Methods intentionally kept fail-closed on AST/value receivers (e.g.,
-    # non-deterministic RNG). Tracked by `tools/macro_parity/api_matrix.py`.
+    # non-deterministic RNG). Tracked by `tools/macros/parity/api_matrix.py`.
     UNSUPPORTED_METHODS = {
       "ArrayLiteral" => Set{"shuffle"},
       "TupleLiteral" => Set{"shuffle"},

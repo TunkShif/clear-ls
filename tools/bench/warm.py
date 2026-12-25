@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Warm start and warm-up on a large project.
 
-    tools/external.sh && python3 tools/warm.py
+    tools/bench/external.sh && python3 tools/bench/warm.py
 
 Against tools/external/marten (or SOAK_ROOT) with bin/clear-ls (or
 CLEAR_LS_BIN), using a temp global cache dir and the project's
@@ -17,12 +17,12 @@ import shutil
 import sys
 import tempfile
 import time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lsp_client import Client, pos, REPO
 
 root = os.environ.get("SOAK_ROOT", os.path.join(REPO, "tools/external/marten"))
 if not os.path.isdir(root):
-    sys.exit(f"{root} missing: run tools/external.sh")
+    sys.exit(f"{root} missing: run tools/bench/external.sh")
 cache = tempfile.mkdtemp(prefix="clear-ls-warm-")
 os.environ["CLEAR_LS_CACHE_DIR"] = cache
 shutil.rmtree(os.path.join(root, ".clear-ls"), ignore_errors=True)

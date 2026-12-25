@@ -6,7 +6,7 @@
 #
 # ROOT should be an empty workspace directory so the stdlib prelude is loaded
 # once and each FILE is evaluated in its own isolated per-file DefMap view.
-# Used by tools/macro_parity/macro_book_diff.py.
+# Used by tools/macros/parity/macro_book_diff.py.
 require "json"
 require "../../src/clear_ls"
 

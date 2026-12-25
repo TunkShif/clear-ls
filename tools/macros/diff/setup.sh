@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs the dependencies the corpus shards' specs need, so that
-# tools/macro_diff/run.py can type-check them:
+# tools/macros/diff/run.py can type-check them:
 #
-#   tools/macro_diff/setup.sh [CORPUS_DIR]   (default tools/macro_survey/corpus/)
+#   tools/macros/diff/setup.sh [CORPUS_DIR]   (default tools/macros/survey/corpus/)
 #
 # `shards install` in each shard, one at a time (parallel runs share the
 # shards cache and fail). The Athena components are split from the Athena
@@ -10,7 +10,7 @@
 # component's lib/ at the commit below.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-corpus=$(cd "${1:-"$here/../macro_survey/corpus"}" && pwd)
+corpus=$(cd "${1:-"$here/../survey/corpus"}" && pwd)
 ATHENA_SPEC=d63b969dafbd654dc72cfb798f83d959a6929cd6
 
 for d in "$corpus"/*/; do

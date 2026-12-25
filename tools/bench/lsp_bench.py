@@ -2,14 +2,14 @@
 """Scripted stdio session against bin/clear-ls on this repository: timings
 for semantic tokens, local definition/references/rename and hover.
 
-    python3 tools/lsp_bench.py        (after `make release`)
+    python3 tools/bench/lsp_bench.py  (after `make release`)
 """
 from pathlib import Path
 import json
 import os
 import subprocess
 import time
-root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+root = str(Path(__file__).resolve().parents[2])
 p = subprocess.Popen(["./bin/clear-ls", "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
 nid = [0]
 def send(m):

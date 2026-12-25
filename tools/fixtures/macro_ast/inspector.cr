@@ -1,4 +1,4 @@
-# Shared AST shape inspector macros for tools/macro_parity/ast_roundtrip.py.
+# Shared AST shape inspector macros for tools/macros/parity/ast_roundtrip.py.
 # Both `crystal build --no-codegen` and `bin/probes/macro_eval_batch` run these
 # macros and emit `@CASE\t<id>\t<TAG>\t<payload>` lines for diffing.
 

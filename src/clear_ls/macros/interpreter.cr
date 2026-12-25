@@ -1888,7 +1888,7 @@ module ClearLS::Macros
 
     # Top-level macro methods intentionally kept fail-closed (external I/O,
     # subprocesses, host-target flags, compiler-only type parsing, or debug
-    # inspection). Tracked by `tools/macro_parity/api_matrix.py`.
+    # inspection). Tracked by `tools/macros/parity/api_matrix.py`.
     UNSUPPORTED_TOP_LEVEL = Set{
       "`",
       "debug",

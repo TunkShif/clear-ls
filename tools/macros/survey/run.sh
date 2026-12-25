@@ -2,11 +2,11 @@
 # Runs the macro survey: builds the extractor, lists the corpus files,
 # extracts one JSON record per macro / inline macro code / call, and
 # aggregates them into report.txt. Everything is written to OUT_DIR
-# (default tools/macro_survey/out/, gitignored).
+# (default tools/macros/survey/out/, gitignored).
 #
-#   tools/macro_survey/run.sh [CORPUS_DIR [OUT_DIR]]
+#   tools/macros/survey/run.sh [CORPUS_DIR [OUT_DIR]]
 #
-# CORPUS_DIR defaults to tools/macro_survey/corpus/ (fetch.sh). The
+# CORPUS_DIR defaults to tools/macros/survey/corpus/ (fetch.sh). The
 # stdlib and compiler sources are the last CRYSTAL_PATH entry of the
 # `crystal` on PATH. Groups: `stdlib` (without src/compiler), `compiler`,
 # and one per corpus directory. Nested lib/ directories are left out.

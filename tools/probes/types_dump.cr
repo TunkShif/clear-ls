@@ -1,5 +1,5 @@
 # Every local / block arg as `file:line name type` (`?` = unknown), for
-# regression diffs across commits (see tools/types_diff.py). Def bodies
+# regression diffs across commits (see tools/probes/types_diff.py). Def bodies
 # and, with FILE_BODIES=1, file-level code (scripts, specs).
 #
 #   bin/probes/types_dump ROOT PREFIX > out.txt

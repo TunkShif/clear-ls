@@ -1,4 +1,4 @@
-# Declaration-level DefMap dump for tools/macro_diff/decl_diff.py.
+# Declaration-level DefMap dump for tools/macros/diff/decl_diff.py.
 #
 # Builds the project DefMap with the macro evaluator and without
 # CompilerFacts, then prints one JSON object:

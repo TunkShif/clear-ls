@@ -2,9 +2,9 @@
 # Clones the pinned external projects used by soak.py / sweep.py into
 # tools/external/ (gitignored) and installs their shards.
 #
-#   tools/external.sh            (prints the path of each project)
+#   tools/bench/external.sh      (prints the path of each project)
 set -eu
-repo=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$(dirname "$0")/../.." && pwd)
 dest="$repo/tools/external"
 mkdir -p "$dest"
 

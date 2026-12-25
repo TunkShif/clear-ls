@@ -50,7 +50,7 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
 ## Design decisions
 
 - **Tree-sitter only in `syntax/`.** Everything above uses `Kind`/`Field`
-  enums or HIR. Kinds are generated (`make syntax-gen`, `tools/gen_syntax.cr`)
+  enums or HIR. Kinds are generated (`make syntax-gen`, `tools/build/gen_syntax.cr`)
   from `vendor/tree-sitter-crystal/src/node-types.json`; reserved names get
   a `Node` suffix (`Kind::StringNode`, `Field::ClassNode`).
 - **Two trees.** Declarations (`ItemTree`/`DefMap`) and bodies
@@ -325,7 +325,7 @@ big tables via `truncated_value`.
   (`<pack>.expansions.pack` in `Cache::Store` for stdlib and shard depth-0
   expansions, hydrated lazily into `Index#expansion_cache` on miss and logged
   in `index ready`), and `Cache::BUILD_ID` (`src-<digest of src/>+ts-<grammar>`
-  via `tools/build_id.sh`): see
+  via `tools/build/build_id.sh`): see
   [persistent-cache.md](design/persistent-cache.md).
 - Compiler facts per entry point are pre-filtered by
   `CompilerFacts.filter_source_defs`, merged and `prepare`d on an `Isolated`

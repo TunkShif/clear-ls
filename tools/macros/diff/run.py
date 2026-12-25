@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """clear-ls macro expansions vs the compiler (issue #25).
 
-    tools/macro_diff/run.py [--only PROGRAM,...] [--show N] [OUT_DIR]
+    tools/macros/diff/run.py [--only PROGRAM,...] [--show N] [OUT_DIR]
 
 Takes every macro call in value position from the macro survey (issue #25
-section 4: `records.jsonl` from tools/macro_survey/run.sh, resolved with
+section 4: `records.jsonl` from tools/macros/survey/run.sh, resolved with
 the survey's own approximate rules), then for each call compares
 
   * the expansion: clear-ls's macro evaluator (bin/probes/macro_sites)
-    vs the compiler (tools/macro_diff/compiler_sites, the first-level
+    vs the compiler (tools/macros/diff/compiler_sites, the first-level
     expansion `crystal tool expand` prints). Both texts are parsed and
     printed by the compiler's parser and `__temp_N` is renumbered, so
     layout and comments do not count.
@@ -20,18 +20,18 @@ a program: the compiler itself (stdlib and compiler calls; Linux flags)
 or the spec files of a corpus shard (its `spec/**/*_spec.cr`, after
 `shards install`). Calls the compiler never types are counted apart.
 
-Needs: tools/macro_survey/fetch.sh + run.sh, `shards install` in each
-corpus shard, tools/macro_diff/build.sh, `make bin/probes/macro_sites`.
-Writes OUT_DIR (default tools/macro_diff/out/): `sites-*.jsonl`,
+Needs: tools/macros/survey/fetch.sh + run.sh, `shards install` in each
+corpus shard, tools/macros/diff/build.sh, `make bin/probes/macro_sites`.
+Writes OUT_DIR (default tools/macros/diff/out/): `sites-*.jsonl`,
 `compiler-*.jsonl`, `clear-ls-*.jsonl`, `results-*.jsonl` (one joined
 record per call), `results.jsonl` (all programs) and `report.txt` (also
 printed; covers every program with results, so `--only` refreshes one).
 """
 import argparse, collections, contextlib, io, json, os, re, runpy, subprocess, sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-HERE = os.path.join(ROOT, "tools", "macro_diff")
-SURVEY = os.path.join(ROOT, "tools", "macro_survey")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+HERE = os.path.join(ROOT, "tools", "macros", "diff")
+SURVEY = os.path.join(ROOT, "tools", "macros", "survey")
 CORPUS = os.path.join(SURVEY, "corpus")
 PROBE = os.path.join(ROOT, "bin", "probes", "macro_sites")
 
@@ -65,7 +65,7 @@ def survey_calls():
         if c["nest"] != 0 or not c["expr"]:
             continue
         if "col" not in c:
-            sys.exit("records.jsonl has no `col`: re-run tools/macro_survey/run.sh")
+            sys.exit("records.jsonl has no `col`: re-run tools/macros/survey/run.sh")
         out.append({"path": c["path"], "line": c["line"], "col": c["col"], "group": c["group"],
                     "macro": f"{m['ns'] + '.' if m['ns'] else ''}{m['name']}", "tier": m["tier"],
                     "how": how, "text_name": c["name"]})
@@ -75,7 +75,7 @@ def survey_calls():
 # ---- 2. programs --------------------------------------------------------------
 def crystal_program():
     """The compiler itself: a project whose main requires the compiler,
-    with the compiler's shards (tools/macro_diff/lib) as its lib/."""
+    with the compiler's shards (tools/macros/diff/lib) as its lib/."""
     d = os.path.join(OUT, "work", "crystal")
     os.makedirs(os.path.join(d, "src"), exist_ok=True)
     with open(os.path.join(d, "shard.yml"), "w") as f:

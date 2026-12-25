@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Responsiveness and memory under load on a large project.
 
-    tools/external.sh && python3 tools/soak.py [--specs N] [--searches N]
+    tools/bench/external.sh && python3 tools/bench/soak.py [--specs N] [--searches N]
 
 Against tools/external/marten (or SOAK_ROOT), with bin/clear-ls (or
 CLEAR_LS_BIN). Reports:
@@ -14,7 +14,7 @@ CLEAR_LS_BIN). Reports:
 Prints `EXIT ok|FAIL <criterion>` lines for each budget it checks.
 """
 import argparse, glob, os, sys, threading, time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lsp_client import Client, pos, percentile, REPO
 
 ap = argparse.ArgumentParser()
@@ -23,7 +23,7 @@ ap.add_argument("--searches", type=int, default=10)
 args = ap.parse_args()
 root = os.environ.get("SOAK_ROOT", os.path.join(REPO, "tools/external/marten"))
 if not os.path.isdir(root):
-    sys.exit(f"{root} missing: run tools/external.sh")
+    sys.exit(f"{root} missing: run tools/bench/external.sh")
 
 results = {}
 t0 = time.time()

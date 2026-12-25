@@ -17,8 +17,8 @@ tolerant empty/half-typed collection literals).
 Needs Node and the tree-sitter CLI 0.26.9 (building clear-ls needs
 neither: `src/parser.c` is committed in the grammar repository).
 
-1. `tools/grammar/coverage.sh save` (baseline of failing stdlib and
-   external files; external = `lib/` and `tools/external.sh` projects).
+1. `tools/build/grammar_coverage.sh save` (baseline of failing stdlib and
+   external files; external = `lib/` and `tools/bench/external.sh` projects).
 2. In a clone of the fork (a branch off `origin/main`): edit `grammar.js`
    (or `src/scanner.c`), add a corpus case under `test/corpus/`, then
    `tree-sitter generate` (~35 s) and `tree-sitter test` (all pass);
@@ -34,9 +34,9 @@ neither: `src/parser.c` is committed in the grammar repository).
    commit on the fork, so a fresh clone builds without the local one.
 4. `make syntax-gen`; review the `kinds.cr` diff (a renamed or removed
    `Kind`/`Field` is fixed in clear-ls in the same commit).
-5. `tools/grammar/coverage.sh check`: no file lost (exit 1 otherwise);
+5. `tools/build/grammar_coverage.sh check`: no file lost (exit 1 otherwise);
    `make grammar-test`, `make spec`, and a types dump over repo and
-   stdlib (`tools/types_diff.py`).
+   stdlib (`tools/probes/types_diff.py`).
 6. Bump the patch version (grammar pin, development.md). Item caches
    are keyed by the grammar commit (`BUILD_ID`), so packs rebuild.
 
@@ -47,7 +47,7 @@ Crystal 1.22.2 standard library (`share/crystal/src`, 1646 files, ~9 MB):
 set (`make grammar-check-ext`: `lib/`, Marten, Athena with specs): 2068 of
 2068. Before Phase 19 (upstream `50ca9e6`): 1635 and 2040.
 `make grammar-check` / `grammar-check-ext` re-run these and list failures;
-`tools/grammar/coverage.sh save|check` compares failing files across a
+`tools/build/grammar_coverage.sh save|check` compares failing files across a
 grammar change.
 
 ## Known gaps

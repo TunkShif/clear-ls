@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares two `bin/probes/types_dump` outputs (before, after).
 
-    python3 tools/types_diff.py before.txt after.txt [N]
+    python3 tools/probes/types_diff.py before.txt after.txt [N]
 
 Prints counts of locals that became unknown (regressions), became known
 (improvements), or changed type, and the first N regressions (default 30).

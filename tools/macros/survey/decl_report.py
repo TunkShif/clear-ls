@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Focused declaration-macro baseline report from tools/macro_survey/out/records.jsonl.
+"""Focused declaration-macro baseline report from tools/macros/survey/out/records.jsonl.
 
 Usage:
-  python3 tools/macro_survey/decl_report.py RECORDS [CRYSTAL_SRC] [CORPUS_DIR]
+  python3 tools/macros/survey/decl_report.py RECORDS [CRYSTAL_SRC] [CORPUS_DIR]
 """
 import collections
 import json
@@ -86,7 +86,7 @@ def short_path(p, src=None, corp=None):
     m = re.search(r"/share/crystal/src/(.+)$", p)
     if m:
         return "src/" + m.group(1)
-    m = re.search(r"/tools/macro_survey/corpus/(.+)$", p)
+    m = re.search(r"/tools/macros/survey/corpus/(.+)$", p)
     if m:
         return m.group(1)
     return p

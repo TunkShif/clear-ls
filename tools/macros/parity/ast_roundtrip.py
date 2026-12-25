@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tree-sitter CST <-> Crystal AST converter & emitter round-trip oracle.
 
-    tools/macro_parity/ast_roundtrip.py [options]
+    tools/macros/parity/ast_roundtrip.py [options]
 
 Compares clear-ls's macro CST converter, structural accessors, and `{{ node }}`
 emitter against the installed Crystal compiler (`crystal build --no-codegen`)
@@ -49,11 +49,11 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 FIXTURES_DIR = ROOT / "tools/fixtures/macro_ast"
 INSPECTOR_CR = FIXTURES_DIR / "inspector.cr"
 PROBE = ROOT / "bin/probes/macro_eval_batch"
-DEFAULT_DEVIATIONS = ROOT / "tools/macro_parity/ast_roundtrip_deviations.json"
+DEFAULT_DEVIATIONS = ROOT / "tools/macros/parity/ast_roundtrip_deviations.json"
 
 CASE_RE = re.compile(r"^\s*#\s*CASE:(\S+)")
 

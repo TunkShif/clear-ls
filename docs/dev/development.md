@@ -27,12 +27,12 @@ grammar-update`; grammar workflow in
 
 ```sh
 git log --oneline | head -3
-tools/external.sh             # Marten for soak.py / sweep.py
+tools/bench/external.sh       # Marten for soak.py / sweep.py
 crystal --version             # 1.22.x
 make && make spec             # all green
 make verify-static
 make release && make lsp-check && make nvim-check
-python3 tools/warm.py         # warm-start criteria on Marten
+python3 tools/bench/warm.py   # warm-start criteria on Marten
 bin/clear-ls settings-doc > docs/settings.md   # after changing settings.cr
 ```
 
@@ -81,7 +81,7 @@ Every change starts from a [GitHub issue](https://github.com/TunkShif/clear-ls/i
 Crystal code is formatted with `crystal tool format` (the toolchain's
 formatter, no options). `make format` rewrites, `make format-check`
 fails on any unformatted file; it covers `src/`, `spec/`,
-`tools/gen_syntax.cr` and `tools/probes/` (`FORMAT_PATHS` in the
+`tools/build/gen_syntax.cr` and `tools/probes/` (`FORMAT_PATHS` in the
 Makefile). Generated `kinds.cr` comes out formatted. Not formatted:
 `tools/fixtures/` (editor test inputs whose lines and columns the
 checks depend on) and `tools/external/` (third-party code).
@@ -181,7 +181,7 @@ multi-server Python stdio LSP suite (`make lsp-check`), headless Neovim
 real-editor E2E checks (`make nvim-check`), an LSP timing script, and a
 type-regression diff.
 
-**Language parity:** `make bin/probes/type_marks && tools/book_diff.py`
+**Language parity:** `make bin/probes/type_marks && tools/probes/book_diff.py`
 compares clear-ls with the compiler on the book fixtures; it prints
 nothing but per-file counts when there is no mismatch. Run it next to the
 regression diff below when changing inference.
@@ -189,14 +189,14 @@ regression diff below when changing inference.
 **Inference regression workflow** (it caught most bugs). Build
 `types_dump` at the old commit in a separate `git worktree`, never with
 `git checkout REV -- src`. Dump the repo and the stdlib before and after
-the change, then run `tools/types_diff.py`. A local that goes from known
+the change, then run `tools/probes/types_diff.py`. A local that goes from known
 to unknown is a regression.
 
-**Large-project checks** (Phase 10): `tools/external.sh` once, then
-`python3 tools/soak.py` (prints `EXIT ok/FAIL` per criterion) and
-`python3 tools/sweep.py` (exit 1 on internal errors or timeouts). Run them
+**Large-project checks** (Phase 10): `tools/bench/external.sh` once, then
+`python3 tools/bench/soak.py` (prints `EXIT ok/FAIL` per criterion) and
+`python3 tools/bench/sweep.py` (exit 1 on internal errors or timeouts). Run them
 after changes to views, jobs, the reference search, or caches, and
-`python3 tools/warm.py` (Phase 11 criteria) after changes to the cache,
+`python3 tools/bench/warm.py` (Phase 11 criteria) after changes to the cache,
 indexing, or warm-up.
 
 ## Ad-hoc scripts
@@ -219,7 +219,7 @@ paths. Per-phase numbers from earlier work are in
 
 | What | Value |
 |---|---|
-| Startup index | cold 0.4–0.63 s (≈490 files: prelude closure + shards + workspace); warm from the cache: Marten 0.21–0.24 s to the first answer (`tools/warm.py`, Phase 15) |
+| Startup index | cold 0.4–0.63 s (≈490 files: prelude closure + shards + workspace); warm from the cache: Marten 0.21–0.24 s to the first answer (`tools/bench/warm.py`, Phase 15) |
 | Stdlib | 1646 files parse in 2.3 s single-thread; items 0.35 s; 15k defs to HIR 0.33 s |
 | Inference coverage (`coverage`) | ~94% this repo, ~72% stdlib; repo defs 0.75 s cold, stdlib sample 3.4 s; worst stdlib def ~70 ms cold |
 | Completion / hover | 1–3 ms / 0.1–0.3 ms warm; semantic tokens ~4 ms on a 520-line file |
@@ -228,10 +228,10 @@ paths. Per-phase numbers from earlier work are in
 | Grammar (`make grammar-check`, `grammar-check-ext`) | 1645/1646 stdlib files parse cleanly (Phase 19; 1635 before); external set (`lib/`, Marten, Athena) 2068/2068 |
 | Spec suite (`make spec`) | 502 examples, ~1.7–2 min (Phase 13 case fixtures run the real compiler, the stdlib require round trip) |
 | Block form round trip (full stdlib) | 5195 blocks: 5109 convert, 86 refused, ~4 min with `BLOCK_FILES=9999 BLOCKS_PER_FILE=9999` |
-| Book parity (`tools/book_diff.py`) | 565 markers: 540 match, 25 accepted, 0 mismatches |
-| Marten soak (`tools/soak.py`) | index 0.82–0.90 s cold (`CLEAR_LS_ARGS=--no-cache`) / ~130 MB RSS; 100 specs + 10 searches 234–261 MB; hover p99 during a search 38–80 ms |
-| Marten warm-up (`tools/warm.py`) | ~7.5 s idle, RSS 300–318 MB; first references after it 88 ms (cold 1.3 s, warm 36–44 ms) |
-| Marten sweep (`tools/sweep.py`, 120 s) | 64,696 requests, 0 errors, 1 answer over 300 ms (hover at `template/tag/super.cr:23`, 0.6–0.9 s) |
+| Book parity (`tools/probes/book_diff.py`) | 565 markers: 540 match, 25 accepted, 0 mismatches |
+| Marten soak (`tools/bench/soak.py`) | index 0.82–0.90 s cold (`CLEAR_LS_ARGS=--no-cache`) / ~130 MB RSS; 100 specs + 10 searches 234–261 MB; hover p99 during a search 38–80 ms |
+| Marten warm-up (`tools/bench/warm.py`) | ~7.5 s idle, RSS 300–318 MB; first references after it 88 ms (cold 1.3 s, warm 36–44 ms) |
+| Marten sweep (`tools/bench/sweep.py`, 120 s) | 64,696 requests, 0 errors, 1 answer over 300 ms (hover at `template/tag/super.cr:23`, 0.6–0.9 s) |
 | Startup probe, Marten (`bin/probes/startup`) | load median ~780 ms uncached (700–920), 390–800 ms from the global cache; `detect` 17–44 ms (Phase 15: both commands at once) |
 
 The numbers above are Linux (AMD EPYC 7K62, 16 cores / 32 threads).

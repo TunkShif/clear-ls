@@ -3,8 +3,8 @@
 # MISSING) in the stdlib (`make grammar-check`) and in lib/ +
 # tools/external (`make grammar-check-ext`), as sorted lists.
 #
-#   tools/grammar/coverage.sh save    write the baseline (build/grammar-baseline-*.txt)
-#   tools/grammar/coverage.sh check   compare with the baseline; exit 1 if a file was lost
+#   tools/build/grammar_coverage.sh save    write the baseline (build/grammar-baseline-*.txt)
+#   tools/build/grammar_coverage.sh check   compare with the baseline; exit 1 if a file was lost
 #
 # Run `save` on the old GRAMMAR_REV, bump it (`make grammar-update`),
 # then `check`.

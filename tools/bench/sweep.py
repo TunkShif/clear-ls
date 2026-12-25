@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random-position request sweep: internal errors, timeouts, slow answers.
 
-    tools/external.sh && python3 tools/sweep.py [--seconds S] [--per-file N]
+    tools/bench/external.sh && python3 tools/bench/sweep.py [--seconds S] [--per-file N]
 
 Opens files of tools/external/marten/src (or SWEEP_ROOT) in a random but
 seeded order and sends hover, definition, completion, signature help,
@@ -13,7 +13,7 @@ internal error or timeout.
 """
 import argparse, glob, json, os, random, re, sys, time
 from collections import Counter
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lsp_client import Client, percentile, REPO
 
 ap = argparse.ArgumentParser()
@@ -26,7 +26,7 @@ ap.add_argument("--json", default=None, help="write JSON summary report to PATH"
 args = ap.parse_args()
 root = os.path.abspath(args.root)
 if not os.path.isdir(root):
-    sys.exit(f"{root} missing: run tools/external.sh")
+    sys.exit(f"{root} missing: run tools/bench/external.sh")
 
 METHODS = ["hover", "definition", "completion", "signatureHelp", "documentHighlight",
            "prepareRename", "implementation", "prepareCallHierarchy"]

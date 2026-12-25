@@ -1,5 +1,5 @@
-# Compiler side of tools/macro_diff (issue #25). Linked with the
-# compiler itself; build with `tools/macro_diff/build.sh`.
+# Compiler side of tools/macros/diff (issue #25). Linked with the
+# compiler itself; build with `tools/macros/diff/build.sh`.
 #
 #   compiler_sites sites ENTRY.cr... < sites.jsonl
 #     Type-checks the program of the ENTRY files once (like

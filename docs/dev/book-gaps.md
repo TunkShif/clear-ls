@@ -23,7 +23,7 @@ phase:
 
 ```sh
 make bin/probes/type_marks
-tools/book_diff.py [FILE...]
+tools/probes/book_diff.py [FILE...]
 ```
 
 `tools/fixtures/book/src/*.cr` are the book's examples with `__t(expr)`

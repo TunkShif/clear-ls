@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compiler vs clear-ls types of `__t(expr)` markers in tools/fixtures/book.
 
-    tools/book_diff.py [FILE...]     (default: every fixture except h.cr)
+    tools/probes/book_diff.py [FILE...]     (default: every fixture except h.cr)
 
 Needs `make bin/probes/type_marks`. Prints only disagreements, then a
 per-file match count. The compiler may print several types for one line
@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = str(Path(__file__).resolve().parents[2])
 FIX = os.path.join(ROOT, "tools", "fixtures", "book")
 PROBE = os.path.join(ROOT, "bin", "probes", "type_marks")
 

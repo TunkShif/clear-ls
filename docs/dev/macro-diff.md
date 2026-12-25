@@ -8,12 +8,12 @@ with this file.
 ## What is compared
 
 The input is every macro call in value position that the macro survey
-finds (issue #25 §4, `tools/macro_survey/`): 2,380 calls in the stdlib,
+finds (issue #25 §4, `tools/macros/survey/`): 2,380 calls in the stdlib,
 the compiler and 27 pinned shards. For each call:
 
 - **Expansion**: the clear-ls evaluator's text (`bin/probes/macro_sites`)
   vs the compiler's first-level expansion of the same call. The compiler
-  side is `tools/macro_diff/compiler_sites.cr`, a program linked with the
+  side is `tools/macros/diff/compiler_sites.cr`, a program linked with the
   compiler. Both texts are parsed and printed by the compiler's parser,
   and `__temp_N` names are renumbered, so layout and comments do not
   count.
@@ -28,11 +28,11 @@ flags), or the specs of its shard (`spec/**/*_spec.cr`).
 ## How to run it again
 
 ```sh
-tools/macro_survey/fetch.sh && tools/macro_survey/run.sh
-tools/macro_diff/setup.sh          # shards install per shard, athena-spec
-tools/macro_diff/build.sh          # release ~10 min; RELEASE=0 ~1 min
+tools/macros/survey/fetch.sh && tools/macros/survey/run.sh
+tools/macros/diff/setup.sh         # shards install per shard, athena-spec
+tools/macros/diff/build.sh         # release ~10 min; RELEASE=0 ~1 min
 make bin/probes/macro_sites
-tools/macro_diff/run.py            # ~5 min; writes tools/macro_diff/out/report.txt
+tools/macros/diff/run.py           # ~5 min; writes tools/macros/diff/out/report.txt
 ```
 
 `run.py --only PROGRAM` runs one program again. The report still

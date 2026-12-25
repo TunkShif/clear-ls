@@ -28,7 +28,7 @@ module ClearLS::Cache
   # Set at compile time: the git commit of the source plus a digest of
   # uncommitted changes to `src/` (empty for a clean tree), and the
   # grammar commit. A work-in-progress build never reads packs of another.
-  BUILD_ID = {{ `sh #{__DIR__}/../../../tools/build_id.sh`.chomp.stringify }}
+  BUILD_ID = {{ `sh #{__DIR__}/../../../tools/build/build_id.sh`.chomp.stringify }}
 
   enum PackKind : UInt8
     Stdlib

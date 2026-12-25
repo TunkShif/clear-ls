@@ -1,9 +1,9 @@
 #!/bin/sh
 # Clones the pinned shards of the macro survey into CORPUS_DIR (default
-# tools/macro_survey/corpus/, gitignored), one directory per repository
+# tools/macros/survey/corpus/, gitignored), one directory per repository
 # named "owner--repo". Prints CORPUS_DIR.
 #
-#   tools/macro_survey/fetch.sh [CORPUS_DIR]
+#   tools/macros/survey/fetch.sh [CORPUS_DIR]
 #
 # SHARDS_CACHE_PATH: the shards cache to clone from (default
 # ~/.cache/shards).

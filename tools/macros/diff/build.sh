@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds compiler_sites (links the compiler; installs the compiler's
-# shards into tools/macro_diff/lib/ first). RELEASE=0: debug build
+# shards into tools/macros/diff/lib/ first). RELEASE=0: debug build
 # (~1 min instead of several, but type-checks several times slower).
 #
-#   tools/macro_diff/build.sh [OUT]       (default tools/macro_diff/out/compiler_sites)
+#   tools/macros/diff/build.sh [OUT]       (default tools/macros/diff/out/compiler_sites)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-"$here/out/compiler_sites"}
