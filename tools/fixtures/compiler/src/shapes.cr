@@ -19,3 +19,22 @@ class Square
     @label.size * width
   end
 end
+
+macro define_fsm(name, transitions)
+  class {{name.id}}
+    enum State
+      {% for pair in transitions %}
+        {{pair[0].id.camelcase}}
+        {{pair[2].id.camelcase}}
+      {% end %}
+    end
+
+    {% for pair in transitions %}
+      def {{pair[1].id}}! : State
+        State::{{pair[2].id.camelcase}}
+      end
+    {% end %}
+  end
+end
+
+define_fsm(StepJob, [{:idle, :run, :done}])

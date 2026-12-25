@@ -53,6 +53,7 @@ local SNIPPET, FILE = 15, 17
 for _, c in ipairs({
   { "do-end snippet", {}, "each_pair d", {}, "do", SNIPPET, "each_pair do |x, y| / \t / end" },
   { "exhaustive enum case", { "def t(v : Int32 | String | Nil, c : Color)", "  case c" }, "  i", { "  end", "end" }, "in … (2 missing)", nil, "in .red?" },
+  { "no exhaustive case for @[Flags] enum", { "def f(p : Perm)", "  case p" }, "  i", { "  end", "end" }, "in … (3 missing)", nil, "(no in …" },
   { "exhaustive union case", { "def t(v : Int32 | String | Nil)", "  case v" }, "  i", { "  end", "end" }, "in … (3 missing)", nil, "in Int32" },
   { "class def snippet", {}, "cla", {}, "class", SNIPPET, "class Name / \t / end" },
   { "no class snippet inside if", { "if true" }, "  cla", { "end" }, "class", SNIPPET, "(no class;" },

@@ -21,6 +21,10 @@ end
 H.check_contains("explicit @[JSON::", ask("@[JSON::"), "Field", "textDocument/completion")
 H.check_contains('explicit @[Link("m", pk', ask('@[Link("m", pk'), "pkg_config:", "textDocument/completion")
 H.check_contains("explicit @[JSON::Field(ke", ask("@[JSON::Field(ke"), "key:", "textDocument/completion")
+H.check_contains("explicit @[YAML::", ask("@[YAML::"), "Field", "textDocument/completion")
+H.check_contains("explicit @[YAML::Field(ke", ask("@[YAML::Field(ke"), "key:", "textDocument/completion")
+H.check_contains("explicit @[Fl", ask("@[Fl"), "Flags", "textDocument/completion")
+H.check_contains("explicit @[FieldT", ask("@[FieldT"), "FieldTag", "textDocument/completion")
 vim.api.nvim_buf_set_lines(0, last - 1, last, false, { "x = 1" })
 vim.wait(400)
 
@@ -28,11 +32,14 @@ H.check_contains("hover Raises", H.hover(4, 4), "Raises", "textDocument/hover")
 H.check_contains('hover "m" positional arg', H.hover(2, 7), "lib : String", "textDocument/hover")
 H.check_contains("hover ldflags", H.hover(2, 13), "ldflags", "textDocument/hover")
 H.check_contains("hover emit_null", H.hover(11, 30), "emit_null", "textDocument/hover")
+H.check_contains("hover Flags", H.hover(20, 3), "Flags", "textDocument/hover")
+H.check_contains("hover custom FieldTag", H.hover(30, 5), "FieldTag", "textDocument/hover")
 
 -- Real insert-mode typing tests InsertCharPre + autotrigger.
 local cases = {
   { "@[", function(n) return n >= 10 end, "autotrigger @[ opens annotations" },
   { "@[JSON::", function(n, ls) return n >= 2 and ls:find("Field", 1, true) ~= nil end, "autotrigger @[JSON:: opens JSON attrs" },
+  { "@[YAML::", function(n, ls) return n >= 2 and ls:find("Field", 1, true) ~= nil end, "autotrigger @[YAML:: opens YAML attrs" },
   { "xs = [", function(n) return n == 0 end, "autotrigger xs = [ opens nothing" },
 }
 

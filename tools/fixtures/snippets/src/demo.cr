@@ -5,6 +5,13 @@ enum Color
   Green
 end
 
+@[Flags]
+enum Perm : UInt8
+  Read
+  Write
+  Exec
+end
+
 def each_pair(&)
   yield "key", 1
 end

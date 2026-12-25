@@ -56,11 +56,17 @@ local sh = req("textDocument/hover", { textDocument = { uri = vim.uri_from_bufnr
 H.check_contains("hover @label compiler-backed", sh and sh.contents.value or "nil", "@label : String", "textDocument/hover")
 vim.cmd("buffer " .. H.work .. "/src/app.cr")
 
--- 5. macro expansion of `getter` in shapes.cr
+-- 5. macro expansion of `getter` and `define_fsm` in shapes.cr
 local su = vim.uri_from_fname(H.work .. "/src/shapes.cr")
 local ex = req("clearLs/expandMacro", { textDocument = { uri = su }, position = { line = 11, character = 3 } })
 H.check("clearLs/expandMacro getter", ex and ex.status == "ok",
   ex and (ex.status .. " / " .. (ex.expansions and ex.expansions[1] and ex.expansions[1].original or "nil")) or "nil",
+  "clearLs/expandMacro")
+local ex_fsm = req("clearLs/expandMacro", { textDocument = { uri = su }, position = { line = 39, character = 3 } })
+local fsm_code = ex_fsm and ex_fsm.expansions and ex_fsm.expansions[1] and ex_fsm.expansions[1].steps and ex_fsm.expansions[1].steps[1] and ex_fsm.expansions[1].steps[1].source or ""
+H.check("clearLs/expandMacro define_fsm",
+  ex_fsm and ex_fsm.status == "ok" and fsm_code:find("enum State", 1, true) ~= nil and fsm_code:find("def run!", 1, true) ~= nil,
+  ex_fsm and (ex_fsm.status .. " / " .. fsm_code:gsub("\n", " "):sub(1, 100)) or "nil",
   "clearLs/expandMacro")
 
 -- 6. formatting of unsaved buffer text applied via vim.lsp.util.apply_text_edits

@@ -13,4 +13,23 @@ class Point
   property x : Int32 = 0
 end
 
+require "yaml"
+
+annotation FieldTag
+end
+
+@[Flags]
+enum Access : UInt8
+  Read
+  Write
+end
+
+struct Manifest
+  include YAML::Serializable
+
+  @[YAML::Field(key: "label")]
+  @[FieldTag(note: "primary")]
+  getter label : String = "ok"
+end
+
 x = 1
