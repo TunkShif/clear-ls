@@ -1,0 +1,10 @@
+{
+  "name": "marmennill",
+  "cmd": ["marmennill"],
+  "env_bin_var": "MARMENNILL_BIN",
+  "log_args": [],
+  "cache_env_var": null,
+  "init_options": {},
+  "readiness": "progress_or_documentSymbol",
+  "nvim_cmd": ["marmennill"]
+}

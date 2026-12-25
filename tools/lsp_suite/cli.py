@@ -1,0 +1,114 @@
+from __future__ import annotations
+"""CLI entry point for tools/lsp_suite."""
+import argparse
+import json
+import os
+import sys
+
+TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
+from lsp_suite.profiles import list_profiles  # noqa: E402
+from lsp_suite.report import (  # noqa: E402
+    compare_reports,
+    format_markdown_table,
+    format_terminal_report,
+)
+from lsp_suite.runner import all_suites, run_all  # noqa: E402
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="lsp_suite",
+        description="Crystal LSP feature & semantic testing suite (multi-server).",
+    )
+    ap.add_argument(
+        "--server",
+        default="clear-ls",
+        help="Comma-separated server profiles or JSON paths (default: clear-ls). "
+        f"Built-in: {', '.join(list_profiles())}",
+    )
+    ap.add_argument(
+        "--only",
+        default=None,
+        help="Comma-separated suite names to run.",
+    )
+    ap.add_argument(
+        "--tag",
+        default=None,
+        help="Comma-separated suite tags to include (e.g. portable, clear-ls).",
+    )
+    ap.add_argument(
+        "--track",
+        choices=["stdio", "nvim", "all"],
+        default="stdio",
+        help="Execution track: stdio (Python client), nvim (headless Neovim), or all.",
+    )
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat UNSURE verdicts as FAIL (useful for single-server CI regression gates).",
+    )
+    ap.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Show every passing check in terminal output.",
+    )
+    ap.add_argument("--json", default=None, help="Write structured JSON report to PATH.")
+    ap.add_argument("--markdown", default=None, help="Write Markdown comparison table to PATH.")
+    ap.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), default=None, help="Diff two JSON reports.")
+    ap.add_argument("--list", action="store_true", help="List available suites and profiles.")
+    args = ap.parse_args(argv)
+
+    if args.list:
+        print("Profiles:", ", ".join(list_profiles()))
+        print("Suites:")
+        for s in all_suites():
+            only = f" [server_only={','.join(s.server_only)}]" if s.server_only else ""
+            print(f"  - {s.name:16} fixture={s.fixture:14} tags={','.join(s.tags)}{only}")
+        return 0
+
+    if args.compare:
+        print(compare_reports(args.compare[0], args.compare[1]))
+        return 0
+
+    servers = [s.strip() for s in args.server.split(",") if s.strip()]
+    suite_filter = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
+    tags = [t.strip() for t in args.tag.split(",") if t.strip()] if args.tag else None
+
+    report = run_all(
+        server_names=servers,
+        suite_filter=suite_filter,
+        tags=tags,
+        strict_unsure=args.strict,
+        track=args.track,
+    )
+
+    print(format_terminal_report(report, verbose=args.verbose))
+
+    if args.json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+        print(f"\nSaved JSON report to {args.json}")
+
+    if args.markdown:
+        os.makedirs(os.path.dirname(os.path.abspath(args.markdown)), exist_ok=True)
+        with open(args.markdown, "w", encoding="utf-8") as f:
+            f.write(format_markdown_table(report) + "\n")
+        print(f"Saved Markdown report to {args.markdown}")
+
+    # Non-zero exit if any executed server had FAIL, ERROR, or PROTOCOL_FAIL.
+    bad = 0
+    for srv in report["servers"]:
+        if srv.get("skipped_reason"):
+            continue
+        s = srv["summary"]
+        bad += s["FAIL"] + s["ERROR"] + s["PROTOCOL_FAIL"]
+    return 1 if bad > 0 else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

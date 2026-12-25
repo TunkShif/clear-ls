@@ -1,0 +1,10 @@
+{
+  "name": "crystalline",
+  "cmd": ["crystalline", "--stdio"],
+  "env_bin_var": "CRYSTALLINE_BIN",
+  "log_args": [],
+  "cache_env_var": null,
+  "init_options": {},
+  "readiness": "progress_or_documentSymbol",
+  "nvim_cmd": ["crystalline", "--stdio"]
+}

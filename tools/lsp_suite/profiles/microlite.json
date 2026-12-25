@@ -1,0 +1,10 @@
+{
+  "name": "microlite",
+  "cmd": ["microlite"],
+  "env_bin_var": "MICROLITE_BIN",
+  "log_args": [],
+  "cache_env_var": null,
+  "init_options": {},
+  "readiness": "documentSymbol",
+  "nvim_cmd": ["microlite"]
+}
