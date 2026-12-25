@@ -76,5 +76,13 @@ module ClearLS
       @@count = 0
       @@hook.not_nil!.call
     end
+
+    # Calls the hook immediately for its own fiber (for callers that already
+    # throttle checkpoints by wall-clock time, such as `DefMapBuilder`).
+    def self.checkpoint_now : Nil
+      return unless relevant?
+      @@count = 0
+      @@hook.not_nil!.call
+    end
   end
 end

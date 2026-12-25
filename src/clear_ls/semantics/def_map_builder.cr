@@ -189,6 +189,7 @@ module ClearLS::Semantics
     MAX_NESTED_PER_ROOT     =  2_000
     MAX_EXPANSION_BYTES     = 64_i64 * 1024 * 1024
     MAX_EXPANSION_TIME      = 30.seconds
+    DEFAULT_YIELD_INTERVAL  = 5.milliseconds
 
     VIRTUAL_FILE_ID = FileId.new(UInt32::MAX)
 
@@ -268,6 +269,8 @@ module ClearLS::Semantics
     # propagates it to the scope that invoked the expansion.
     @skip_current_scope = false
     @syntax_trees = {} of FileId => Syntax::Tree
+    @next_yield : Time::Instant? = nil
+    @yield_ops = 0
 
     def initialize(
       @flags : Set(String),
@@ -288,6 +291,8 @@ module ClearLS::Semantics
       @max_expansion_bytes : Int64 = MAX_EXPANSION_BYTES,
       @max_expansion_time : Time::Span? = MAX_EXPANSION_TIME,
       @on_failure : Proc(ExpansionFailure, Nil)? = nil,
+      @on_yield : Proc(Nil)? = nil,
+      @yield_interval : Time::Span = DEFAULT_YIELD_INTERVAL,
       @stdout_io : IO? = nil,
     )
       @max_finished_expansions = max_finished_expansions ||
@@ -364,6 +369,8 @@ module ClearLS::Semantics
       @method_added_running = false
       @skip_current_scope = false
       @syntax_trees.clear
+      @yield_ops = 0
+      @next_yield = @on_yield ? (@yield_interval > Time::Span::ZERO ? Time.instant + @yield_interval : Time.instant) : nil
       @node_loader = ->(site : Site) { load_site_node(@def_map, site) }
 
       roots.each { |f| walk_file(f) }
@@ -978,8 +985,24 @@ module ClearLS::Semantics
 
     # -- program-order DFS walk ----------------------------------------------
 
+    private def maybe_yield : Nil
+      cb = @on_yield || return
+      @yield_ops += 1
+      if @yield_interval <= Time::Span::ZERO
+        cb.call
+        return
+      end
+      return if (@yield_ops & 7) != 0
+      now = Time.instant
+      if (ny = @next_yield) && now >= ny
+        cb.call
+        @next_yield = Time.instant + @yield_interval
+      end
+    end
+
     private def walk_file(file : FileId) : Nil
       return unless @visited.add?(file)
+      maybe_yield
       tree = @file_tree.call(file) || return
       # `{% skip_file %}` stops only this file. A required file must not
       # leave the flag set for its requirer. Same for per-root fan-out.
@@ -1726,6 +1749,7 @@ module ClearLS::Semantics
       metadata : CallMetadata?,
       parent_exp_id : UInt32? = nil,
     ) : Bool
+      maybe_yield
       return false if expansion_budget_exhausted?(depth, call.name, call_file)
 
       with_root_budget(depth) do
@@ -2221,6 +2245,7 @@ module ClearLS::Semantics
           ran += 1
           # One hook's `{% skip_file %}` must not swallow the next hook's output.
           @skip_current_scope = false
+          maybe_yield
           expand_hook("finished", hook_site, nil, owner_ns, hook_site.file, hook_site.item.range, 0, nil)
         end
       ensure
@@ -2262,6 +2287,7 @@ module ClearLS::Semantics
       parent_exp_id : UInt32? = nil,
     ) : Bool
       return false if Items::Cond.all(im.conditions, @flags) == false
+      maybe_yield
       return false if expansion_budget_exhausted?(depth, inline_label(im.kind), file)
 
       with_root_budget(depth) do
@@ -2439,6 +2465,7 @@ module ClearLS::Semantics
       args : Array(Macros::Value) = [] of Macros::Value,
       parent_exp_id : UInt32? = nil,
     ) : Nil
+      maybe_yield
       return if expansion_budget_exhausted?(depth, hook_name, trigger_file)
 
       with_root_budget(depth) do

@@ -16,6 +16,27 @@ private def refs_params(c)
   {textDocument: {uri: c.uri("src/app.cr")}, position: c.pos("src/app.cr", "def run", 4), context: {includeDeclaration: true}}
 end
 
+# Macro-heavy spec suite whose grouped `spec_helper` view is cold when a
+# references search from `src/app.cr` first reaches a spec file (#62).
+private def spec_view_jobs_app(n = 30)
+  files = {
+    "shard.yml"           => "name: app\ntargets:\n  app:\n    main: src/app.cr\n",
+    "src/app.cr"          => "class Base\n  macro inherited\n    macro finished\n      def generated_tag : Int32\n        1\n      end\n    end\n  end\nend\nclass Task\n  def run : Int32\n    1\n  end\nend\nTask.new.run\n",
+    "spec/spec_helper.cr" => "require \"../src/app\"\n",
+  }
+  n.times do |i|
+    files["spec/model_#{i}_spec.cr"] = <<-CR
+      require "./spec_helper"
+      class SpecModel#{i} < Base
+        def check(t : Task)
+          t.run
+        end
+      end
+      CR
+  end
+  files
+end
+
 describe "long requests as jobs" do
   it "answers other requests while a search runs" do
     with_client(jobs_app, PRELUDE_FILES) do |c|
@@ -61,6 +82,46 @@ describe "long requests as jobs" do
       u = c.uri("src/app.cr")
       err = c.response_of(c.send_request("textDocument/rename", {textDocument: {uri: u}, position: c.pos("src/app.cr", "def run", 4), newName: "go"}))["error"]
       err["message"].as_s.should contain("limit 5")
+    end
+  end
+
+  it "yields during cold spec-view DefMap builds for hover and cancellation" do
+    # Issue #62: building a cold macro-heavy spec view inside a references
+    # job must not starve interactive hover on the project view or cancel.
+    with_client(spec_view_jobs_app(30), PRELUDE_FILES) do |c|
+      c.server.primary_index.build_yield_interval = Time::Span::ZERO
+      c.open("src/app.cr")
+      rid = c.send_request("textDocument/references", refs_params(c))
+      hover = c.request("textDocument/hover", {textDocument: {uri: c.uri("src/app.cr")}, position: c.pos("src/app.cr", "Task.new", 0)})
+      hover["contents"]["value"].as_s.should contain("class Task")
+      c.response_of(rid)["result"].as_a.size.should eq 2 + 30
+    end
+
+    with_client(spec_view_jobs_app(30), PRELUDE_FILES) do |c|
+      c.server.primary_index.build_yield_interval = Time::Span::ZERO
+      c.open("src/app.cr")
+      rid = c.send_request("textDocument/references", refs_params(c))
+      c.notify("$/cancelRequest", {id: rid})
+      c.response_of(rid)["error"]["code"].should eq ErrorCode::RequestCancelled.value
+      c.server.jobs_running.should eq 0
+    end
+  end
+
+  it "discards an in-flight spec-view build cleanly when a declaration changes" do
+    with_client(spec_view_jobs_app(30), PRELUDE_FILES) do |c|
+      c.server.primary_index.build_yield_interval = Time::Span::ZERO
+      u = c.open("src/app.cr")
+      rid = c.send_request("textDocument/references", refs_params(c))
+      c.notify("textDocument/didChange", {
+        textDocument:   {uri: u, version: 2},
+        contentChanges: [{range: {start: {line: 0, character: 0}, end: {line: 0, character: 0}}, text: "class Extra\nend\n"}],
+      })
+      err = c.response_of(rid)["error"]
+      err["code"].should eq ErrorCode::ContentModified.value
+      # Follow-up hover on a spec file builds a clean map reflecting `Extra`.
+      c.open("spec/model_0_spec.cr")
+      hover = c.request("textDocument/hover", {textDocument: {uri: c.uri("spec/model_0_spec.cr")}, position: c.pos("spec/model_0_spec.cr", "SpecModel0", 0)})
+      hover["contents"]["value"].as_s.should contain("class SpecModel0")
     end
   end
 end

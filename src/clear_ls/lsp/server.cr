@@ -520,6 +520,7 @@ module ClearLS::LSP
         i = Workspace::Index.new(project, @vfs)
         apply_expansion_budgets(i)
         i.on_def_map_capped = ->(stats : Semantics::BuildStats) { warn_def_map_capped(root, stats) }
+        i.on_build_yield = -> { build_yield_checkpoint }
         if Log.level <= ::Log::Severity::Debug
           i.on_facts_delta = ->(delta : Workspace::FactsDelta) do
             Log.debug { "compiler facts delta (#{root}): #{delta.summary}" } unless delta.empty?
@@ -547,6 +548,14 @@ module ClearLS::LSP
       Log.info { "index ready: #{root}: #{idx.size} files in #{elapsed.total_milliseconds.round}ms#{cache_summary(idx)}#{seeded}" }
       report_entry_status(root, idx.project.resolved_entries)
       idx
+    end
+
+    private def build_yield_checkpoint : Nil
+      if job = Job.current
+        job.checkpoint
+      elsif Cooperative.relevant?
+        Cooperative.checkpoint_now
+      end
     end
 
     private def attach_cache(idx : Workspace::Index, project : Workspace::Project) : Nil

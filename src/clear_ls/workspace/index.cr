@@ -50,9 +50,18 @@ module ClearLS::Workspace
       getter roots : Array(FileId)
       property def_map : Semantics::DefMap? = nil
       property files : Set(FileId)? = nil
+      # Non-nil while a fiber is cooperatively building this view's DefMap;
+      # closing the channel wakes any concurrent waiters.
+      property building : Channel(Nil)? = nil
 
       def initialize(@roots)
       end
+    end
+
+    # Raised internally when an edit mutates `ItemTree`s or invalidates views
+    # while a `DefMapBuilder#build` is yielded, so the build discards its
+    # partial state and retries cleanly.
+    private class StaleBuild < Exception
     end
 
     getter project : Project
@@ -88,6 +97,14 @@ module ClearLS::Workspace
     property facts_delta : FactsDelta? = nil
     property on_facts_delta : Proc(FactsDelta, Nil)? = nil
     property on_def_map_capped : Proc(Semantics::BuildStats, Nil)? = nil
+    # Optional cooperative yield hook invoked periodically during `DefMap`
+    # builds (e.g. `LSP::Job.checkpoint` / `Cooperative.checkpoint_now`).
+    property on_build_yield : Proc(Nil)? = nil
+    property build_yield_interval : Time::Span = Semantics::DefMapBuilder::DEFAULT_YIELD_INTERVAL
+    # Incremented on every `ItemTree` mutation or map invalidation so a
+    # paused cooperative `DefMapBuilder#build` aborts instead of reading
+    # mutated trees or publishing a stale map.
+    @tree_generation = 0_u64
 
     private DANGLING_MEMBER_KEYWORDS = Set{
       "end", "if", "unless", "else", "elsif", "case", "when", "in",
@@ -133,7 +150,13 @@ module ClearLS::Workspace
 
     # The project view's DefMap.
     def def_map : Semantics::DefMap
-      map_of(@project_view)
+      loop do
+        begin
+          return map_of(@project_view)
+        rescue StaleBuild
+          next
+        end
+      end
     end
 
     # The project view's DefMap (built on demand, as `#def_map`) and every
@@ -151,12 +174,18 @@ module ClearLS::Workspace
 
     # DefMap of the view that *file* belongs to.
     def def_map_for(file : FileId) : Semantics::DefMap
-      view = view_for(file)
-      map = map_of(view)
-      if view.same?(@project_view) && !files_of(view).includes?(file)
-        return map_of(view_for(file))
+      loop do
+        begin
+          view = view_for(file)
+          map = map_of(view)
+          if view.same?(@project_view) && !files_of(view).includes?(file)
+            return map_of(view_for(file))
+          end
+          return map
+        rescue StaleBuild
+          next
+        end
       end
-      map
     end
 
     # Already-built DefMap of the view that *file* belongs to, without
@@ -373,61 +402,99 @@ module ClearLS::Workspace
 
     # Files visible in *file*'s view.
     def visible_files(file : FileId) : Set(FileId)
-      view = view_for(file)
-      if view.same?(@project_view)
-        map_of(view)
-        view = view_for(file)
+      loop do
+        begin
+          view = view_for(file)
+          if view.same?(@project_view)
+            map_of(view)
+            view = view_for(file)
+          end
+          return files_of(view)
+        rescue StaleBuild
+          next
+        end
       end
-      files_of(view)
     end
 
     private def map_of(view : View) : Semantics::DefMap
-      map = view.def_map || begin
-        @rebuilds += 1
-        visible = files_of(view)
-        roots = view_roots(view)
-        extra = if view == @library_view
-                  visible.to_a.sort_by! { |id| @entries[id]?.try(&.path) || "" }
-                else
-                  [] of FileId
-                end
-        builder = make_builder
-        built = builder.build(roots, extra)
-        if built.stats.any_capped?
-          @on_def_map_capped.try &.call(built.stats)
+      enter_gen = @tree_generation
+      loop do
+        if existing = view.def_map
+          touch_non_project_view(view)
+          return existing
         end
-        if view == @library_view
-          unless builder.visited.subset_of?(visible)
-            updated = visible.dup
-            builder.visited.each { |id| updated << id }
-            view.files = updated
-            visible = updated
-          end
-        elsif builder.visited != visible
-          # `visited` is the files the walk actually reached. A require that
-          # exists only in a false reflection branch stays in the static
-          # closure and drops out here. A require emitted by a macro is in
-          # `visited` and was missing from that closure. Roots are visited.
-          view.files = builder.visited.dup
-          visible = view.files.not_nil!
+        if waiter = view.building
+          waiter.receive?
+          @on_build_yield.try(&.call)
+          raise StaleBuild.new if @tree_generation != enter_gen
+          next
         end
-        unless @facts.empty? && @stdlib_facts.empty?
-          delta = @facts_delta || (@on_facts_delta ? FactsDelta.new(detailed: false) : nil)
-          tree_for = delta ? ->(id : FileId) { @entries[id]?.try(&.items) } : nil
-          elapsed = Time.measure do
-            file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
-            @fact_members = @stdlib_facts.apply(built, file_id, ->saved_text(String), visible, delta: delta, file_tree: tree_for) +
-                            @facts.apply(built, file_id, ->saved_text(String), visible, delta: delta, file_tree: tree_for)
+
+        build_gen = @tree_generation
+        gate = Channel(Nil).new
+        view.building = gate
+        built : Semantics::DefMap? = nil
+        begin
+          @rebuilds += 1
+          visible = files_of(view)
+          roots = view_roots(view)
+          extra = if view == @library_view
+                    visible.to_a.sort_by! { |id| @entries[id]?.try(&.path) || "" }
+                  else
+                    [] of FileId
+                  end
+          on_yield = if cb = @on_build_yield
+                       -> {
+                         cb.call
+                         raise StaleBuild.new if @tree_generation != build_gen
+                       }
+                     end
+          builder = make_builder(on_yield: on_yield)
+          candidate = builder.build(roots, extra)
+          raise StaleBuild.new if @tree_generation != build_gen
+          if candidate.stats.any_capped?
+            @on_def_map_capped.try &.call(candidate.stats)
           end
-          if d = delta
-            @on_facts_delta.try &.call(d)
+          if view == @library_view
+            unless builder.visited.subset_of?(visible)
+              updated = visible.dup
+              builder.visited.each { |id| updated << id }
+              view.files = updated
+              visible = updated
+            end
+          elsif builder.visited != visible
+            # `visited` is the files the walk actually reached. A require that
+            # exists only in a false reflection branch stays in the static
+            # closure and drops out here. A require emitted by a macro is in
+            # `visited` and was missing from that closure. Roots are visited.
+            view.files = builder.visited.dup
+            visible = view.files.not_nil!
           end
-          Log.debug { "applied compiler facts: #{@fact_members} members in #{elapsed.total_milliseconds.round(1)}ms" }
+          unless @facts.empty? && @stdlib_facts.empty?
+            delta = @facts_delta || (@on_facts_delta ? FactsDelta.new(detailed: false) : nil)
+            tree_for = delta ? ->(id : FileId) { @entries[id]?.try(&.items) } : nil
+            elapsed = Time.measure do
+              file_id = ->(path : String) { @vfs.id_for(VFS.uri_for(path)) }
+              @fact_members = @stdlib_facts.apply(candidate, file_id, ->saved_text(String), visible, delta: delta, file_tree: tree_for) +
+                              @facts.apply(candidate, file_id, ->saved_text(String), visible, delta: delta, file_tree: tree_for)
+            end
+            if d = delta
+              @on_facts_delta.try &.call(d)
+            end
+            Log.debug { "applied compiler facts: #{@fact_members} members in #{elapsed.total_milliseconds.round(1)}ms" }
+          end
+          raise StaleBuild.new if @tree_generation != build_gen
+          view.def_map = candidate
+          built = candidate
+        ensure
+          view.building = nil if view.building.same?(gate)
+          gate.close
         end
-        view.def_map = built
+        if map = built
+          touch_non_project_view(view)
+          return map
+        end
       end
-      touch_non_project_view(view)
-      map
     end
 
     private def touch_non_project_view(view : View) : Nil
@@ -466,7 +533,7 @@ module ClearLS::Workspace
       roots
     end
 
-    private def make_builder : Semantics::DefMapBuilder
+    private def make_builder(*, on_yield : Proc(Nil)? = nil) : Semantics::DefMapBuilder
       store = @store
       persistent_lookup = if store
                             ->(key : Semantics::ExpansionCache::Key, validator : Array(Semantics::HostRead) -> Bool) do
@@ -493,6 +560,8 @@ module ClearLS::Workspace
         max_finished_hooks: @max_finished_hooks,
         max_expansion_time: @max_expansion_time,
         on_failure: @on_expansion_failure,
+        on_yield: on_yield,
+        yield_interval: @build_yield_interval,
         stdout_io: @macro_stdout_io,
       )
     end
@@ -678,6 +747,7 @@ module ClearLS::Workspace
     # Drops every DefMap and view closure (declarations or requires
     # changed somewhere).
     private def invalidate_maps : Nil
+      @tree_generation &+= 1_u64
       @project_view.def_map = nil
       @project_view.files = nil
       @file_views.clear
@@ -923,6 +993,7 @@ module ClearLS::Workspace
     # `IDE::Typing#invalidate_summaries` can invalidate affected callers
     # without discarding the `Typing`.
     def update_with_changes(state : FileState) : {Bool, Semantics::DefMapBuilder::DefChanges?}
+      @tree_generation &+= 1_u64
       # An open buffer with no disk file counts as an existing file for
       # requires: update the resolver's set before this file's own
       # requires are computed, and re-resolve the other entries once the
@@ -1147,6 +1218,7 @@ module ClearLS::Workspace
 
     # Removes a file (deleted from disk).
     def remove(file : FileId) : Nil
+      @tree_generation &+= 1_u64
       @words.delete(file)
       invalidate_maps if @entries.delete(file)
       drop_unsaved(file)

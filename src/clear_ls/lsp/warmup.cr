@@ -95,7 +95,18 @@ module ClearLS::LSP
             # bodies it needs (lowering is cheap, inference is what's cached).
             file_bodies = IDE::Bodies.new(state)
             idx = index_for(state.id)
-            typing = with_index(idx) { typing(state) }
+            typing = begin
+              Cooperative.hook = -> {
+                raise Cooperative::Abort.new if gen != @warmup_generation || !@state.initialized?
+                Fiber.yield
+                raise Cooperative::Abort.new if gen != @warmup_generation || !@state.initialized?
+              }
+              with_index(idx) { typing(state) }
+            rescue Cooperative::Abort
+              return
+            ensure
+              Cooperative.disarm
+            end
             # The file body as nil: offset 0 may be inside a leading def.
             starts = [nil] of UInt32?
             state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
