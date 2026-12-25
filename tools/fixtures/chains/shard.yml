@@ -1,2 +1,5 @@
 name: chains
 version: 0.1.0
+targets:
+  chains:
+    main: src/c.cr

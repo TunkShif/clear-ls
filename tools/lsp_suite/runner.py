@@ -87,7 +87,7 @@ def run_suite_on_server(
 
     fixture_src = os.path.join(FIXTURES_DIR, spec.fixture)
     if not os.path.isdir(fixture_src):
-        rec = CheckRecord(spec.name, "fixture", ERROR, f"missing fixture dir {fixture_src}")
+        rec = CheckRecord(spec.name, "fixture", ERROR, detail=f"missing fixture dir {fixture_src}")
         checks = [rec.to_dict()]
         return {
             "name": spec.name,
@@ -101,7 +101,7 @@ def run_suite_on_server(
     work = os.path.join(tmp_root, "work")
     cache_dir = os.path.join(tmp_root, "cache")
     os.makedirs(cache_dir, exist_ok=True)
-    shutil.copytree(fixture_src, work)
+    shutil.copytree(fixture_src, work, ignore=shutil.ignore_patterns(".clear-ls"))
     work = os.path.realpath(work)
 
     try:
@@ -291,7 +291,7 @@ def run_nvim_track(
             if not checks:
                 status = "PASS" if proc.returncode == 0 else ERROR
                 detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [""]
-                checks = [CheckRecord(f"nvim:{name}", "nvim", status, detail[0][:160]).to_dict()]
+                checks = [CheckRecord(f"nvim:{name}", "nvim", status, detail=detail[0][:160]).to_dict()]
             out.append({
                 "name": f"nvim:{name}",
                 "track": "nvim",
@@ -300,7 +300,7 @@ def run_nvim_track(
                 "checks": checks,
             })
         except Exception as exc:
-            checks = [CheckRecord(f"nvim:{name}", "nvim", ERROR, str(exc)).to_dict()]
+            checks = [CheckRecord(f"nvim:{name}", "nvim", ERROR, detail=str(exc)).to_dict()]
             out.append({
                 "name": f"nvim:{name}",
                 "track": "nvim",

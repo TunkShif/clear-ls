@@ -1,2 +1,3 @@
 from __future__ import annotations
-"""Registered stdio test suites (populated in Step 3)."""
+"""Built-in stdio test suites."""
+from lsp_suite.cases import clear_ls_lifecycle, core, semantics  # noqa: F401

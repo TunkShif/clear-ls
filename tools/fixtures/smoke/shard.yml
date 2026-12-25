@@ -1,2 +1,5 @@
 name: smoke
 version: 0.1.0
+targets:
+  smoke:
+    main: src/demo.cr
