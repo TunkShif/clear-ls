@@ -1146,4 +1146,38 @@ describe "hover on inline def-body macros" do
       c.hover!("src/app.cr", "found = forward_bsearch").should contain "found : Counter?\n"
     end
   end
+
+  # Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
+  it "hovers reopened methods using previous_def and getters from both blocks" do
+    files = {"src/app.cr" => <<-CR}
+      class Queue
+        @count = 0
+
+        def push(item : String) : self
+          @count = @count + 1
+          self
+        end
+      end
+
+      class Queue
+        getter total : Int32 = 0
+
+        def push(item : String) : self
+          @total = @total + 1
+          previous_def(item)
+        end
+      end
+
+      def use_queue
+        q = Queue.new.push("a")
+        t = q.total
+        {q, t}
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "q = Queue.new").should contain("q : Queue")
+      c.hover!("src/app.cr", "t = q.total").should contain("t : Int32")
+    end
+  end
 end

@@ -138,4 +138,35 @@ describe "alias names inside generics" do
       got.should contain "17: Id?"
     end
   end
+
+  # Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
+  it "hovers recursive type aliases narrowed through exhaustive case ... in" do
+    rec_files = {
+      "src/a.cr" => <<-CR,
+        alias Expr = Int32 | Tuple(Symbol, Array(Expr))
+
+        def eval_expr(node : Expr) : Int32
+          case node
+          in Int32
+            num = node
+            num
+          in Tuple(Symbol, Array(Expr))
+            pair = node
+            0
+          end
+        end
+
+        def use_expr(e : Expr)
+          res = eval_expr(e)
+          res
+        end
+        CR
+    }
+    with_client(rec_files, PRELUDE_FILES) do |c|
+      c.open("src/a.cr")
+      c.hover!("src/a.cr", "num = node").should contain("num : Int32")
+      c.hover!("src/a.cr", "pair = node").should contain("Tuple(Symbol, Array(Expr))")
+      c.hover!("src/a.cr", "res = eval_expr").should contain("res : Int32")
+    end
+  end
 end

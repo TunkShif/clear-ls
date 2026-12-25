@@ -167,4 +167,41 @@ describe "C declaration hover" do
       c.hover("src/app.cr", "flags").not_nil!.should eq "```crystal\nflags : Int32\n```\n\nparameter"
     end
   end
+
+  # Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
+  it "hovers C union fields, @[Extern] struct fields, and fun return values" do
+    files = {
+      "src/app.cr" => <<-CR,
+        lib LibDemo
+          union FloatBits
+            flt : Float32
+            raw : UInt64
+          end
+
+          @[Extern]
+          struct Pair
+            key : Int32
+            weight : Float64
+          end
+
+          fun hypot(x : Float64, y : Float64) : Float64
+        end
+
+        def use_c
+          bits = LibDemo::FloatBits.new
+          u = bits.raw
+          pair = LibDemo::Pair.new
+          w = pair.weight
+          h = LibDemo.hypot(3.0, 4.0)
+          {u, w, h}
+        end
+        CR
+    }
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "u = bits.raw").should contain("u : UInt64")
+      c.hover!("src/app.cr", "w = pair.weight").should contain("w : Float64")
+      c.hover!("src/app.cr", "h = LibDemo.hypot").should contain("h : Float64")
+    end
+  end
 end

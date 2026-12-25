@@ -386,3 +386,88 @@ describe "type parameters and references" do
     end
   end
 end
+
+# Pattern credit: sol-vin/wavellite (https://github.com/sol-vin/wavellite, MIT).
+describe "phantom generic units, metatype overloads, and forall block results" do
+  it "hovers phantom generic structs and T.class metatype overloads" do
+    files = {
+      "src/a.cr" => <<-CR,
+        module Dim
+          struct Meters; end
+          struct Seconds; end
+          struct Rate; end
+        end
+
+        struct Measure(U)
+          getter raw : Float64
+
+          def initialize(@raw : Float64)
+          end
+
+          def +(other : Measure(U)) : Measure(U)
+            Measure(U).new(@raw + other.raw)
+          end
+        end
+
+        def rate_of(dist : Measure(Dim::Meters), span : Measure(Dim::Seconds)) : Measure(Dim::Rate)
+          Measure(Dim::Rate).new(dist.raw)
+        end
+
+        def default_zero(kind : Int32.class) : Int32
+          0
+        end
+
+        def default_zero(kind : String.class) : String
+          ""
+        end
+
+        def use_phantom
+          d = Measure(Dim::Meters).new(10.0) + Measure(Dim::Meters).new(5.0)
+          r = rate_of(d, Measure(Dim::Seconds).new(3.0))
+          zi = default_zero(Int32)
+          zs = default_zero(String)
+          {d, r, zi, zs}
+        end
+        CR
+    }
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/a.cr")
+      c.hover!("src/a.cr", "d = Measure").should contain("d : Measure(Dim::Meters)")
+      c.hover!("src/a.cr", "r = rate_of").should contain("r : Measure(Dim::Rate)")
+      c.hover!("src/a.cr", "zi = default_zero").should contain("zi : Int32")
+      c.hover!("src/a.cr", "zs = default_zero").should contain("zs : String")
+    end
+  end
+
+  it "hovers Outcome(T, E)#map with forall U block return type" do
+    files = {
+      "src/a.cr" => <<-CR,
+        struct Outcome(T, E)
+          def self.ok(val : T) : self
+            new
+          end
+
+          def map(& : T -> U) : Outcome(U, E) forall U
+            Outcome(U, E).new
+          end
+
+          def unwrap_or(fallback : T) : T
+            fallback
+          end
+        end
+
+        def use_outcome
+          raw = Outcome(Int32, String).ok(42)
+          mapped = raw.map { |n| "ok" }
+          val = mapped.unwrap_or("err")
+          {mapped, val}
+        end
+        CR
+    }
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/a.cr")
+      c.hover!("src/a.cr", "mapped = raw.map").should contain("mapped : Outcome(String, String)")
+      c.hover!("src/a.cr", "val = mapped.unwrap_or").should contain("val : String")
+    end
+  end
+end
