@@ -8,7 +8,8 @@ TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
-from lsp_suite.profiles import list_profiles  # noqa: E402
+from lsp_suite.audit import format_audit_report, run_corpus_audit  # noqa: E402
+from lsp_suite.profiles import list_profiles, load_profile  # noqa: E402
 from lsp_suite.report import (  # noqa: E402
     compare_reports,
     format_markdown_table,
@@ -60,6 +61,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--markdown", default=None, help="Write Markdown comparison table to PATH.")
     ap.add_argument("--matrix", action="store_true", help="Print per-LSP-method conformance matrix.")
     ap.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), default=None, help="Diff two JSON reports.")
+    ap.add_argument("--audit-root", default=None, help="Run protocol invariant corpus fuzzer over Crystal project DIR.")
+    ap.add_argument("--seconds", type=float, default=20.0, help="Duration in seconds for --audit-root (default: 20).")
+    ap.add_argument("--per-file", type=int, default=12, help="Sampled positions per file for --audit-root (default: 12).")
+    ap.add_argument("--seed", type=int, default=7, help="RNG seed for --audit-root (default: 7).")
     ap.add_argument("--list", action="store_true", help="List available suites and profiles.")
     args = ap.parse_args(argv)
 
@@ -76,6 +81,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     servers = [s.strip() for s in args.server.split(",") if s.strip()]
+    if args.audit_root:
+        audit_results = []
+        bad_audit = 0
+        for srv_spec in servers:
+            prof = load_profile(srv_spec)
+            if not prof.resolve_binary():
+                print(f"=== {prof.name}: SKIPPED (binary not found) ===")
+                continue
+            res = run_corpus_audit(
+                prof,
+                args.audit_root,
+                seconds=args.seconds,
+                per_file=args.per_file,
+                seed=args.seed,
+            )
+            audit_results.append(res)
+            print(format_audit_report(res))
+            if not res["ok"]:
+                bad_audit += 1
+        if args.json:
+            os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump({"audits": audit_results}, f, indent=2)
+            print(f"\nSaved audit JSON report to {args.json}")
+        return 1 if bad_audit > 0 else 0
+
     suite_filter = [s.strip() for s in args.only.split(",") if s.strip()] if args.only else None
     tags = [t.strip() for t in args.tag.split(",") if t.strip()] if args.tag else None
 
