@@ -25,6 +25,7 @@ from lsp_suite.report import (  # noqa: E402
 )
 from lsp_suite.types_norm import (  # noqa: E402
     extract_hover_text,
+    extract_hover_type_candidates,
     hover_mentions_type,
     normalize_completion_label,
     normalize_crystal_type,
@@ -64,12 +65,38 @@ class TestTypesNorm(unittest.TestCase):
         self.assertEqual(normalize_crystal_type("Int32 | String"), normalize_crystal_type("String | Int32"))
         self.assertEqual(normalize_crystal_type("::Array(::String?)"), "Array(Nil | String)")
         self.assertEqual(normalize_crystal_type("{Int32, String}"), "Tuple(Int32, String)")
-        self.assertEqual(normalize_crystal_type("Bytes"), "Slice(UInt8)")
-        self.assertEqual(normalize_crystal_type("::Bytes?"), "Nil | Slice(UInt8)")
+        self.assertEqual(normalize_crystal_type("Array({Int32, String?})"), "Array(Tuple(Int32, Nil | String))")
+        self.assertEqual(
+            normalize_crystal_type("{a: Int32?, b: ::String}"),
+            "NamedTuple(a: Int32 | Nil, b: String)",
+        )
         self.assertEqual(
             normalize_crystal_type("NamedTuple(a: Int32?, b: ::String)"),
             "NamedTuple(a: Int32 | Nil, b: String)",
         )
+        # Proc arrow literal forms <-> Proc(...) generic form
+        self.assertEqual(normalize_crystal_type("Int32 -> String"), "Proc(Int32, String)")
+        self.assertEqual(normalize_crystal_type("(Int32, String) -> Bool"), "Proc(Int32, String, Bool)")
+        self.assertEqual(normalize_crystal_type("(Int32, String -> Bool)"), "Proc(Int32, String, Bool)")
+        self.assertEqual(normalize_crystal_type("-> Nil"), "Proc(Nil)")
+        self.assertEqual(normalize_crystal_type("() -> Int32"), "Proc(Int32)")
+        self.assertEqual(normalize_crystal_type("(Int32 -> String)?"), "Nil | Proc(Int32, String)")
+        self.assertEqual(normalize_crystal_type("Int32 -> String?"), "Proc(Int32, Nil | String)")
+        self.assertEqual(normalize_crystal_type("Int32 -> String -> Bool"), "Proc(Int32, Proc(String, Bool))")
+        self.assertEqual(
+            normalize_crystal_type("Array(Int32 -> String)"),
+            "Array(Proc(Int32, String))",
+        )
+        self.assertEqual(
+            normalize_crystal_type("(::Pointer(Void), Void* -> Int32)"),
+            "Proc(Pointer(Void), Pointer(Void), Int32)",
+        )
+        # Pointer, StaticArray, and Bytes shorthands
+        self.assertEqual(normalize_crystal_type("Void*"), "Pointer(Void)")
+        self.assertEqual(normalize_crystal_type("Int32**"), "Pointer(Pointer(Int32))")
+        self.assertEqual(normalize_crystal_type("Int32[4]"), "StaticArray(Int32, 4)")
+        self.assertEqual(normalize_crystal_type("Bytes"), "Slice(UInt8)")
+        self.assertEqual(normalize_crystal_type("::Bytes?"), "Nil | Slice(UInt8)")
 
     def test_hover_mentions_type(self) -> None:
         ok, _ = hover_mentions_type("```crystal\nx : String | Nil\n```", "String?")
@@ -78,6 +105,12 @@ class TestTypesNorm(unittest.TestCase):
         self.assertTrue(ok2)
         ok3, _ = hover_mentions_type("```crystal\nx : Float64\n```", "String")
         self.assertFalse(ok3)
+        ok4, _ = hover_mentions_type("```crystal\ncb : Int32, String -> Bool\n```", "Proc(Int32, String, Bool)")
+        self.assertTrue(ok4)
+        self.assertNotIn("String", extract_hover_type_candidates("```crystal\ncb : Int32 -> String\n```"))
+        self.assertIn("Int32 -> String", extract_hover_type_candidates("```crystal\ncb : Int32 -> String\n```"))
+        ok6, _ = hover_mentions_type("```crystal\nnt : {a: Int32, b: String}\n```", "NamedTuple(a: Int32, b: String)")
+        self.assertTrue(ok6)
 
     def test_extract_hover_text_variants(self) -> None:
         self.assertEqual(extract_hover_text({"contents": {"kind": "markdown", "value": "hi"}}), "hi")
