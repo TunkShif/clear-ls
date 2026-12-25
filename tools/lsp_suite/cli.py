@@ -12,6 +12,7 @@ from lsp_suite.profiles import list_profiles  # noqa: E402
 from lsp_suite.report import (  # noqa: E402
     compare_reports,
     format_markdown_table,
+    format_method_matrix,
     format_terminal_report,
 )
 from lsp_suite.runner import all_suites, run_all  # noqa: E402
@@ -57,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--json", default=None, help="Write structured JSON report to PATH.")
     ap.add_argument("--markdown", default=None, help="Write Markdown comparison table to PATH.")
+    ap.add_argument("--matrix", action="store_true", help="Print per-LSP-method conformance matrix.")
     ap.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"), default=None, help="Diff two JSON reports.")
     ap.add_argument("--list", action="store_true", help="List available suites and profiles.")
     args = ap.parse_args(argv)
@@ -86,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     print(format_terminal_report(report, verbose=args.verbose))
+    if args.matrix:
+        print("\n--- LSP Method Matrix ---")
+        print(format_method_matrix(report))
 
     if args.json:
         os.makedirs(os.path.dirname(os.path.abspath(args.json)), exist_ok=True)
@@ -96,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.markdown:
         os.makedirs(os.path.dirname(os.path.abspath(args.markdown)), exist_ok=True)
         with open(args.markdown, "w", encoding="utf-8") as f:
-            f.write(format_markdown_table(report) + "\n")
+            f.write(format_markdown_table(report) + "\n\n" + format_method_matrix(report) + "\n")
         print(f"Saved Markdown report to {args.markdown}")
 
     # Non-zero exit if any executed server had FAIL, ERROR, or PROTOCOL_FAIL.

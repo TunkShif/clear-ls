@@ -1,0 +1,5 @@
+name: conformance
+version: 0.1.0
+targets:
+  conformance:
+    main: src/app.cr

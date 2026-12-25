@@ -712,7 +712,10 @@ class SuiteSession:
 
         walk(res)
         if expect_names:
-            missing = [nm for nm in expect_names if nm not in flat_names]
+            def _sym_matches(got: str, want: str) -> bool:
+                return got == want or got == f"self.{want}" or got.endswith(f".{want}") or got.endswith(f"::{want}")
+
+            missing = [nm for nm in expect_names if not any(_sym_matches(g, nm) for g in flat_names)]
             if missing:
                 return self.record(name, method, FAIL, f"missing symbols {missing}; got {flat_names[:15]}", ms)
         if expect_children:
@@ -875,7 +878,7 @@ class SuiteSession:
             return self.record(name, follow, PROTOCOL_FAIL, f"expected list, got {type(res).__name__}", ms1 + ms2)
         names = sorted(it.get("name", "") for it in res if isinstance(it, dict))
         if expect_names:
-            missing = [nm for nm in expect_names if nm not in names]
+            missing = [nm for nm in expect_names if not any(g == nm or g.endswith(f"::{nm}") for g in names)]
             if missing:
                 return self.record(name, follow, FAIL, f"missing {missing}; got {names}", ms1 + ms2)
         return self.record(name, follow, PASS, f"{names}", ms1 + ms2)

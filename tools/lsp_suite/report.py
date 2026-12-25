@@ -93,6 +93,63 @@ def format_markdown_table(report: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
+def format_method_matrix(report: dict[str, Any]) -> str:
+    """Formats a per-LSP-method conformance matrix across all servers in *report*."""
+    servers = [srv for srv in report.get("servers", []) if not srv.get("skipped_reason")]
+    if not servers:
+        return "(no executed servers)"
+
+    # Map server -> method -> list[status]
+    per_server: dict[str, dict[str, list[str]]] = {}
+    all_methods: set[str] = set()
+    for srv in servers:
+        m_map: dict[str, list[str]] = {}
+        for suite in srv.get("suites", []):
+            for chk in suite.get("checks", []):
+                m = chk.get("method", "")
+                if not m or m in ("lifecycle", "suite", "fixture", "nvim", "nvim:autotrigger"):
+                    continue
+                m_map.setdefault(m, []).append(chk["status"])
+                all_methods.add(m)
+        per_server[srv["name"]] = m_map
+
+    def cell(statuses: list[str] | None) -> str:
+        if not statuses:
+            return "-"
+        if all(st == UNSUPPORTED for st in statuses):
+            return "UNSUPPORTED"
+        errs = sum(st in (ERROR, PROTOCOL_FAIL) for st in statuses)
+        fails = sum(st == FAIL for st in statuses)
+        unsure = sum(st == UNSURE for st in statuses)
+        passed = sum(st == PASS for st in statuses)
+        total = len(statuses)
+        if errs:
+            return f"ERR ({passed}/{total})"
+        if fails:
+            return f"FAIL ({passed}/{total})"
+        if unsure:
+            return f"UNSURE ({passed}/{total})"
+        return f"PASS ({passed}/{total})"
+
+    srv_names = [s["name"] for s in servers]
+    hdr = "| LSP Method | " + " | ".join(f"`{n}`" for n in srv_names) + " |"
+    sep = "|---|" + "|".join(["---"] * len(srv_names)) + "|"
+    rows = [hdr, sep]
+    for method in sorted(all_methods):
+        vals = [cell(per_server[n].get(method)) for n in srv_names]
+        rows.append(f"| `{method}` | " + " | ".join(vals) + " |")
+
+    # Footer summary: supported methods & fully-passing methods per server
+    summary_vals = []
+    for n in srv_names:
+        m_map = per_server[n]
+        supported = sum(1 for sts in m_map.values() if any(st != UNSUPPORTED for st in sts))
+        passing = sum(1 for sts in m_map.values() if sts and all(st == PASS for st in sts))
+        summary_vals.append(f"{passing}/{supported} passing ({supported}/{len(all_methods)} supported)")
+    rows.append("| **Summary** | " + " | ".join(summary_vals) + " |")
+    return "\n".join(rows)
+
+
 def compare_reports(before_path: str, after_path: str) -> str:
     with open(before_path, encoding="utf-8") as f:
         before = json.load(f)
