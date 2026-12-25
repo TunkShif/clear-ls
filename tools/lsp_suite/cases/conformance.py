@@ -63,7 +63,7 @@ def _run_conformance_baseline(s: SuiteSession) -> None:
     # --- 3. Information & Types (7 methods) ---
     s.check_hover("hover user (User)", app, s.pos_of(app, "user = ", line_1=11), expect_type="Demo::Models::User")
     s.check_hover("hover msg (String)", app, s.pos_of(app, "msg = ", line_1=13), expect_type="String")
-    s.check_hover("hover ROLE (Symbol)", app, s.pos_of(app, "ROLE", line_1=12), expect_contains=["ROLE"])
+    s.check_hover("hover ROLE (Symbol)", app, s.pos_of(app, "ROLE", line_1=12), expect_type="Symbol")
     s.check_signature_help("signatureHelp user.greet", app, s.pos_of(app, '"Hello"', line_1=13), expect_contains=["greet"], expect_active_param=0)
     s.check_inlay_hints("inlayHint src/app.cr", app, 9, 19, expect_min_count=1)
     s.check_optional_method("inlayHint/resolve probe", "inlayHint/resolve", {"position": {"line": 10, "character": 8}, "label": ": User"})
@@ -93,13 +93,13 @@ def _run_conformance_baseline(s: SuiteSession) -> None:
         expect_min_edits=2,
         expect_applied_contains={app: ["greeting = user.greet", "#{greeting}"]},
     )
+    # Protocol-only probe for `textDocument/codeAction` (no server-specific
+    # refactoring title asserted; code-action UX belongs in spec/ and tools/nvim/).
     s.check_code_actions(
-        "codeAction block refactor",
+        "codeAction protocol probe",
         app,
-        s.pos_of(app, "{ |n|", line_1=17),
-        s.pos_of(app, "{ |n|", line_1=17),
-        only=["refactor"],
-        expect_title_contains=["do"],
+        s.pos_of(app, "user.greet", line_1=13),
+        s.pos_of(app, "user.greet", line_1=13),
     )
     s.check_optional_method("codeAction/resolve probe", "codeAction/resolve", {"title": "Convert"})
 
