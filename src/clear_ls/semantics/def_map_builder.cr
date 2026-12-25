@@ -1842,7 +1842,7 @@ module ClearLS::Semantics
 
           res = Macros::Expander.new(decl_host, step_limit: STEP_LIMIT, max_output: MAX_OUTPUT, stdout_io: @stdout_io)
             .expand_with_spans(macro_def, call_node, file_str, call_file_arg, macro_file_arg, caller_host: caller_host)
-          all_reads = caller_host ? (caller_host.reads + decl_host.reads) : decl_host.reads
+          all_reads = DeclHost.dedupe_reads(caller_host ? (caller_host.reads + decl_host.reads) : decl_host.reads)
           unless res.ok?
             record_method_reflection_reads(all_reads)
             record_failure("call_eval", res.failure.try(&.message), call.name, macro_site.file, real_call_file, real_call_range, depth)
@@ -2427,17 +2427,18 @@ module ClearLS::Semantics
           got = res.text
           span_map = res.span_map
           unless res.ok? && got && span_map
-            record_method_reflection_reads(decl_host.reads)
+            deduped = DeclHost.dedupe_reads(decl_host.reads)
+            record_method_reflection_reads(deduped)
             record_failure("inline_eval", res.failure.try(&.message), inline_label(im.kind), real_file, real_file, real_range, depth)
             if depth == 0 && cache_key && (cache = @cache)
-              cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
+              cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, deduped, failed: true))
             end
             return false
           end
 
           text = got
           composed_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
-          reads = decl_host.reads
+          reads = DeclHost.dedupe_reads(decl_host.reads)
           skipped = res.skipped_file?
         end
 
@@ -2605,10 +2606,11 @@ module ClearLS::Semantics
           got = res.text
           span_map = res.span_map
           unless res.ok? && got && span_map
-            record_method_reflection_reads(decl_host.reads)
+            deduped = DeclHost.dedupe_reads(decl_host.reads)
+            record_method_reflection_reads(deduped)
             record_failure("hook_eval", res.failure.try(&.message), hook_name, hook_site.file, real_trigger_file, real_trigger_range, depth)
             if depth == 0 && cache_key && (cache = @cache)
-              cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, decl_host.reads, failed: true))
+              cache.store(cache_key, ExpansionCache::Entry.new(nil, nil, 0_u64, deduped, failed: true))
             end
             return
           end
@@ -2616,7 +2618,7 @@ module ClearLS::Semantics
           text = got
           span_map = retag_synthesized_macro(span_map, hook_site)
           composed_span_map = parent_span_map ? parent_span_map.compose(span_map, VIRTUAL_FILE_ID) : span_map
-          reads = decl_host.reads
+          reads = DeclHost.dedupe_reads(decl_host.reads)
           skipped = res.skipped_file?
         end
 

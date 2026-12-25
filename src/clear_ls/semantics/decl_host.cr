@@ -948,8 +948,10 @@ module ClearLS::Semantics
         ann_name = arg || return nil
         match_id = DeclHost.type_id_by_full_name(def_map, ann_name)
         return nil unless match_id
-        nodes = annotation_nodes(def_map, type_id, match_id)
-        digest_annotation_opt(def_map, type_id, match_id, nodes.first?)
+        def_map.annotation_digest_cache[{type_id, match_id}] ||= begin
+          nodes = annotation_nodes(def_map, type_id, match_id)
+          digest_annotation_opt(def_map, type_id, match_id, nodes.first?)
+        end
       when "annotations"
         match_id = if a = arg
                      DeclHost.type_id_by_full_name(def_map, a) || return nil
@@ -1100,6 +1102,20 @@ module ClearLS::Semantics
     # (including aliases expanding to those).
     def self.resolve_type(def_map : DefMap, text : String, scope : TypeId) : TypeId?
       DeclTypeExpr.parse_named_type_id(text, def_map, scope)
+    end
+
+    # Deduplicates repeated `{question, answer}` reads logged inside macro
+    # loops (e.g. resolving the same annotation type across every subclass)
+    # so cache entries stay compact and `validate_reads?` validates each
+    # distinct read once.
+    def self.dedupe_reads(reads : Array(HostRead)) : Array(HostRead)
+      return reads if reads.size <= 1
+      seen = Set({String, UInt64}).new(reads.size)
+      result = Array(HostRead).new(reads.size)
+      reads.each do |r|
+        result << r if seen.add?({r.question, r.answer})
+      end
+      result
     end
 
     # Validates all recorded *reads* against *def_map*, *flags*, *crystal_version*,

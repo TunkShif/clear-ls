@@ -1610,4 +1610,16 @@ describe "DeclTypeExpr, UnionTypeRef, and instantiated DeclTypeRef" do
     out.should contain(%(single_line=6))
     out.should contain(%(via_type=["/proj/src", "/proj/src/config.cr"]))
   end
+
+  it "deduplicates repeated HostRead entries while preserving distinct reads" do
+    r1 = PathRead.new("Foo", "Bar", 111_u64).as(HostRead)
+    r2 = PathRead.new("Foo", "Bar", 111_u64).as(HostRead)
+    r3 = TypeMetaRead.new("Foo", false, "annotation", "Ann", 222_u64).as(HostRead)
+    r4 = TypeMetaRead.new("Foo", false, "annotation", "Ann", 222_u64).as(HostRead)
+    r5 = FlagRead.new("linux", true).as(HostRead)
+
+    deduped = DeclHost.dedupe_reads([r1, r2, r3, r4, r5])
+    deduped.size.should eq 3
+    deduped.map(&.question).should eq [r1.question, r3.question, r5.question]
+  end
 end

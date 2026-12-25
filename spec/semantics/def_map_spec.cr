@@ -190,4 +190,53 @@ describe DefMap do
     map.namespace_at(file, src.index!("Target.top").to_u32).should eq DefMap::PROGRAM
     map.namespace_at(file, src.index!("top : String").to_u32).should eq target
   end
+
+  it "keeps subtypes, ancestors, and path lookups sound across incremental declarations and includes" do
+    map = DefMap.new
+    f0 = FileId.new(0_u32)
+    f1 = FileId.new(1_u32)
+
+    lower_item = ->(src : String) do
+      Syntax::Parser.with_tree(src) { |t| Items::Lower.lower(t).items.first }
+    end
+
+    # Seed base types and materialize caches.
+    map.declare_namespace(f0, lower_item.call("class Reference; end"))
+    base = map.declare_namespace(f0, lower_item.call("class Base; end"))
+    sub1 = map.declare_namespace(f0, lower_item.call("class Sub1 < Base; end"))
+    map.subtypes(base).should eq [sub1]
+
+    # New leaf subclass updates @subtypes_index incrementally.
+    sub2 = map.declare_namespace(f1, lower_item.call("class Sub2 < Base; end"))
+    map.subtypes(base).should eq [sub1, sub2]
+
+    # Shadowing a previously resolved superclass invalidates ancestors & paths.
+    map.declare_namespace(f0, lower_item.call("class Foo; end"))
+    outer = map.declare_namespace(f0, lower_item.call("module Outer; end"))
+    a = map.declare_namespace(f0, lower_item.call("class A < Foo; end"), outer)
+    name_of(map, map.lookup_path("Foo", outer)).should eq "Foo"
+    map.ancestors(a).map { |id| map[id].full_name }.should contain("Foo")
+
+    outer_foo = map.declare_namespace(f1, lower_item.call("class Foo; end"), outer)
+    name_of(map, map.lookup_path("Foo", outer)).should eq "Outer::Foo"
+    map.ancestors(a).should contain(outer_foo)
+
+    # Upgrading an implicit namespace adds implicit Reference superclass.
+    ab = map.declare_namespace(f0, lower_item.call("class Imp::B; end"))
+    imp = map[ab].namespace.not_nil!
+    map.ancestors(imp).map { |id| map[id].full_name }.should eq ["Imp"]
+    map.declare_namespace(f1, lower_item.call("class Imp; end"))
+    map.ancestors(imp).map { |id| map[id].full_name }.should eq ["Imp", "Reference"]
+
+    # Leaf add_include updates subtypes and invalidates cached qualified lookups.
+    mod_item = lower_item.call("module Mix\n  class Nested; end\nend")
+    mix = map.declare_namespace(f0, mod_item)
+    map.declare_namespace(f0, mod_item.children.first, mix)
+    leaf = map.declare_namespace(f0, lower_item.call("class Leaf; end"))
+    map.lookup_path("Leaf::Nested").should be_nil
+    map.subtypes(mix).should be_empty
+    map.add_include(leaf, "Mix", Site.new(f1, lower_item.call("class Leaf; end")))
+    name_of(map, map.lookup_path("Leaf::Nested")).should eq "Mix::Nested"
+    map.subtypes(mix).should eq [leaf]
+  end
 end

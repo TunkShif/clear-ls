@@ -124,6 +124,17 @@ module ClearLS::Semantics
     @explicit_def_sites = [] of {FileId, Items::Item, TypeId}
     # Top-level non-type items (top-level defs, macros, constants).
     @ancestors_cache = {} of TypeId => Array(TypeId)
+    # Segments of every superclass / include / extend / alias target text seen
+    # so far, used to skip full hierarchy invalidation when declaring a new
+    # leaf type that no existing type references.
+    @ref_segments = Set(String).new
+    # Segments and lookup scopes present in `@path_cache`, used to skip
+    # clearing `@path_cache` when a new leaf type cannot shadow any entry.
+    @path_cache_segments = Set(String).new
+    @path_cache_froms = Set(TypeId).new
+    # Cached single-annotation digests for `DeclTypeRef.query_digest`, keyed
+    # by `{type_id, annotation_type_id}`; cleared when annotations or paths change.
+    getter annotation_digest_cache = {} of {TypeId, TypeId} => UInt64
     # Cached names of defs taking a named block param (`&block`), populated
     # lazily by `Types::Infer#capturing_name?`. Lives on the DefMap so
     # multiple live views never thrash a shared class cache.
@@ -185,9 +196,22 @@ module ClearLS::Semantics
     # Clears all derived lookup and hierarchy caches.
     def invalidate_caches : Nil
       @ancestors_cache.clear
-      @path_cache.clear
+      clear_path_cache
       @subtypes_index = nil
       @namespace_sites = nil
+      @annotation_digest_cache.clear
+    end
+
+    private def clear_path_cache : Nil
+      @path_cache.clear
+      @path_cache_segments.clear
+      @path_cache_froms.clear
+    end
+
+    private def record_segments(text : String, dest : Set(String)) : Nil
+      DefMap.strip_generics(text).lchop("::").split("::") do |seg|
+        dest << seg unless seg.empty?
+      end
     end
 
     # Declares or reopens a single namespace/alias/typedef item without
@@ -197,12 +221,50 @@ module ClearLS::Semantics
       prev_types = @types.size
       target = register_namespace(file, item, ns)
       @namespace_sites = nil
-      new_type = @types.size != prev_types
+      @annotation_digest_cache.clear unless item.annotations.empty?
+      new_count = @types.size - prev_types
       has_super = !!(item.header.try(&.superclass) || item.kind.type_def?)
-      if new_type || has_super || item.kind.alias?
+      # An implicit intermediate namespace (`class A::B` before `class A`)
+      # upgrades its kind on its first real declaration, which can add an
+      # implicit superclass (`Reference`/`Struct`/`Enum`).
+      upgraded_implicit = new_count == 0 && self[target].sites.size == 1
+
+      if item.kind.alias? || upgraded_implicit
         @ancestors_cache.clear
-        @path_cache.clear
+        clear_path_cache
         @subtypes_index = nil
+        @annotation_digest_cache.clear
+      elsif new_count > 0
+        affects_hierarchy = false
+        affects_paths = false
+        (prev_types...@types.size).each do |i|
+          t = @types[i]
+          if @ref_segments.includes?(t.name) || BUILTIN_SUPERCLASS_NAMES.includes?(t.full_name)
+            affects_hierarchy = true
+          end
+          affects_paths = true if @path_cache_segments.includes?(t.name)
+        end
+        if affects_hierarchy
+          @ancestors_cache.clear
+          clear_path_cache
+          @subtypes_index = nil
+          @annotation_digest_cache.clear
+        else
+          if affects_paths
+            clear_path_cache
+            @annotation_digest_cache.clear
+          end
+          if idx = @subtypes_index
+            (prev_types...@types.size).each do |i|
+              add_subtypes_edges(idx, @types[i])
+            end
+          end
+        end
+      elsif has_super
+        @ancestors_cache.clear
+        clear_path_cache
+        @subtypes_index = nil
+        @annotation_digest_cache.clear
       end
       target
     end
@@ -210,12 +272,30 @@ module ClearLS::Semantics
     # Appends an `include` reference on *ns* and clears affected caches.
     def add_include(ns : TypeId, path : String, site : Site) : Nil
       self[ns].include_refs << {path, site}
-      @ancestors_cache.clear
-      @path_cache.clear
-      @subtypes_index = nil
+      record_segments(path, @ref_segments)
+      info = self[ns]
+      if ns != PROGRAM && info.types.empty? &&
+         !@ref_segments.includes?(info.name) &&
+         !BUILTIN_SUPERCLASS_NAMES.includes?(info.full_name)
+        @ancestors_cache.delete(ns)
+        if @path_cache_froms.includes?(ns) || @path_cache_segments.includes?(info.name)
+          clear_path_cache
+          @annotation_digest_cache.clear
+        end
+        if idx = @subtypes_index
+          add_subtypes_edges(idx, info)
+        end
+      else
+        @ancestors_cache.clear
+        clear_path_cache
+        @subtypes_index = nil
+        @annotation_digest_cache.clear
+      end
     end
 
-    # Appends an `extend` reference on *ns* and clears affected caches.
+    # Appends an `extend` reference on *ns*. `extend` affects only metaclass
+    # lookups (`#extends`, `#lookup_class_member`), not `#ancestors`,
+    # `#lookup_path`, or `#subtypes`.
     # Resolves *path* immediately in program order when possible so an
     # unqualified `extend ClassMethods` emitted by a `macro included` hook is
     # not later shadowed by a second included module's `ClassMethods`.
@@ -228,9 +308,7 @@ module ClearLS::Semantics
                    lookup_path(path, ns)
                  end
       self[ns].extend_refs << {path, site, resolved}
-      @ancestors_cache.clear
-      @path_cache.clear
-      @subtypes_index = nil
+      record_segments(path, @ref_segments)
     end
 
     # Owning type of a non-type member declared lexically inside *ns*.
@@ -318,13 +396,20 @@ module ClearLS::Semantics
       info.private_type = true if item.visibility.private?
       if h = item.header
         info.type_params.concat(h.type_params) if info.type_params.empty?
-        h.superclass.try { |s| info.superclass_refs << {s, site} }
+        h.superclass.try do |s|
+          info.superclass_refs << {s, site}
+          record_segments(s, @ref_segments)
+        end
       end
       # A `lib` typedef acts as a subtype of its target: calls find the
       # target's methods (with `self` = the typedef), and it matches
       # the target's restrictions.
       if item.kind.type_def? && (d = item.detail)
-        info.superclass_refs << {DefMap.typedef_target(d), site}
+        td = DefMap.typedef_target(d)
+        info.superclass_refs << {td, site}
+        record_segments(td, @ref_segments)
+      elsif item.kind.alias? && (d = item.detail)
+        record_segments(d, @ref_segments)
       end
       target
     end
@@ -390,7 +475,11 @@ module ClearLS::Semantics
     def lookup_path(text : String, from : TypeId = PROGRAM) : TypeId?
       key = {text, from}
       return @path_cache[key] if @path_cache.has_key?(key)
-      @path_cache[key] = lookup_path_uncached(text, from)
+      res = lookup_path_uncached(text, from)
+      @path_cache[key] = res
+      @path_cache_froms << from
+      record_segments(text, @path_cache_segments)
+      res
     end
 
     private def lookup_path_uncached(text : String, from : TypeId) : TypeId?
@@ -485,6 +574,8 @@ module ClearLS::Semantics
       "Float32" => "Float", "Float64" => "Float", "String" => "Reference",
     }
 
+    BUILTIN_SUPERCLASS_NAMES = Set{"Object", "Reference", "Value", "Struct", "Number", "Int", "Float", "Enum"}
+
     private def implicit_superclass(info : TypeInfo) : TypeId?
       return nil if info.full_name == "Object"
       name = if builtin = BUILTIN_SUPERCLASSES[info.full_name]?
@@ -574,15 +665,21 @@ module ClearLS::Semantics
     def subtypes(id : TypeId) : Array(TypeId)
       index = @subtypes_index ||= begin
         h = Hash(TypeId, Array(TypeId)).new { |hh, k| hh[k] = [] of TypeId }
-        @types.each do |t|
-          next if t.kind.alias? || t.kind.type_def? || t.id == PROGRAM
-          parents = includes(t.id)
-          superclass(t.id).try { |sup| parents << sup }
-          parents.uniq.each { |p| h[p] << t.id unless p == t.id }
-        end
+        @types.each { |t| add_subtypes_edges(h, t) }
         h
       end
       index[id]? || [] of TypeId
+    end
+
+    private def add_subtypes_edges(idx : Hash(TypeId, Array(TypeId)), t : TypeInfo) : Nil
+      return if t.kind.alias? || t.kind.type_def? || t.id == PROGRAM
+      parents = includes(t.id)
+      superclass(t.id).try { |sup| parents << sup }
+      parents.uniq.each do |p|
+        next if p == t.id
+        bucket = idx[p]
+        bucket << t.id unless bucket.includes?(t.id)
+      end
     end
 
     # Any site declares the type `abstract`.
