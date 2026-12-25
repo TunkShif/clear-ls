@@ -82,10 +82,13 @@ installed Crystal stdlib + prelude. Built-in server profiles live in
 path).
 
 ```sh
-make lsp-check                                                     # all 23 stdio suites on bin/clear-ls
+make lsp-check                                                     # all 24 stdio suites on bin/clear-ls
 python3 tools/lsp_suite/cli.py --server clear-ls,marmennill,microlite,crystalline --tag conformance --matrix
 python3 tools/lsp_suite/cli.py --server clear-ls --track all       # stdio + headless Neovim track
+python3 tools/lsp_suite/cli.py --server clear-ls --audit-root . --seconds 20   # corpus protocol fuzzer
 python3 tools/lsp_suite/cli.py --server clear-ls --json out.json --markdown out.md
+python3 tools/lsp_suite/cli.py --review out.json --export-unsure unsure.jsonl  # Stage-2 UNSURE triage
+python3 tools/lsp_suite/cli.py --review out.json --import-verdicts verdicts.jsonl --suggest-rules
 python3 tools/lsp_suite/cli.py --compare before.json after.json
 python3 -m unittest discover -s tools/lsp_suite/tests -v
 ```
@@ -93,12 +96,15 @@ python3 -m unittest discover -s tools/lsp_suite/tests -v
 Assertions are tiered: Stage 0 (`UNSUPPORTED` / `ERROR` / `PROTOCOL_FAIL`),
 Stage 1 (deterministic matchers + Crystal type normalizer), and Stage 2
 (`UNSURE` queue with full source/response context for ambiguous formatting;
-pass `--strict` to fail on `UNSURE`). `--matrix` prints (and `--markdown`
-exports) a per-LSP-method conformance matrix across all executed servers.
+pass `--strict` to fail on `UNSURE`, or adjudicate cached verdicts with
+`--review REPORT.json --review-cmd CMD` / `--export-unsure` / `--import-verdicts`).
+`--matrix` prints (and `--markdown` exports) a per-LSP-method conformance matrix
+across all executed servers.
 
 Suite tracks (`--tag`):
-- **`conformance`**: 42-method LSP 3.17 baseline + post-edit unsaved changes (`conformance`) plus 5 declarative Crystal semantic suites (`flow_narrowing`, `dispatch_hierarchy`, `blocks_yielding`, `generics_aliases`, `macros_unsaved`) written with inline `# ^ ...` annotations (`tools/lsp_suite/annotated.py`) and `.toml` scenario manifests (`tools/lsp_suite/scenarios/`).
-- **`portable`**: all conformance suites plus the 14 migrated `tools/fixtures/` suites (`smoke`, `calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`, `macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`).
+- **`conformance`**: 42-method LSP 3.17 baseline + post-edit unsaved changes (`conformance`), protocol audit (`audit_protocol`: comments/strings/EOF/past-EOL, multibyte UTF-16 offsets & rename, 7 broken-syntax recovery cases, rapid edits + `$/cancelRequest`), plus 5 declarative Crystal semantic suites (`flow_narrowing`, `dispatch_hierarchy`, `blocks_yielding`, `generics_aliases`, `macros_unsaved`) written with inline `# ^ ...` annotations (`tools/lsp_suite/annotated.py`) and `.toml` scenario manifests (`tools/lsp_suite/scenarios/`).
+- **`audit`**: deterministic protocol audit (`audit_protocol`), plus `--audit-root DIR` for multi-server corpus fuzzing over real Crystal projects.
+- **`portable`**: all conformance + audit suites plus the 14 migrated `tools/fixtures/` suites (`smoke`, `calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`, `macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`).
 - **`clear-ls`**: `clear-ls`-specific lifecycle suites (`cache`, `facts`, `factbodies`).
 
 To add a new portable test without writing Python, add a compilable real-stdlib
