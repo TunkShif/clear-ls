@@ -2568,4 +2568,61 @@ describe "Types::Infer heredocs" do
     narrow_call = body.exprs.find { |e| e.kind.call? && e.name == "narrowed" }.not_nil!
     res.resolutions[narrow_call.id]?.should_not be_nil
   end
+
+  # #70: `forall` type vars must shadow inherited owner bindings and unify through
+  # generic ancestors on instance methods (and in CallResolver#restriction).
+  it "clears inherited owner bindings for forall vars and unifies through generic ancestors" do
+    r = infer(<<-CR, 5)
+      module AuthHelpers(T)
+        def current_user : T?
+          nil
+        end
+      end
+
+      module Queryable(T)
+        def results : Array(T)
+          [] of T
+        end
+      end
+
+      class User; end
+      class UserFollow
+        def followed_user : User
+          User.new
+        end
+      end
+
+      class UserFollowQuery
+        include Queryable(UserFollow)
+      end
+
+      module PaginatorHelpers
+        def paginate(query : Queryable(T)) : Tuple(Int32, Queryable(T)) forall T
+          {1, query}
+        end
+
+        def unwrap_class(cls : Queryable(T).class) : T forall T
+          raise "unimplemented"
+        end
+      end
+
+      class ShowAction
+        include AuthHelpers(User)
+        include PaginatorHelpers
+
+        def run(unknown_arg)
+          query = UserFollowQuery.new
+          page, follows = paginate(query)
+          users = follows.results.map(&.followed_user)
+          from_cls = unwrap_class(UserFollowQuery)
+          # When argument is unknown, `forall T` must stay unknown rather than leaking `User`.
+          _, leaked = paginate(unknown_arg)
+        end
+      end
+      CR
+    type_of_local(r, "follows").should eq "Queryable(UserFollow)"
+    type_of_local(r, "users").should eq "Array(User)"
+    type_of_local(r, "from_cls").should eq "UserFollow"
+    type_of_local(r, "leaked").should eq "?"
+  end
 end

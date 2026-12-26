@@ -364,7 +364,11 @@ module ClearLS::Types
         if text
           owner = map[c.match.owner]
           t = TypeExprParser.parse(text, @table, c.match.owner, owner.type_params + sig.free_vars, c.self_type)
-          Subst.apply(@table, t, free_owner_params(c, sig) || c.match.bindings)
+          bindings = free_owner_params(c, sig) || c.match.bindings
+          unless sig.free_vars.empty?
+            bindings = bindings.reject { |k, _| sig.free_vars.includes?(k) }
+          end
+          Subst.apply(@table, t, bindings)
         end
       end
     end

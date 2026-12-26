@@ -3684,13 +3684,14 @@ module ClearLS::Types
       open = open_owner_params(c)
       return bindings if sig.free_vars.empty? && open.nil?
       open.try &.each { |p| bindings.delete(p) }
+      sig.free_vars.each { |p| bindings.delete(p) }
       owner = map[m.owner]
       tparams = owner.type_params + sig.free_vars
       (c.arg_params + c.named_params).each_with_index do |pi, i|
         next unless pi && (r = sig.params[pi].restriction) && (a = c.arg_types[i]?)
         next if sig.params[pi].kind.double_splat?
         pattern = TypeExprParser.parse(r, @table, m.owner, tparams, c.self_type)
-        Subst.unify(@table, pattern, open ? as_ancestor(a, pattern) : a, bindings)
+        Subst.unify(@table, pattern, as_ancestor(a, pattern), bindings)
       end
       close_owner_params(c, bindings) unless keep_open
       bindings
@@ -3725,10 +3726,20 @@ module ClearLS::Types
     # Indexable(T)`). Unchanged when that isn't an ancestor.
     private def as_ancestor(actual : TyId, pattern : TyId) : TyId
       a, p = @table[actual], @table[pattern]
-      return actual unless a.kind.named? && p.kind.named? && a.def_id != p.def_id
+      if a.kind.metaclass? && p.kind.metaclass?
+        inner = as_ancestor(a.args[0], p.args[0])
+        return inner == a.args[0] ? actual : @table.metaclass(inner)
+      end
+      return actual unless a.kind.named? && p.kind.named?
+      aid = a.def_id.not_nil!
       pid = p.def_id.not_nil!
-      return actual unless map.ancestors(a.def_id.not_nil!).includes?(pid)
-      gb = generic_bindings_for(a.def_id.not_nil!, a.args, pid)
+      if aid == pid
+        return actual unless a.args.size == p.args.size && !a.args.empty?
+        mapped = a.args.zip(p.args).map { |x, y| as_ancestor(x, y) }
+        return mapped == a.args ? actual : @table.named(aid, mapped)
+      end
+      return actual unless map.ancestors(aid).includes?(pid)
+      gb = generic_bindings_for(aid, a.args, pid)
       @table.named(pid, map[pid].type_params.map { |tp| gb[tp]? || @table.unknown })
     end
 
@@ -3904,7 +3915,8 @@ module ClearLS::Types
         owner = map[m.owner]
         pt = TypeExprParser.parse(r, @table, m.owner, owner.type_params + sig.free_vars, c.self_type)
         if @table[pt].kind.proc?
-          Subst.unify(@table, @table[pt].args.last, block_ret, bindings)
+          ret_pat = @table[pt].args.last
+          Subst.unify(@table, ret_pat, as_ancestor(block_ret, ret_pat), bindings)
         end
       end
       close_owner_params(c, bindings)
