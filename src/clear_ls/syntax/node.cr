@@ -173,7 +173,10 @@ module ClearLS::Syntax
     def field(field : Field) : Node?
       first = Node.wrap?(LibTreeSitter.ts_node_child_by_field_id(@raw, Grammar.field_id(field).unsafe_as(LibTreeSitter::TSFieldId)), @tree)
       return first if first.nil? || first.named?
-      fields(field).find(&.named?)
+      each_child_with_field do |node, f|
+        return node if f == field && node.named?
+      end
+      nil
     end
 
     # Text of `field(field)`, if present.

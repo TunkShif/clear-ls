@@ -158,9 +158,9 @@ module ClearLS::Items
         im_start = @inline_macros.size
         lower_stmt(node, dest, nil, Visibility::Public)
         unless pending_annotations.empty?
-          dest[start..].each(&.annotations.concat(pending_annotations))
-          @macro_calls[mc_start..].each(&.annotations.concat(pending_annotations))
-          @inline_macros[im_start..].each(&.annotations.concat(pending_annotations))
+          (start...dest.size).each { |idx| dest[idx].annotations.concat(pending_annotations) }
+          (mc_start...@macro_calls.size).each { |idx| @macro_calls[idx].annotations.concat(pending_annotations) }
+          (im_start...@inline_macros.size).each { |idx| @inline_macros[idx].annotations.concat(pending_annotations) }
           pending_annotations = [] of String
         end
         if skip = skip_file_cond(node)
@@ -224,6 +224,7 @@ module ClearLS::Items
                             pending_annotations = [] of String, vis : Visibility = Visibility::Public) : Array(String)
       macro_dest = owner ? owner.macro_calls : @macro_calls
       inline_dest = owner ? owner.inline_macros : @inline_macros
+      spilled = [] of Syntax::Node
       nodes.each do |node|
         if node.kind.annotation_node?
           pending_annotations << annotation_text(node)
@@ -233,16 +234,16 @@ module ClearLS::Items
         start = dest.size
         mc_start = macro_dest.size
         im_start = inline_dest.size
-        spilled = [] of Syntax::Node
         lower_stmt(node, dest, owner, vis, spilled)
         unless pending_annotations.empty?
-          dest[start..].each(&.annotations.concat(pending_annotations))
-          macro_dest[mc_start..].each(&.annotations.concat(pending_annotations))
-          inline_dest[im_start..].each(&.annotations.concat(pending_annotations))
+          (start...dest.size).each { |idx| dest[idx].annotations.concat(pending_annotations) }
+          (mc_start...macro_dest.size).each { |idx| macro_dest[idx].annotations.concat(pending_annotations) }
+          (im_start...inline_dest.size).each { |idx| inline_dest[idx].annotations.concat(pending_annotations) }
           pending_annotations = [] of String
         end
         unless spilled.empty?
           pending_annotations = lower_nodes(spilled, dest, owner, pending_annotations, vis: Visibility::Public)
+          spilled = [] of Syntax::Node
         end
       end
       prune_covered_expressions(dest, inline_dest)
@@ -1193,9 +1194,9 @@ module ClearLS::Items
       mc_start = macro_dest.size
       lower_stmt(child, dest, owner, vis)
       unless pending_ann.empty?
-        dest[item_start..].each { |item| prepend_annotations(item.annotations, pending_ann) }
-        inline_dest[im_start..].each { |im| prepend_annotations(im.annotations, pending_ann) }
-        macro_dest[mc_start..].each { |mc| prepend_annotations(mc.annotations, pending_ann) }
+        (item_start...dest.size).each { |idx| prepend_annotations(dest[idx].annotations, pending_ann) }
+        (im_start...inline_dest.size).each { |idx| prepend_annotations(inline_dest[idx].annotations, pending_ann) }
+        (mc_start...macro_dest.size).each { |idx| prepend_annotations(macro_dest[idx].annotations, pending_ann) }
       end
       [] of String
     end

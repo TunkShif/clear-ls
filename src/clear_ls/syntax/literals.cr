@@ -42,6 +42,7 @@ module ClearLS::Syntax
 
     # Unescapes `%q(...)` content: only `\\` and escaped delimiter are processed.
     def self.unescape_raw_percent(s : String, open_delim : Char) : String
+      return s unless s.includes?('\\')
       close_delim = case open_delim
                     when '(' then ')'
                     when '[' then ']'
@@ -49,20 +50,26 @@ module ClearLS::Syntax
                     when '<' then '>'
                     else          open_delim
                     end
-      String.build do |io|
-        i = 0
-        while i < s.size
-          c = s[i]
-          if c == '\\' && i + 1 < s.size
-            n = s[i + 1]
+      String.build(s.bytesize) do |io|
+        reader = Char::Reader.new(s)
+        while reader.has_next?
+          c = reader.current_char
+          if c == '\\'
+            n = reader.next_char
+            unless reader.has_next?
+              io << '\\'
+              break
+            end
             if n == '\\' || n == open_delim || n == close_delim
               io << n
-              i += 2
-              next
+            else
+              io << '\\' << n
             end
+            reader.next_char
+          else
+            io << c
+            reader.next_char
           end
-          io << c
-          i += 1
         end
       end
     end
@@ -70,76 +77,87 @@ module ClearLS::Syntax
     # Unescapes bare `%w(...)` / `%i(...)` element escapes (`\ `, `\t`, `\n`,
     # `\\`, and escaped delimiters).
     def self.unescape_word_elem(s : String) : String
-      String.build do |io|
-        i = 0
-        while i < s.size
-          c = s[i]
-          if c == '\\' && i + 1 < s.size
-            n = s[i + 1]
+      return s unless s.includes?('\\')
+      String.build(s.bytesize) do |io|
+        reader = Char::Reader.new(s)
+        while reader.has_next?
+          c = reader.current_char
+          if c == '\\'
+            n = reader.next_char
+            unless reader.has_next?
+              io << '\\'
+              break
+            end
             case n
             when ' ', '\t', '\n', '\r', '\\', '(', ')', '[', ']', '{', '}', '<', '>', '|'
               io << n
             else
               io << '\\' << n
             end
-            i += 2
+            reader.next_char
           else
             io << c
-            i += 1
+            reader.next_char
           end
         end
       end
     end
 
     def self.unescape(s : String) : String
-      String.build do |io|
-        i = 0
-        while i < s.size
-          c = s[i]
-          if c == '\\' && i + 1 < s.size
-            n = s[i + 1]
+      return s unless s.includes?('\\')
+      String.build(s.bytesize) do |io|
+        reader = Char::Reader.new(s)
+        while reader.has_next?
+          c = reader.current_char
+          if c == '\\'
+            n = reader.next_char
+            unless reader.has_next?
+              io << '\\'
+              break
+            end
             case n
-            when 'a'  then io << '\a'
-            when 'b'  then io << '\b'
-            when 'f'  then io << '\f'
-            when 'n'  then io << '\n'
-            when 't'  then io << '\t'
-            when 'r'  then io << '\r'
-            when 'v'  then io << '\v'
-            when '0'  then io << '\0'
-            when 'e'  then io << '\e'
-            when '\\' then io << '\\'
-            when '"'  then io << '"'
-            when '\'' then io << '\''
-            when '#'  then io << '#'
+            when 'a'  then io << '\a'; reader.next_char
+            when 'b'  then io << '\b'; reader.next_char
+            when 'f'  then io << '\f'; reader.next_char
+            when 'n'  then io << '\n'; reader.next_char
+            when 't'  then io << '\t'; reader.next_char
+            when 'r'  then io << '\r'; reader.next_char
+            when 'v'  then io << '\v'; reader.next_char
+            when '0'  then io << '\0'; reader.next_char
+            when 'e'  then io << '\e'; reader.next_char
+            when '\\' then io << '\\'; reader.next_char
+            when '"'  then io << '"'; reader.next_char
+            when '\'' then io << '\''; reader.next_char
+            when '#'  then io << '#'; reader.next_char
             when '\n', '\r'
-              i += 2
-              i += 1 if n == '\r' && i < s.size && s[i] == '\n'
-              while i < s.size && (s[i] == ' ' || s[i] == '\t')
-                i += 1
+              reader.next_char
+              reader.next_char if n == '\r' && reader.has_next? && reader.current_char == '\n'
+              while reader.has_next? && (reader.current_char == ' ' || reader.current_char == '\t')
+                reader.next_char
               end
-              next
             when 'u'
-              if i + 2 < s.size && s[i + 2] == '{'
-                close = s.index('}', i + 3)
-                if close
-                  io << s[(i + 3)...close].to_i(16).chr
-                  i = close + 1
-                  next
+              reader.next_char
+              if reader.has_next? && reader.current_char == '{'
+                start_byte = reader.pos + 1
+                if close = s.byte_index('}'.ord.to_u8, start_byte)
+                  io << s.byte_slice(start_byte, close - start_byte).to_i(16).chr
+                  reader.pos = close + 1
+                else
+                  io << 'u'
                 end
-              elsif i + 5 < s.size + 1
-                io << s[(i + 2)..(i + 5)].to_i(16).chr
-                i += 6
-                next
+              elsif reader.pos + 4 <= s.bytesize
+                io << s.byte_slice(reader.pos, 4).to_i(16).chr
+                reader.pos = reader.pos + 4
+              else
+                io << 'u'
               end
-              io << 'u'
             else
               io << '\\' << n
+              reader.next_char
             end
-            i += 2
           else
             io << c
-            i += 1
+            reader.next_char
           end
         end
       end

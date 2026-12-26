@@ -268,7 +268,7 @@ module ClearLS::Macros
         node.named_children.each { |c| append_string_pieces(c, pieces) }
         StringInterpV.new(pieces)
       else
-        StrV.new(node.named_children.map { |c| self.class.string_value(c) }.join)
+        StrV.new(String.build { |io| node.named_children.each { |c| io << self.class.string_value(c) } })
       end
     end
 
@@ -359,19 +359,25 @@ module ClearLS::Macros
       return text unless end_idx && end_idx > 2
       body = text[3...end_idx]
       flags = text[(end_idx + 1)..]
-      escaped = String.build do |io|
-        i = 0
-        while i < body.size
-          c = body[i]
-          if c == '\\' && i + 1 < body.size
-            io << c << body[i + 1]
-            i += 2
+      return "/#{body}/#{flags}" unless body.includes?('/')
+      escaped = String.build(body.bytesize) do |io|
+        reader = Char::Reader.new(body)
+        while reader.has_next?
+          c = reader.current_char
+          if c == '\\'
+            n = reader.next_char
+            unless reader.has_next?
+              io << '\\'
+              break
+            end
+            io << '\\' << n
+            reader.next_char
           elsif c == '/'
             io << "\\/"
-            i += 1
+            reader.next_char
           else
             io << c
-            i += 1
+            reader.next_char
           end
         end
       end

@@ -165,10 +165,11 @@ module ClearLS::Flow
         eval(id)
       when .assign?, .multi_assign?
         n = e.target_count
-        e.children[n..].each { |v| lower(v) }
+        (n...e.children.size).each { |idx| lower(e.children[idx]) }
         # Local targets are writes, not reads; other targets (`@x`, `a.b`,
         # `a[i]`) evaluate their operands.
-        e.children[0, n].each { |t| lower(t) unless target_local?(t) }
+        limit = Math.min(n, e.children.size)
+        limit.times { |idx| t = e.children[idx]; lower(t) unless target_local?(t) }
         eval(id)
       when .op_assign?
         target, value = e.children[0]?, e.children[1]?

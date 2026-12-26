@@ -63,7 +63,7 @@ module ClearLS::HIR
         lower_children(node, ExprKind::Seq)
       when .else?, .ensure?
         # `else`/`ensure` wrap an `expressions` body.
-        add(ExprKind::Seq, node.range, syntax: node.kind, children: node.named_children.reject(&.kind.comment?).map { |c| lower(c) })
+        add(ExprKind::Seq, node.range, syntax: node.kind, children: node.named_children.map { |c| lower(c) })
       when .identifier?
         lower_identifier(node)
       when .instance_var?
@@ -113,8 +113,12 @@ module ClearLS::HIR
       when .modifier_rescue?, .modifier_ensure?
         lower_modifier_begin(node)
       when .return?, .break?, .next?, .yield?
-        kind = {Syntax::Kind::Return => ExprKind::Return, Syntax::Kind::Break => ExprKind::Break,
-                Syntax::Kind::Next => ExprKind::Next, Syntax::Kind::Yield => ExprKind::Yield}[k]
+        kind = case k
+               when .return? then ExprKind::Return
+               when .break?  then ExprKind::Break
+               when .next?   then ExprKind::Next
+               else               ExprKind::Yield
+               end
         # Values sit in an `argument_list`; `return a, b` returns a tuple.
         # `with x yield`: x is the yield's receiver, not an argument.
         kids = [] of ExprId
@@ -140,7 +144,7 @@ module ClearLS::HIR
       when .pointerof?
         # `pointerof(x)`: the operand is evaluated for its type (and reads
         # the local); the value is `Pointer(T)`.
-        kids = node.named_children.reject(&.kind.comment?).map { |c| lower(c) }
+        kids = node.named_children.map { |c| lower(c) }
         add(ExprKind::Other, node.range, syntax: node.kind, children: kids)
       when .sizeof?, .instance_sizeof?, .alignof?, .instance_alignof?, .offsetof?
         # Type operands are not expressions; the value is an Int32.
@@ -263,7 +267,7 @@ module ClearLS::HIR
     private def lower_branch(body : Syntax::Node?, cond : Items::Cond, owner : Syntax::Node) : ExprId
       return add(ExprKind::Nop, TextRange.empty(owner.end_byte), cond: cond) unless body
       if tree = body.tree.macro_branch(body)
-        kids = tree.root.named_children.reject(&.kind.comment?).map { |c| lower(c) }
+        kids = tree.root.named_children.map { |c| lower(c) }
         return add(ExprKind::Seq, body.range, children: kids, cond: cond)
       end
       # Whitespace only, or `{{ }}` / `{% for %}` / `{% %}` inside.
@@ -563,7 +567,7 @@ module ClearLS::HIR
     private def lower_method_proc(node : Syntax::Node) : ExprId
       recv = node.field(Syntax::Field::Receiver).try { |r| lower(r) }
       method = node.field(Syntax::Field::Method)
-      types = node.field(Syntax::Field::Params).try(&.named_children.reject(&.kind.comment?).map(&.text)) || [] of String
+      types = node.field(Syntax::Field::Params).try(&.named_children.map(&.text)) || [] of String
       add(ExprKind::Other, node.range, syntax: node.kind, name: method.try(&.text), name_range: method.try(&.range),
         receiver: recv, type_text: types.join('\u0000'))
     end
@@ -603,7 +607,7 @@ module ClearLS::HIR
 
     # `a rescue b` → Begin[a, Rescue[b]]; `a ensure b` → Begin[a, ensure Seq[b]].
     private def lower_modifier_begin(node : Syntax::Node) : ExprId
-      kids = node.named_children.reject(&.kind.comment?)
+      kids = node.named_children
       body = kids[0]?.try { |c| lower(c) } || nop(node)
       handler = kids[1]?.try { |c| lower(c) } || nop(node)
       clause = if node.kind.modifier_rescue?

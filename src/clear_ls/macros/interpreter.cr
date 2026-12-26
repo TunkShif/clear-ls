@@ -1264,7 +1264,7 @@ module ClearLS::Macros
       limit = slice.bytesize
       body.walk do |c|
         if c.kind.macro_expression?
-          inners = c.named_children.reject(&.kind.comment?)
+          inners = c.named_children
           if inners.size == 1 && inners[0].kind.identifier?
             if val = block_vars[inners[0].text]?
               s = clamp_byte(c.start_byte.to_i - base, limit)
@@ -1398,7 +1398,7 @@ module ClearLS::Macros
       when .string_node?
         eval_string(node)
       when .chained_string?
-        StrV.new(node.named_children.map { |c| eval(c).as(StrV).value }.join)
+        StrV.new(String.build { |io| node.named_children.each { |c| io << eval(c).as(StrV).value } })
       when .symbol_node?
         SymV.new(Converter.symbol_value(node))
       when .char_node?
@@ -1414,7 +1414,7 @@ module ClearLS::Macros
       when .array_node?
         eval_collection(node)
       when .tuple_node?
-        TupV.new(node.named_children.reject(&.kind.comment?).map { |c| eval(c) })
+        TupV.new(node.named_children.map { |c| eval(c) })
       when .hash_node?
         entries = [] of PairV
         of_key = node.field(Syntax::Field::OfKey)
