@@ -44,3 +44,34 @@ def run_all : String
 end
 
 run_all
+
+module Persistable
+  abstract def save : Bool
+end
+
+abstract class BaseStore
+  include Persistable
+end
+
+class MemoryStore < BaseStore
+  def save : Bool
+    true
+  end
+end
+
+class VisibilityDemo
+  private def render_secret : String
+    "secret"
+  end
+
+  def render_public : String
+    render_secret
+  end
+
+  def exercise_vis : Nil
+    # scratch_vis
+    _ = render_public
+  end
+end
+
+_ = {MemoryStore.new.save, VisibilityDemo.new.render_public}

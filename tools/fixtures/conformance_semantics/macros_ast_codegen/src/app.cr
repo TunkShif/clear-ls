@@ -280,3 +280,66 @@ def run_codegen_demo : Nil
 end
 
 run_codegen_demo
+
+module PrimaryKeyQueryable(T)
+  macro included
+    def self.find(id) : T
+      new.find(id)
+    end
+
+    def find(id) : T
+      T.new
+    end
+  end
+end
+
+class Account
+  def nickname : String
+    "alice"
+  end
+end
+
+class AccountQuery
+  include PrimaryKeyQueryable(Account)
+end
+
+module Assignable
+  macro needs(decl)
+    getter {{ decl.var }}
+    {% ASSIGNS << decl %}
+  end
+end
+
+abstract class BaseLayout
+  include Assignable
+  ASSIGNS = [] of Nil
+  needs current_user : String?
+end
+
+class DetailPage < BaseLayout
+  ASSIGNS = [] of Nil
+  needs title : String
+
+  def initialize(@current_user : String? = nil, @title : String = "")
+  end
+
+  def render : Tuple(String?, String)
+    me = current_user
+    # ^ hover:String?
+    title_up = title.upcase
+    # ^ hover:String
+    {me, title_up}
+  end
+end
+
+def run_macro_generics_and_accessors : Nil
+  acct = AccountQuery.find(1)
+  # ^ hover:Account
+  nick = acct.nickname
+  # ^ hover:String
+  page = DetailPage.new("u", "hi")
+  rendered = page.render
+  _ = {nick, rendered}
+end
+
+run_macro_generics_and_accessors

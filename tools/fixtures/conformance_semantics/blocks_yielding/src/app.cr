@@ -71,3 +71,21 @@ def run_shorthand_chains(opt_text : String?, opt_repo : ItemRepo?) : Nil
 end
 
 run_shorthand_chains("5", ItemRepo.new)
+
+class HookConfig
+  property hook
+
+  def hook(&@hook : Int32 ->)
+  end
+end
+
+def run_hook_config(cfg : HookConfig) : Nil
+  hook_fn = cfg.hook
+  # ^ hover:"Proc(Int32, Nil)?"
+  cfg.hook.try &.call(1)
+  _ = hook_fn
+end
+
+hc = HookConfig.new
+hc.hook { |n| _ = n }
+run_hook_config(hc)

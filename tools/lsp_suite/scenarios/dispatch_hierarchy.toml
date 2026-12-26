@@ -51,3 +51,48 @@ line = 31
 needle = "run_all"
 direction = "outgoing"
 expect_names = ["announce", "greet", "speak"]
+
+[[steps]]
+action = "implementation"
+name = "impl Persistable skips abstract BaseStore and finds concrete MemoryStore only"
+file = "src/app.cr"
+line = 48
+needle = "Persistable"
+expect_file = "src/app.cr"
+expect_line = 56
+expect_count = 1
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 72
+text = "    render_"
+
+[[steps]]
+action = "completion"
+name = "bare implicit-self completion includes private render_secret"
+file = "src/app.cr"
+line = 72
+col = 11
+expect_includes = ["render_secret", "render_public"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 72
+text = "    self.render_"
+
+[[steps]]
+action = "completion"
+name = "explicit self. completion excludes private render_secret"
+file = "src/app.cr"
+line = 72
+col = 16
+expect_includes = ["render_public"]
+expect_excludes = ["render_secret"]
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 72
+text = "    # scratch_vis"

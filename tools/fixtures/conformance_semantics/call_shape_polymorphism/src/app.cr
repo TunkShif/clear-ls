@@ -159,3 +159,53 @@ def exercise_call_shapes(maybe_str : String?) : Nil
 end
 
 exercise_call_shapes("ready")
+
+class CommentRoute
+  def self.with(
+    id,
+    # optional params
+    node = nil,
+    anchor : String? = nil,
+  ) : String
+    "/#{id}/#{node}/#{anchor}"
+  end
+end
+
+class OrderQuerySet(M)
+  include Enumerable(M)
+
+  def each(&)
+    yield M.new
+  end
+
+  def order(*fields : String | Symbol)
+    order(fields.to_a)
+  end
+
+  def order(fields : Array(String | Symbol))
+    self
+  end
+end
+
+class OrderPlayer
+  def name : String
+    "p"
+  end
+end
+
+def exercise_splats_and_comments : Nil
+  route_path = CommentRoute.with(id: 1)
+  # ^ hover:String
+  qs = OrderQuerySet(OrderPlayer).new.order(:id)
+  # ^ hover:OrderQuerySet(OrderPlayer)
+  players = qs.to_a.select do |player|
+    # ^ hover:Array(OrderPlayer)
+    #                          ^ hover:OrderPlayer
+    pname = player.name
+    # ^ hover:String
+    pname == "p"
+  end
+  _ = {route_path, players}
+end
+
+exercise_splats_and_comments

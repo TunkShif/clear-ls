@@ -61,3 +61,58 @@ def run_generics : String
 end
 
 run_generics
+
+def run_alias_literal : Int32
+  lit_map = StringMap{"a" => 1}
+  # ^ hover:"Hash(String, Int32)"
+  lit_entry = lit_map["a"]
+  # ^ hover:Int32
+  lit_entry
+end
+
+module AuthHelpers(T)
+  def current_user : T?
+    nil
+  end
+end
+
+module Queryable(T)
+  def results : Array(T)
+    [] of T
+  end
+end
+
+class ActionUser
+end
+
+class UserFollow
+  def followed_user : ActionUser
+    ActionUser.new
+  end
+end
+
+class UserFollowQuery
+  include Queryable(UserFollow)
+end
+
+module PaginatorHelpers
+  def paginate(query : Queryable(T)) : Tuple(Int32, Queryable(T)) forall T
+    {1, query}
+  end
+end
+
+class ShowAction
+  include AuthHelpers(ActionUser)
+  include PaginatorHelpers
+
+  def run
+    query = UserFollowQuery.new
+    page, follows = paginate(query)
+    #     ^ hover:Queryable(UserFollow)
+    users = follows.results.map(&.followed_user)
+    # ^ hover:Array(ActionUser)
+    {page, users}
+  end
+end
+
+_ = {run_alias_literal, ShowAction.new.run}

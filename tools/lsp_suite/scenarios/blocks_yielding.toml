@@ -40,3 +40,19 @@ line = 68
 needle = "all_items"
 expect_file = "src/app.cr"
 expect_line = 60
+
+[[steps]]
+action = "definition"
+name = "definition of try on captured block-ivar property cfg.hook.try"
+file = "src/app.cr"
+line = 85
+needle = "try"
+expect_min_count = 1
+
+[[steps]]
+action = "definition"
+name = "definition of &.call on captured block-ivar property cfg.hook.try &.call(1)"
+file = "src/app.cr"
+line = 85
+needle = "call"
+expect_min_count = 1

@@ -71,4 +71,19 @@ expect_type = "Int64"
 action = "edit_line"
 file = "src/app.cr"
 line = 149
+text = "  CommentRoute.with(id: 1, )"
+
+[[steps]]
+action = "signature_help"
+name = "signatureHelp on CommentRoute.with ignores comment inside parameter list"
+file = "src/app.cr"
+line = 149
+col = 27
+expect_contains = ["with(id, node = nil, anchor : String? = nil)"]
+expect_active_param = 1
+
+[[steps]]
+action = "edit_line"
+file = "src/app.cr"
+line = 149
 text = "  # scratch_edit"
