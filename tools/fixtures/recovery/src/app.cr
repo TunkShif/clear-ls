@@ -39,3 +39,39 @@ class Coll
     b = 2
   end
 end
+
+class RecoveryError < Exception
+end
+
+def classify(x : String | Int32)
+  case x
+  when String
+    y = "s"
+  when Int32
+    n = x
+  end
+end
+
+def run_rescue
+  val = 1
+rescue ex : RecoveryError
+  caught = ex
+ensure
+  done = 1
+end
+
+class BranchNode
+  def body : String
+    "ok"
+  end
+end
+
+def each_branch(& : BranchNode ->)
+  yield BranchNode.new
+end
+
+def inspect_when_var
+  each_branch do |when|
+    bval = when.body
+  end
+end

@@ -95,6 +95,23 @@ def _run_recovery(s: SuiteSession) -> None:
         s.check_hover(f"recovery hover a ({expr})", f, a_pos, expect_type="Int32")
         s.check_hover(f"recovery hover b ({expr})", f, b_pos, expect_type="Int32")
 
+    # Incomplete assignment before `when` preserves next-branch narrowing.
+    when_assign_line = s.pos_of(f, 'y = "s"')[0]
+    n_pos = s.pos_of(f, "n = x")
+    s.set_line(f, when_assign_line, "    y =")
+    s.check_hover("recovery hover n in when Int32 after y =", f, n_pos, expect_type="Int32")
+
+    # Incomplete assignment before `rescue` / `ensure` preserves bindings & clauses.
+    rescue_assign_line = s.pos_of(f, "val = 1")[0]
+    caught_pos = s.pos_of(f, "caught = ex")
+    done_pos = s.pos_of(f, "done = 1")
+    s.set_line(f, rescue_assign_line, "  val =")
+    s.check_hover("recovery hover caught in rescue after val =", f, caught_pos, expect_type="RecoveryError")
+    s.check_hover("recovery hover done in ensure after val =", f, done_pos, expect_type="Int32")
+
+    # `|when|` block param and `when.body` dot receiver stay typed.
+    s.check_hover("hover bval = when.body", f, s.pos_of(f, "bval = when.body"), expect_type="String")
+
 
 def _run_typeparams(s: SuiteSession) -> None:
     f = "src/box.cr"
