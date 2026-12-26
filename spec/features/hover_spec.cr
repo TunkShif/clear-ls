@@ -1180,4 +1180,28 @@ describe "hover on inline def-body macros" do
       c.hover!("src/app.cr", "t = q.total").should contain("t : Int32")
     end
   end
+
+  # #67: comments inside parameter lists must not break call resolution or return inference.
+  it "resolves calls to defs with comments in their parameter lists" do
+    files = {"src/app.cr" => <<-CR}
+      class Route
+        def self.with(
+          id,
+          # optional params
+          node = nil,
+          anchor : String? = nil,
+        ) : String
+          "/\#{id}"
+        end
+      end
+
+      path = Route.with(id: 1)
+      upper = path.upcase
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "path = Route").should contain("path : String\n")
+      c.hover!("src/app.cr", "with(id: 1)").should contain("def Route.with(id, node = nil, anchor : String? = nil) : String")
+    end
+  end
 end

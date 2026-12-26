@@ -44,4 +44,26 @@ describe "signature help" do
   it "returns nothing outside calls" do
     sig_help("def run(io : IO)\n  x = (1 + |)\nend\n").raw.should be_nil
   end
+
+  # #67: comments inside parameter lists must not appear as parameters or break overload matching.
+  it "ignores comments inside multi-line parameter lists" do
+    src = <<-CR
+      class Route
+        def self.with(
+          id,
+          # optional params
+          node = nil,
+          anchor : String? = nil,
+        ) : String
+          "/\#{id}"
+        end
+      end
+
+      def run
+        Route.with(id: 1, |)
+      end
+      CR
+    got = labels_and_active(sig_help(src))
+    got.should eq [{"with(id, node = nil, anchor : String? = nil) : String", "node = nil"}]
+  end
 end

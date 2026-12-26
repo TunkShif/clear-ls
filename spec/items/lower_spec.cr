@@ -1476,4 +1476,48 @@ describe Items do
       begin_fb.items.map(&.name).should eq ["dynamic_begin_def"]
     end
   end
+
+  # #67: comments inside param lists must not be lowered as positional parameters.
+  it "skips comments inside def, macro, and fun parameter lists" do
+    t = items_of(<<-CR)
+      class Route
+        def self.with(
+          id,
+          # optional params
+          node = nil,
+          # trailing comment
+          anchor : String? = nil,
+        ) : String
+          "/\#{id}"
+        end
+
+        macro build(
+          # macro comment
+          name,
+          value = nil,
+        )
+        end
+      end
+
+      lib LibC
+        fun printf(
+          # format string
+          fmt : UInt8*,
+          ...
+        ) : Int32
+      end
+      CR
+    with_def = find(t, "with")
+    sig = with_def.signature.not_nil!
+    sig.params.map(&.name).should eq ["id", "node", "anchor"]
+    sig.params.map(&.default).should eq [nil, "nil", "nil"]
+
+    build_macro = find(t, "build")
+    build_macro.signature.not_nil!.params.map(&.name).should eq ["name", "value"]
+
+    printf_fun = find(t, "printf")
+    printf_sig = printf_fun.signature.not_nil!
+    printf_sig.params.map(&.name).should eq ["fmt"]
+    printf_sig.variadic.should be_true
+  end
 end

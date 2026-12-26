@@ -642,7 +642,7 @@ module ClearLS::Items
       if list = node.field(Syntax::Field::Params)
         list.children.each do |p|
           variadic = true if !p.named? && p.type == "..."
-          next unless p.named?
+          next if !p.named? || p.trivia?
           params << lower_param(p)
         end
       end
@@ -1221,12 +1221,12 @@ module ClearLS::Items
             visibility: vis, doc: doc_for(child), conditions: @conds.dup, header: header, order: ord)
           rest = children[(i + 2)..]
           with_child_scope do
-            rest.each { |c| lower_stmt(c, ns.children, ns, Visibility::Public) if c.named? }
+            rest.each { |c| lower_stmt(c, ns.children, ns, Visibility::Public) if c.named? && !c.trivia? }
           end
           dest << ns
           return
         end
-        lower_stmt(child, dest, owner, vis) if child.named?
+        lower_stmt(child, dest, owner, vis) if child.named? && !child.trivia?
         i += 1
       end
     end
