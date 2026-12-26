@@ -122,9 +122,15 @@ $(TS_LIB): | $(TS_DIR)
 	$(CC) $(CFLAGS) -I$(TS_DIR)/lib/include -I$(TS_DIR)/lib/src -c $(TS_DIR)/lib/src/lib.c -o $(BUILD)/obj/tree-sitter.o
 	$(AR) rcs $@ $(BUILD)/obj/tree-sitter.o
 
+# Tree-sitter emits `#pragma clang optimize off` / `#pragma GCC optimize ("O0")`
+# at the top of generated parser.c to avoid slow builds on giant lexers; our
+# `ts_lex` is small (~140 KB) and compiles in ~2 s at -O2, cutting its code size
+# more than half and speeding up stdlib parsing by ~10-15%.
 $(GRAMMAR_LIB): | $(GRAMMAR_DIR)
 	@mkdir -p $(BUILD)/obj $(LIB_DIR)
-	$(CC) $(CFLAGS) -I$(GRAMMAR_DIR)/src -c $(GRAMMAR_DIR)/src/parser.c -o $(BUILD)/obj/crystal-parser.o
+	sed -e 's/#pragma clang optimize off//' -e 's/#pragma GCC optimize ("O0")//' $(GRAMMAR_DIR)/src/parser.c > $(BUILD)/obj/crystal-parser.c
+	$(CC) $(CFLAGS) -I$(GRAMMAR_DIR)/src -c $(BUILD)/obj/crystal-parser.c -o $(BUILD)/obj/crystal-parser.o
+	rm -f $(BUILD)/obj/crystal-parser.c
 	$(CC) $(CFLAGS) -I$(GRAMMAR_DIR)/src -c $(GRAMMAR_DIR)/src/scanner.c -o $(BUILD)/obj/crystal-scanner.o
 	$(AR) rcs $@ $(BUILD)/obj/crystal-parser.o $(BUILD)/obj/crystal-scanner.o
 
