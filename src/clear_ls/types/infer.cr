@@ -1330,6 +1330,17 @@ module ClearLS::Types
           return TypeExprParser.parse(entry.type, @table, Semantics::DefMap::PROGRAM)
         end
       end
+      # Inherited generic type parameter visible in a subtype's method body
+      # (e.g. `class UserQuery; include Queryable(User); def f; T.new; end`).
+      if !shadowed && !text.includes?("::")
+        self_inst = self_for(@ctx.self_type)
+        st = @table[self_inst]
+        if st.kind.named? && (sid = st.def_id) && !map[sid].types.has_key?(text)
+          if (bt = generic_bindings(sid, st.args)[text]?) && !@table.unknown?(bt)
+            return @table.metaclass(bt)
+          end
+        end
+      end
       @table.unknown
     end
 
@@ -3647,8 +3658,8 @@ module ClearLS::Types
           return ts unless ts.empty?
           next
         end
-        owner = map[m.owner]
-        t = TypeExprParser.parse(r, @table, m.owner, owner.type_params + sig.free_vars, c.self_type)
+        tparams = CallResolver.signature_tparams(map, @table, m.owner, sig, m.bindings)
+        t = TypeExprParser.parse(r, @table, m.owner, tparams, c.self_type)
         pt = @table[t]
         next unless pt.kind.proc?
         # Unbound `forall` vars stay open (`U` of `each_with_object` without
@@ -3685,8 +3696,7 @@ module ClearLS::Types
       return bindings if sig.free_vars.empty? && open.nil?
       open.try &.each { |p| bindings.delete(p) }
       sig.free_vars.each { |p| bindings.delete(p) }
-      owner = map[m.owner]
-      tparams = owner.type_params + sig.free_vars
+      tparams = CallResolver.signature_tparams(map, @table, m.owner, sig, m.bindings)
       (c.arg_params + c.named_params).each_with_index do |pi, i|
         next unless pi && (r = sig.params[pi].restriction) && (a = c.arg_types[i]?)
         next if sig.params[pi].kind.double_splat?
@@ -3800,7 +3810,7 @@ module ClearLS::Types
         r = Subst.apply(@table, t, free_var_bindings(c, block_ret))
         return still_open?(r) ? nil : r
       end
-      tparams = owner.type_params + sig.free_vars
+      tparams = CallResolver.signature_tparams(map, @table, m.owner, sig, m.bindings)
       ret = TypeExprParser.parse(text, @table, m.owner, tparams, self_t)
       # `def f : Void` returns nil (the compiler's `Void` return).
       return nil_t if ret == @table.void
@@ -3912,8 +3922,8 @@ module ClearLS::Types
       m = c.match
       sig = m.site.item.signature || return bindings
       if (!sig.free_vars.empty? || open) && block_ret && (bp = sig.params.find(&.kind.block?)) && (r = bp.restriction)
-        owner = map[m.owner]
-        pt = TypeExprParser.parse(r, @table, m.owner, owner.type_params + sig.free_vars, c.self_type)
+        tparams = CallResolver.signature_tparams(map, @table, m.owner, sig, m.bindings)
+        pt = TypeExprParser.parse(r, @table, m.owner, tparams, c.self_type)
         if @table[pt].kind.proc?
           ret_pat = @table[pt].args.last
           Subst.unify(@table, ret_pat, as_ancestor(block_ret, ret_pat), bindings)

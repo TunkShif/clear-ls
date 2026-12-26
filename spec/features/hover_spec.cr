@@ -1255,4 +1255,61 @@ describe "hover on inline def-body macros" do
       c.locations("textDocument/definition", "src/app.cr", "call(1)").should_not be_empty
     end
   end
+
+  # #72: macro-emitted and hand-written methods referencing inherited generic type
+  # parameters substitute the concrete type argument across returns, params, blocks, and bodies.
+  it "substitutes inherited generic type parameters in macro-emitted and subclass methods" do
+    files = {"src/app.cr" => <<-CR}
+      module PrimaryKeyQueryable(T)
+        macro included
+          def self.find(id) : T
+            new.find(id)
+          end
+
+          def self.first_with(sample : T) : T
+            sample
+          end
+
+          def find(id) : T
+            T.new
+          end
+
+          def each_item(& : T ->) : Nil
+          end
+        end
+      end
+
+      class User
+        def nickname : String
+          "alice"
+        end
+      end
+
+      class UserQuery
+        include PrimaryKeyQueryable(User)
+
+        def build_direct
+          T.new
+        end
+      end
+
+      def run
+        u = UserQuery.find(1)
+        n = u.nickname
+        u2 = UserQuery.first_with(u)
+        direct = UserQuery.new.build_direct
+        UserQuery.new.each_item do |item|
+          item_nick = item.nickname
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "u = UserQuery.find").should contain("u : User\n")
+      c.hover!("src/app.cr", "n = u.nickname").should contain("n : String\n")
+      c.hover!("src/app.cr", "u2 = UserQuery.first_with").should contain("u2 : User\n")
+      c.hover!("src/app.cr", "direct = UserQuery").should contain("direct : User\n")
+      c.hover!("src/app.cr", "item_nick = item.nickname").should contain("item_nick : String\n")
+    end
+  end
 end

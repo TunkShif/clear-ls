@@ -352,6 +352,29 @@ module ClearLS::Types
       result
     end
 
+    # Type parameter names visible in a method's signature: the owner's own
+    # type params, the method's `forall` free vars, plus any inherited generic
+    # type params present in *bindings* (e.g. `include Queryable(User)` making
+    # `T` visible in both macro-emitted and hand-written defs of the includer),
+    # without shadowing a type directly declared on *owner_id*.
+    def self.signature_tparams(
+      map : Semantics::DefMap,
+      table : TypeTable,
+      owner_id : Semantics::TypeId,
+      sig : Items::Signature,
+      bindings : Hash(String, TyId),
+    ) : Array(String)
+      owner = map[owner_id]
+      tparams = owner.type_params + sig.free_vars
+      bindings.each do |k, v|
+        next if table.unknown?(v)
+        next if tparams.includes?(k)
+        next if owner.types.has_key?(k)
+        tparams << k
+      end
+      tparams
+    end
+
     # Parsed restriction of parameter *pi* with the receiver's generic
     # bindings applied; nil when unrestricted. A class method called on a
     # bare generic (`Set.new([1])`) leaves the receiver's own params free:
@@ -362,8 +385,8 @@ module ClearLS::Types
         sig = c.signature.not_nil!
         text = sig.params[pi].restriction
         if text
-          owner = map[c.match.owner]
-          t = TypeExprParser.parse(text, @table, c.match.owner, owner.type_params + sig.free_vars, c.self_type)
+          tparams = CallResolver.signature_tparams(map, @table, c.match.owner, sig, c.match.bindings)
+          t = TypeExprParser.parse(text, @table, c.match.owner, tparams, c.self_type)
           bindings = free_owner_params(c, sig) || c.match.bindings
           unless sig.free_vars.empty?
             bindings = bindings.reject { |k, _| sig.free_vars.includes?(k) }
