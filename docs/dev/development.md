@@ -1,5 +1,7 @@
 # Development
 
+> **Note:** This project was formerly known as `clear-ls` (repository: `opal-ls`). Historical documents under `docs/archive/`, `docs/dev/macro-diff.md`, and earlier GitHub issues keep the original name for historical context.
+
 ## Setup
 
 Crystal 1.22 (1.21.0 crashed at startup), a C compiler, `git`, `make`;
@@ -17,7 +19,7 @@ make release           # optimised binary; use it in the editor and for timings
 ```
 
 The first build after `make distclean` clones Tree-sitter v0.26.9 and
-clear-ls's tree-sitter-crystal (`GRAMMAR_REPO` at `GRAMMAR_REV`: the fork
+opal's tree-sitter-crystal (`GRAMMAR_REPO` at `GRAMMAR_REV`: the fork
 `TunkShif/tree-sitter-crystal` on GitHub) into `vendor/` (gitignored) and
 installs the shard into `lib/`. After a `GRAMMAR_REV` bump, `make
 grammar-update`; grammar workflow in
@@ -33,7 +35,7 @@ make && make spec             # all green
 make verify-static
 make release && make lsp-check && make nvim-check
 python3 tools/bench/warm.py   # warm-start criteria on Marten
-bin/clear-ls settings-doc > docs/settings.md   # after changing settings.cr
+bin/opal settings-doc > docs/settings.md   # after changing settings.cr
 ```
 
 Then read [architecture.md](architecture.md) for the code map and
@@ -41,10 +43,10 @@ Then read [architecture.md](architecture.md) for the code map and
 
 ## Workflow
 
-Every change starts from a [GitHub issue](https://github.com/TunkShif/clear-ls/issues):
+Every change starts from a [GitHub issue](https://github.com/TunkShif/opal-ls/issues):
 
 1. **File or pick an issue.** Use the `bug` template for defects (a
-   minimal repro, and the environment: clear-ls version or commit,
+   minimal repro, and the environment: opal version or commit,
    Crystal version, OS, editor; expected vs actual behaviour),
    `enhancement` for features, or `question` for design decisions —
    those must be settled in the issue before implementing.
@@ -95,9 +97,9 @@ checks depend on) and `tools/external/` (third-party code).
 
 ## Versions
 
-`ClearLS::VERSION` (`src/clear_ls/version.cr`) and `shard.yml`'s
+`Opal::VERSION` (`src/opal/version.cr`) and `shard.yml`'s
 `version` stay equal. The version is reported in `serverInfo` and by
-`clear-ls version`. It is also part of the persistent cache's build key
+`opal version`. It is also part of the persistent cache's build key
 ([persistent-cache.md](design/persistent-cache.md#invalidation-key)), so
 a wrong version can make a new binary read caches written by an old one.
 
@@ -106,7 +108,7 @@ While pre-1.0, `0.<minor>.<patch>`:
 - **Minor** = user-visible features or behaviour changes: set in the
   commit that lands the change (`chore: release 0.N.0`), patch reset to 0.
 - **Patch** = fixes. Also bumped in any commit that changes what is
-  cached or how it is read: item lowering (`src/clear_ls/items/`), the
+  cached or how it is read: item lowering (`src/opal/items/`), the
   grammar pin, the cache codec, the stable hash, or the compiler facts
   exporter. The bump goes in the same commit as the change.
 - Bumping the cache `SCHEMA` (format change) also bumps the patch.
@@ -118,14 +120,14 @@ Where to put a new test (three complementary layers):
 | Layer | Command | When to add a test here |
 |---|---|---|
 | **Unit & feature specs** (`spec/`) | `make spec` / `make spec-fast` | Every bug fix or feature: fast in-process white-box specs via `FeatureClient` (fake prelude by default). |
-| **Black-box stdio suite** (`tools/lsp_suite/`) | `make lsp-check` | User-visible LSP features, Crystal semantics against the real stdlib + prelude, protocol behavior, and portable cross-server checks (`clear-ls`, `marmennill`, `microlite`, `crystalline`). |
+| **Black-box stdio suite** (`tools/lsp_suite/`) | `make lsp-check` | User-visible LSP features, Crystal semantics against the real stdlib + prelude, protocol behavior, and portable cross-server checks (`opal`, `marmennill`, `microlite`, `crystalline`). |
 | **Headless Neovim E2E** (`tools/nvim/`) | `make nvim-check` | Real-editor client behavior only: `vim.lsp.completion` conversion & `vim.snippet` expansion, `apply_workspace_edit`, insert-mode autotrigger, `LspProgress`, multi-root folder UI, diagnostics reload, or macOS `/var` symlink URI handling. |
 
 Avoid adding pure JSON-RPC `request_sync` hover/definition/completion checks to `tools/nvim/`; put those in `tools/lsp_suite/` so they run faster without Neovim debounce overhead and work across all Crystal LSP profiles.
 
 Layout:
 
-- **Unit specs** mirror `src/clear_ls/`: `src/clear_ls/ide/block_form.cr`
+- **Unit specs** mirror `src/opal/`: `src/opal/ide/block_form.cr`
   is tested in `spec/ide/block_form_spec.cr`.
 - **Feature specs** in `spec/features/` drive the server end to end
   through `FeatureClient` (`spec/support/feature_client.cr`): a temp
@@ -182,7 +184,7 @@ real-editor E2E checks (`make nvim-check`), an LSP timing script, and a
 type-regression diff.
 
 **Language parity:** `make bin/probes/type_marks && tools/probes/book_diff.py`
-compares clear-ls with the compiler on the book fixtures; it prints
+compares opal with the compiler on the book fixtures; it prints
 nothing but per-file counts when there is no mismatch. Run it next to the
 regression diff below when changing inference.
 
@@ -229,7 +231,7 @@ paths. Per-phase numbers from earlier work are in
 | Spec suite (`make spec`) | 502 examples, ~1.7–2 min (Phase 13 case fixtures run the real compiler, the stdlib require round trip) |
 | Block form round trip (full stdlib) | 5195 blocks: 5109 convert, 86 refused, ~4 min with `BLOCK_FILES=9999 BLOCKS_PER_FILE=9999` |
 | Book parity (`tools/probes/book_diff.py`) | 565 markers: 540 match, 25 accepted, 0 mismatches |
-| Marten soak (`tools/bench/soak.py`) | index 0.82–0.90 s cold (`CLEAR_LS_ARGS=--no-cache`) / ~130 MB RSS; 100 specs + 10 searches 234–261 MB; hover p99 during a search 38–80 ms |
+| Marten soak (`tools/bench/soak.py`) | index 0.82–0.90 s cold (`OPAL_ARGS=--no-cache`) / ~130 MB RSS; 100 specs + 10 searches 234–261 MB; hover p99 during a search 38–80 ms |
 | Marten warm-up (`tools/bench/warm.py`) | ~7.5 s idle, RSS 300–318 MB; first references after it 88 ms (cold 1.3 s, warm 36–44 ms) |
 | Marten sweep (`tools/bench/sweep.py`, 120 s) | 64,696 requests, 0 errors, 1 answer over 300 ms (hover at `template/tag/super.cr:23`, 0.6–0.9 s) |
 | Startup probe, Marten (`bin/probes/startup`) | load median ~780 ms uncached (700–920), 390–800 ms from the global cache; `detect` 17–44 ms (Phase 15: both commands at once) |

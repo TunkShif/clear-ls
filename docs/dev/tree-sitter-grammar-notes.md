@@ -1,12 +1,12 @@
 # Tree-sitter grammar notes
 
-Grammar: clear-ls's own `tree-sitter-crystal`: upstream
+Grammar: opal's own `tree-sitter-crystal`: upstream
 [crystal-lang-tools/tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal)
-`50ca9e6` plus the commits on branch `clear-ls`, pinned in the Makefile
+`50ca9e6` plus the commits on branch `opal`, pinned in the Makefile
 (`GRAMMAR_REPO`, `GRAMMAR_REV`). Tree-sitter CLI and runtime 0.26.9.
 `GRAMMAR_REPO` is the fork,
 [TunkShif/tree-sitter-crystal](https://github.com/TunkShif/tree-sitter-crystal)
-(`main`: upstream plus clear-ls's commits; consolidated at `32319fe` in
+(`main`: upstream plus opal's commits; consolidated at `32319fe` in
 Phase 19, updated to `9edc7d2` with systemic scanner lookahead for
 keyword named arguments and keyword type declarations, reserved
 block/clause keywords, declarations as macro call arguments, and
@@ -19,7 +19,7 @@ state-table reductions: 24,313 states / 5,358 large states / 60.0 MB
 
 ## Changing the grammar
 
-Needs Node and the tree-sitter CLI 0.26.9 (building clear-ls needs
+Needs Node and the tree-sitter CLI 0.26.9 (building opal needs
 neither: `src/parser.c` is committed in the grammar repository).
 
 1. `tools/build/grammar_coverage.sh save` (baseline of failing stdlib and
@@ -38,7 +38,7 @@ neither: `src/parser.c` is committed in the grammar repository).
    the same override for `make`); the committed pin always names a
    commit on the fork, so a fresh clone builds without the local one.
 4. `make syntax-gen`; review the `kinds.cr` diff (a renamed or removed
-   `Kind`/`Field` is fixed in clear-ls in the same commit).
+   `Kind`/`Field` is fixed in opal in the same commit).
 5. `tools/build/grammar_coverage.sh check`: no file lost (exit 1 otherwise);
    `make grammar-test`, `make spec`, and a types dump over repo and
    stdlib (`tools/probes/types_diff.py`).
@@ -85,7 +85,7 @@ Item lowering must therefore recognise declarations inside `ERROR` nodes
 (e.g. `ERROR` starting with `class`/`module` keyword + `constant`), and use
 the previous good item tree for regions swallowed by recovery.
 
-## Impact on clear-ls
+## Impact on opal
 
 Small. Tree-sitter recovers locally, so a gap usually produces one `ERROR`
 node inside an otherwise intact tree. Lowering treats `ERROR`/`MISSING` nodes
@@ -93,7 +93,7 @@ as placeholders, so surrounding declarations and bodies are still indexed.
 Parse errors are not published as diagnostics by default; the compiler owns
 diagnostics.
 
-Grammar fixes go into clear-ls's grammar (Phase 19): see "Changing the
+Grammar fixes go into opal's grammar (Phase 19): see "Changing the
 grammar". Upstream PRs are not offered for now.
 
 ## Threading notes

@@ -22,7 +22,7 @@ from scenarios import DIAG_FIXTURE_DIR, FIXTURES_DIR, SCENARIOS  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate clear-ls showcase assets.")
+    parser = argparse.ArgumentParser(description="Generate opal showcase assets.")
     parser.add_argument(
         "--only",
         help="Comma-separated list of scenario IDs to generate (default: all).",

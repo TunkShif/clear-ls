@@ -73,7 +73,7 @@ changing it. Grammar quirks are in
 ## Inference
 
 - `lib` and `out` are reserved words in Crystal code too (not just as
-  params): `lib = ...`, `out = [] of X` fail to parse in clear-ls's own
+  params): `lib = ...`, `out = [] of X` fail to parse in opal's own
   source.
 - Summary shapes: over the per-def cap, return summaries must keep the
   caller's block value (else `yield` is Pending and `if v; yield v; end`
@@ -89,7 +89,7 @@ changing it. Grammar quirks are in
   for them, or two different patches of one revision share results.
 - `&.a.b` lowers to `b` with receiver `a`, both implicit-object calls;
   only the outermost call's parent is the block.
-- The compiler narrows only locals (`if @a` leaves `@a` nilable); clear-ls
+- The compiler narrows only locals (`if @a` leaves `@a` nilable); opal
   does the same on purpose.
 - Rebuild probe binaries after source changes before comparing numbers.
 - A file body spans every namespace of its file: use the program as its
@@ -284,7 +284,7 @@ changing it. Grammar quirks are in
   `@path_cache`, or `@subtypes_index`.
 - `String#hash` / `Object#hash` are seeded per process: never persist
   them or compare them across processes (Phase 11 cache, compiler fact
-  digests). Use `ClearLS::StableHash`.
+  digests). Use `Opal::StableHash`.
 - **Persistent cache.** Changing `Items::Item` (or any record in
   `items/item.cr`/`cond.cr`) needs the codec in `cache/pack.cr` updated;
   `spec/cache/pack_spec.cr` compares every ivar and fails if not. Bump
@@ -346,7 +346,7 @@ changing it. Grammar quirks are in
   changed files).
 - `soak.py`/`sweep.py` measure a cold server: `lsp_client.py` turns the
   warm-up off unless the script asks (`warm.py`); pass `--no-cache` with
-  `CLEAR_LS_ARGS` to measure parsing.
+  `OPAL_ARGS` to measure parsing.
 - Don't keep `Infer` objects for many bodies (~100 KB each): keep
   `Typing#call_facts` or summaries (the warm-up's 772 MB lesson).
 - **LSP JSON: omit optional fields, never send `null`.** Neovim's
@@ -354,8 +354,8 @@ changing it. Grammar quirks are in
   `vim.NIL`. Build optional fields conditionally
   (`completion_item_json`).
 - **Settings:** add keys to `Settings::KEYS` and regenerate
-  `docs/settings.md` (`bin/clear-ls settings-doc`); the spec fails
-  otherwise. Rebuild `bin/clear-ls` first: the spec compares against
+  `docs/settings.md` (`bin/opal settings-doc`); the spec fails
+  otherwise. Rebuild `bin/opal` first: the spec compares against
   the source, the command prints from the binary.
 - **Setters are `name=` calls with no HIR argument**: the value is the
   parent assignment's (`Infer#setter_value`). Code that looks for `name=`
@@ -374,7 +374,7 @@ changing it. Grammar quirks are in
 - **Stdlib facts (Phase 20).** `require` takes no absolute path: the
   stdlib program requires by name, with `CRYSTAL_PATH` set to the stdlib
   in a temp directory (a project `lib/json` would shadow `json`). Crystal
-  types ivars with the same guessing rules clear-ls copies: a fact only
+  types ivars with the same guessing rules opal copies: a fact only
   helps where the copy is weaker. The compiler locates defs in a
   `{% begin %}` at its `{%`, enum predicates at the member's name, and
   lists inherited ivars on every subclass and `lib` funs as both
@@ -418,7 +418,7 @@ changing it. Grammar quirks are in
   `timeout`, `ldd` and `/proc` don't exist (`tools/` falls back).
 - **Release binaries and `make`:** `$(BIN)` used to depend on the phony
   `deps`, so `make spec` and `make verify-static` rebuilt
-  `bin/clear-ls` as a debug build even right after `make release` (a
+  `bin/opal` as a debug build even right after `make release` (a
   3× "regression" in a timing). Fixed in Phase 15; still, `make spec`
   rebuilds it (debug) whenever sources changed: run `make release` last
   before timing.

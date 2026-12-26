@@ -100,12 +100,12 @@
   past the selection, and the buffer must parse.
 - **Macro calls as values**: a call that resolves only to macros
   (`pp!`, `Slice[1, 2]`, `Di[UserService]`) is typed lazily on demand by
-  expanding it in clear-ls's own macro evaluator — `@type`, `Path#resolve`,
+  expanding it in opal's own macro evaluator — `@type`, `Path#resolve`,
   and `TypeNode` methods (`methods`, `annotations`, `<`, …) resolve against
   the whole program — and typing the expansion in the caller's scope, so
   hover, completion and navigation work on the result.
 - **Macro expansion preview** with `crystal tool expand` on the saved file
-  (`clearLs/expandMacro`; see [Neovim](editors.md#neovim)).
+  (`opal/expandMacro`; see [Neovim](editors.md#neovim)).
 - **Residual compiler facts**: background compiler checks fill in what
   owned macro expansion cannot determine on its own — undeclared instance
   variable types (`@x = expr`, `out @x`), macro-generated def bodies that

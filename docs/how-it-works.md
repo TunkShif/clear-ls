@@ -43,7 +43,7 @@ crystal build / tool (background) → diagnostics, residual compiler facts, expa
   compiled from pinned sources and linked into the binary. There's no
   dynamic dependency to install.
 
-The code is organized in layers under `src/clear_ls/`: `base`, `syntax`,
+The code is organized in layers under `src/opal/`: `base`, `syntax`,
 `macros`, `vfs`, `items`, `cache`, `semantics`, `workspace`, `hir`, `flow`,
 `types`, `compiler`, `ide` and `lsp`. Each layer depends only on the layers
 below it, and only `syntax/` uses Tree-sitter directly. The `ide` layer has
@@ -62,7 +62,7 @@ no protocol types, and `lsp` maps it to JSON-RPC.
 - [Book gaps](dev/book-gaps.md): known differences from the language
   reference.
 - [Tree-sitter grammar notes](dev/tree-sitter-grammar-notes.md): changing
-  clear-ls's grammar, coverage and known parse gaps.
+  opal's grammar, coverage and known parse gaps.
 - [Settings](settings.md), [Roadmap](archive/roadmap.md),
   [Status](archive/status.md).
 

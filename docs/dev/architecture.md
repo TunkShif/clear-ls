@@ -1,4 +1,4 @@
-# clear-ls architecture
+# opal architecture
 
 How the code is organised and why. Phase plans and status live in
 [roadmap.md](../archive/roadmap.md); pitfalls in [gotchas.md](gotchas.md); known
@@ -8,7 +8,7 @@ prototype; names differ, architecture applies).
 
 ## Layers
 
-`src/clear_ls/`, dependencies point downward (a layer only uses the ones
+`src/opal/`, dependencies point downward (a layer only uses the ones
 above it in this table):
 
 | Layer | Files | Role |
@@ -34,8 +34,8 @@ above it in this table):
 CLI (`src/main.cr`): `lsp [--no-cache]`, `dump-cst [--ranges] FILE`,
 `dump-items FILE`, `dump-hir FILE LINE`, `dump-cfg FILE LINE`,
 `cache info|clear [ROOT]`, `version`. Requests beyond LSP:
-`clearLs/syntaxTree`, `clearLs/expandMacro`, `clearLs/clearCache`,
-`clearLs/memoryStats`, `clearLs/perfStats` (see README / [editors.md](../editors.md)).
+`opal/syntaxTree`, `opal/expandMacro`, `opal/clearCache`,
+`opal/memoryStats`, `opal/perfStats` (see README / [editors.md](../editors.md)).
 
 ## Pipeline
 
@@ -110,7 +110,7 @@ crystal build/tool (background fibers) → diagnostics, residual compiler facts,
   non-project views LRU-evict, and transient `Syntax::Tree` / `Syntax::Parser`
   instances dispose deterministically (`#dispose`).
 - **The compiler is authoritative but never blocks.** Diagnostics come only
-  from `crystal build --no-codegen`; clear-ls publishes no approximate
+  from `crystal build --no-codegen`; opal publishes no approximate
   errors. Compiler work runs on fibers. Requests that need it either use
   cached results (facts) or are answered later (`LSP::Deferred`).
 - **Compiler facts are strictly the residual/fallback layer.** Declaration
@@ -329,11 +329,11 @@ big tables via `truncated_value`.
   [persistent-cache.md](design/persistent-cache.md).
 - Compiler facts per entry point are pre-filtered by
   `CompilerFacts.filter_source_defs`, merged and `prepare`d on an `Isolated`
-  execution context (`clear-ls-entry-facts`), saved to
-  `.clear-ls/cache/facts.pack` after every check, and applied on
+  execution context (`opal-entry-facts`), saved to
+  `.opal/cache/facts.pack` after every check, and applied on
   `initialized` (`restore_facts`) before the first check; per-file digests
   still drop facts of changed files. The stdlib facts pack is read there too
-  and `prepare`d on an `Isolated` execution context (`clear-ls-stdlib-facts`),
+  and `prepare`d on an `Isolated` execution context (`opal-stdlib-facts`),
   then given to the indexes (`restore_stdlib_facts`). Export:
   `export_stdlib_facts` after a completed check, once per key and session.
 - `lsp/warmup.cr`: after indexing, a fiber infers workspace project and
@@ -656,7 +656,7 @@ the archived [roadmap](../archive/roadmap.md)):
 - Module instance methods: `self` inside a module def is the module type,
   not "any includer".
 - Inlay hints don't cover parameters.
-- The first start of a project, and starts after a clear-ls or Crystal
+- The first start of a project, and starts after a opal or Crystal
   upgrade, parse everything (~0.6 s, ~0.85 s on Marten); requires are
   resolved on every start.
 - Compiler facts from the cache can be stale when the file that caused

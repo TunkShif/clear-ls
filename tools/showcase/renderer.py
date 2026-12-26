@@ -1,7 +1,7 @@
 """HTML/CSS editor-card renderer + headless Chrome screenshotter + Pillow GIF
 stitcher for `tools/showcase/`.
 
-Renders real `clear-ls` LSP data (inlay hints, hover cards, signature help,
+Renders real `opal` LSP data (inlay hints, hover cards, signature help,
 completion popups, peek windows, references panels, code actions, rename bars,
 and compiler diagnostics) into crisp 2x PNGs and lightweight animated GIFs.
 """
@@ -133,7 +133,7 @@ def render_code_line(
 
 
 def render_hover_markdown(md: str) -> str:
-    """Convert clear-ls hover markdown into styled HTML blocks."""
+    """Convert opal hover markdown into styled HTML blocks."""
     blocks = [b.strip() for b in md.strip().split("\n\n") if b.strip()]
     parts: list[str] = []
     for b in blocks:
@@ -463,7 +463,7 @@ def build_window_html(
     panel_after_line: tuple[int, str] | None = None,
     mode: str = "NORMAL",
     status_pos: str = "",
-    status_right: str = "clear-ls · crystal",
+    status_right: str = "opal · crystal",
     extra_css: str = "",
 ) -> str:
     hints_by_line = hints_by_line or {}
@@ -541,7 +541,7 @@ def _trim_image(img: Image.Image, pad: int = 36) -> Image.Image:
 def render_png(html_str: str, out_png: Path, width: int = 820, height: int = 680) -> tuple[int, int]:
     chrome = find_chrome()
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="clear-ls-render-") as td:
+    with tempfile.TemporaryDirectory(prefix="opal-render-") as td:
         tmp_html = Path(td) / "card.html"
         tmp_png = Path(td) / "raw.png"
         tmp_html.write_text(html_str)
@@ -577,7 +577,7 @@ def render_gif(
     out_gif.parent.mkdir(parents=True, exist_ok=True)
     imgs: list[Image.Image] = []
     durations: list[int] = []
-    with tempfile.TemporaryDirectory(prefix="clear-ls-gif-") as td:
+    with tempfile.TemporaryDirectory(prefix="opal-gif-") as td:
         td_path = Path(td)
         for idx, (html_str, dur_ms) in enumerate(frames):
             tmp_html = td_path / f"f{idx:02d}.html"

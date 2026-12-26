@@ -1,4 +1,4 @@
-"""Drive a real `clear-ls lsp` process to export grounded LSP responses for
+"""Drive a real `opal lsp` process to export grounded LSP responses for
 showcase scenarios. Reuses `tools/lsp_client.py`."""
 
 import os
@@ -17,20 +17,20 @@ import lsp_client  # noqa: E402
 
 
 def resolve_binary() -> str:
-    env_bin = os.environ.get("CLEAR_LS_BIN")
+    env_bin = os.environ.get("OPAL_BIN")
     if env_bin and os.path.isfile(env_bin):
         return env_bin
     for cand in [
-        REPO_ROOT / "bin" / "clear-ls",
-        Path.home() / ".local" / "bin" / "clear-ls",
+        REPO_ROOT / "bin" / "opal",
+        Path.home() / ".local" / "bin" / "opal",
     ]:
         if cand.is_file():
             return str(cand)
-    found = shutil.which("clear-ls")
+    found = shutil.which("opal")
     if found:
         return found
     raise FileNotFoundError(
-        "clear-ls binary not found. Build with `make release` or set CLEAR_LS_BIN."
+        "opal binary not found. Build with `make release` or set OPAL_BIN."
     )
 
 
@@ -49,15 +49,15 @@ def server_version(binary: str) -> str:
 
 
 class ShowcaseSession:
-    """Wraps a `clear-ls lsp` client rooted at a temporary copy of a fixture
+    """Wraps a `opal lsp` client rooted at a temporary copy of a fixture
     directory so edits/renames never dirty the checked-in fixtures."""
 
     def __init__(self, fixture_dir: Path, compiler: bool = False, init_options=None):
         self.binary = resolve_binary()
-        os.environ["CLEAR_LS_BIN"] = self.binary
+        os.environ["OPAL_BIN"] = self.binary
         lsp_client.BIN = self.binary
 
-        self.tmp = Path(tempfile.mkdtemp(prefix="clear-ls-showcase-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="opal-showcase-"))
         self.root = self.tmp / "project"
         shutil.copytree(fixture_dir, self.root)
         # Resolve macOS /var -> /private/var symlink so URIs match.

@@ -3,23 +3,23 @@
 Your editor starts the server on stdio:
 
 ```sh
-clear-ls lsp [--log-level debug] [--log-file PATH] [--no-cache]
+opal lsp [--log-level debug] [--log-file PATH] [--no-cache]
 ```
 
 Other commands:
 
 | Command | |
 |---|---|
-| `clear-ls version` | Version, build ID and grammar ABI |
-| `clear-ls cache info [ROOT]` | Locations and sizes of the persistent cache |
-| `clear-ls cache clear [ROOT]` | Delete a project's cache and the global packs it uses |
-| `clear-ls settings-doc` | Print the settings reference |
-| `clear-ls dump-cst FILE` / `dump-items FILE` | Print the syntax tree or the declarations of a file |
-| `clear-ls dump-hir FILE LINE` / `dump-cfg FILE LINE` | Print the body IR or control-flow graph of the `def` at LINE |
+| `opal version` | Version, build ID and grammar ABI |
+| `opal cache info [ROOT]` | Locations and sizes of the persistent cache |
+| `opal cache clear [ROOT]` | Delete a project's cache and the global packs it uses |
+| `opal settings-doc` | Print the settings reference |
+| `opal dump-cst FILE` / `dump-items FILE` | Print the syntax tree or the declarations of a file |
+| `opal dump-hir FILE LINE` / `dump-cfg FILE LINE` | Print the body IR or control-flow graph of the `def` at LINE |
 
 ## Set up your project: list programs in `shard.yml`
 
-clear-ls resolves a project's entry points (used for both the static index and
+opal resolves a project's entry points (used for both the static index and
 background `crystal build --no-codegen` checks) in this order:
 
 1. `compiler.entries` setting (if configured for the root).
@@ -38,7 +38,7 @@ targets:
    `require "<name>"`), when `targets` is omitted.
 
 If none of these resolve to an existing file in a `shard.yml` project (or if a
-configured `targets.*.main` / `compiler.entries` path is missing), clear-ls
+configured `targets.*.main` / `compiler.entries` path is missing), opal
 emits a once-per-root warning: the static index falls back to walking `src/`
 and compiler checks run per-file (single-file mode), which can report false
 errors for files that expect to be required from an entry point. A file outside
@@ -53,22 +53,22 @@ version of a file. Everything else uses the text in the buffer.
 
 ## Cache
 
-- Stdlib and shard declarations are cached in `~/.cache/clear-ls` (on macOS,
-  `~/Library/Caches/clear-ls`; override with `CLEAR_LS_CACHE_DIR`). All
+- Stdlib and shard declarations are cached in `~/.cache/opal` (on macOS,
+  `~/Library/Caches/opal`; override with `OPAL_CACHE_DIR`). All
   projects share this cache.
 - The stdlib's compiler facts are cached there too, for each Crystal version
   and target.
 - Project declarations and the last compiler facts are cached in
-  `<project>/.clear-ls/cache/`. That directory contains its own `.gitignore`.
+  `<project>/.opal/cache/`. That directory contains its own `.gitignore`.
 
-When you upgrade clear-ls or Crystal, or change the target, the cache is
+When you upgrade opal or Crystal, or change the target, the cache is
 rebuilt automatically. A damaged cache file is ignored. To start from scratch,
-run `clear-ls cache clear`, or send the `clearLs/clearCache` request from your
+run `opal cache clear`, or send the `opal/clearCache` request from your
 editor.
 
 ## Configuration
 
-Pass settings as `initializationOptions`, or under `clearLs` with
+Pass settings as `initializationOptions`, or under `opal` with
 `workspace/didChangeConfiguration`. Available groups: `compiler.*`,
 `completion.*`, `inlayHints.*`, `references.*`, `budgets.*`, `cache.*` and
 `warmup.*`. Each setting is documented in

@@ -1,6 +1,6 @@
 # Persistent index cache (Phase 11)
 
-Design for the cache that lets clear-ls skip parsing and lowering on
+Design for the cache that lets opal skip parsing and lowering on
 start. Measured before writing it (October 2026, release build, Crystal
 1.22.0); the plan and its outcome are in the
 [roadmap](../../archive/roadmap.md#phase-11--startup-and-warm-caches).
@@ -16,7 +16,7 @@ start. Measured before writing it (October 2026, release build, Crystal
   every file under `src/`, committed or not, and the grammar commit) +
   `SCHEMA` (`8`) in the header; the grammar ABI is implied by the grammar commit.
 - Local packs are keyed by Crystal version, target and `CRYSTAL_PATH`.
-- Commands: `clear-ls cache info|clear [ROOT]`; no `--no-cache` for the
+- Commands: `opal cache info|clear [ROOT]`; no `--no-cache` for the
   other CLI commands (they don't use the cache).
 - Packs aren't decoded lazily per file in practice: every indexed file is
   decoded at start (23–27 ms for Marten's 5.9 MB).
@@ -46,7 +46,7 @@ is DefMap building and require resolution, which step 1 measures.
 ## What a cached entry depends on
 
 An `Items::ItemTree` depends only on the file's **text** and on the
-clear-ls build (grammar, lowering code):
+opal build (grammar, lowering code):
 
 - `{% if flag?(...) %}` is kept as `Cond`s and evaluated later (require
   resolution, DefMap), so target flags don't enter the tree.
@@ -62,7 +62,7 @@ projects, while resolved requires and word sets cannot.
 
 | | global | project-local |
 |---|---|---|
-| where | `$XDG_CACHE_HOME/clear-ls/` (else `~/.cache/clear-ls/`); macOS `~/Library/Caches/clear-ls/`; Windows `%LOCALAPPDATA%\clear-ls\`; override `CLEAR_LS_CACHE_DIR` / `initializationOptions.cache.dir` | `<root>/.clear-ls/cache/`, with `.clear-ls/.gitignore` containing `*` |
+| where | `$XDG_CACHE_HOME/opal/` (else `~/.cache/opal/`); macOS `~/Library/Caches/opal/`; Windows `%LOCALAPPDATA%\opal\`; override `OPAL_CACHE_DIR` / `initializationOptions.cache.dir` | `<root>/.opal/cache/`, with `.opal/.gitignore` containing `*` |
 | contents | item trees of the stdlib and of each shard version; stdlib compiler facts; `<pack>.expansions.pack` sibling packs for depth-0 macro expansions | item trees of project files, path dependencies and extra `CRYSTAL_PATH` entries; resolved requires; word sets; the list of global packs used; residual compiler facts (below) |
 | pack key | stdlib: `stdlib-<crystal version>-<hash of the stdlib's real path>`; shard: `shard-<name>-<version>` from `lib/.shards.info` | one manifest per project |
 
@@ -77,7 +77,7 @@ projects, while resolved requires and word sets cannot.
   checkouts and touched files are checked by content; entries aren't
   re-stamped (two checkouts would rewrite the pack on alternating
   starts).
-- **Directory listings** (Phase 15): `<root>/.clear-ls/cache/dirs.pack`
+- **Directory listings** (Phase 15): `<root>/.opal/cache/dirs.pack`
   keeps the names of each walked directory by its mtime (which changes
   on add, remove or rename), so an unchanged directory isn't opened.
   Children are still `stat`-ed (kinds, nested `shard.yml`).
@@ -87,7 +87,7 @@ projects, while resolved requires and word sets cannot.
   stdlib (json, http, ...). A pack is extended with new entries when a
   project needs files it lacks (merge → new pack → rename). Indexing the
   whole stdlib (1646 files) once in the background is a later option.
-- **Eviction.** Packs record their last use; `clearLs/clearCache` and
+- **Eviction.** Packs record their last use; `opal/clearCache` and
   start-up housekeeping drop packs that weren't used for 30 days, and
   stdlib packs of Crystal installations that no longer exist.
 
@@ -96,7 +96,7 @@ projects, while resolved requires and word sets cannot.
 Every pack header holds a build key; a mismatch means the pack is
 ignored and rewritten, never an error.
 
-- `ClearLS::VERSION`: bumped as part of the workflow
+- `Opal::VERSION`: bumped as part of the workflow
   ([development.md](../development.md#versions)).
 - `Cache::SCHEMA`: an integer bumped when the file format changes.
 - `Syntax::Grammar.abi_version` and the tree-sitter-crystal commit.
@@ -112,7 +112,7 @@ so the pack name changes. Specs use a temp cache directory.
 Crystal's `String#hash` is seeded randomly per process (two runs of
 `p "hello".hash` print different values). `ItemTree#fingerprint`,
 `Index.words` and `CompilerFacts#digests` all use it, so as written they
-can't be stored. They move to a fixed 64-bit hash written in clear-ls,
+can't be stored. They move to a fixed 64-bit hash written in opal,
 such as FNV-1a or xxHash64. Not `Digest::CRC32` (adds libz) or
 `Digest::SHA256` (adds OpenSSL): the binary links neither today.
 
@@ -123,7 +123,7 @@ because it is several times larger and slower to decode; MessagePack would
 need a shard.
 
 ```text
-header     magic "CLSC" | schema u32 (8) | build key str | kind u8
+header     magic "OPAL" | schema u32 (8) | build key str | kind u8
            (Stdlib / Shard / Local / Facts / Expansions) | pack key str
 strings    string table: count, then length-prefixed UTF-8 (names, restrictions,
            docs and types repeat heavily; payloads refer to indices)
@@ -139,7 +139,7 @@ trailer    checksum u64 of everything above
 - The directory allows decoding files lazily, one at a time.
 - Packs are never modified in place. A writer writes `<name>.tmp.<pid>`
   and renames it over the pack, so readers (another editor, another
-  clear-ls) always see a whole file. A bad checksum or a short read
+  opal) always see a whole file. A bad checksum or a short read
   means the pack is treated as missing.
 - The codec is written by hand for every record. A round-trip spec
   (encode, then decode the stdlib and a fixture project, and compare
@@ -248,7 +248,7 @@ payload `stdlib`, same encoding as `facts.pack` entries:
 `Cache.write_facts`). Key: the stdlib pack key (Crystal version, stdlib
 path digest) plus the target; the build key is checked as for every
 pack. Checks pass no `-D` flags, so none are in the key. Reads touch the
-pack, so eviction treats it like the stdlib pack; `clearLs/clearCache`
+pack, so eviction treats it like the stdlib pack; `opal/clearCache`
 deletes it and writes this session's facts back.
 
 Measured (Linux, Crystal 1.22.2): 1.8 s compile, 327 MB peak in
@@ -256,11 +256,11 @@ Measured (Linux, Crystal 1.22.2): 1.8 s compile, 327 MB peak in
 
 ## Commands and options
 
-- `clear-ls lsp --no-cache` and `initializationOptions.cache.enabled =
+- `opal lsp --no-cache` and `initializationOptions.cache.enabled =
   false`: neither read nor write.
-- `clearLs/clearCache` (`workspace/executeCommand`): drops the project's
+- `opal/clearCache` (`workspace/executeCommand`): drops the project's
   local layer and the global packs it uses, then re-indexes.
-- `clear-ls cache info` / `cache clear` CLI for inspection.
+- `opal cache info` / `cache clear` CLI for inspection.
 
 ## Open questions
 

@@ -1401,7 +1401,7 @@ Complete Crystal semantics eventually require macro execution, but editing
 must stay fast and work on unsaved, incomplete buffers without blocking on
 the compiler.
 
-clear-ls uses a layered macro architecture that separates cheap fast paths,
+opal uses a layered macro architecture that separates cheap fast paths,
 owned declaration-level expansion, lazy value-position evaluation, and
 residual compiler facts.
 
@@ -1479,8 +1479,8 @@ dependency logging and bounded depth/step/output budgets).
 ### Level 4: lazy value-position macro evaluation
 
 A macro call used as a value (`Di[T]`, `Slice[1, 2]`, `pp!(x)`) has no
-declaration-level expansion. clear-ls evaluates these calls lazily on demand
-during inference (`Types::Infer` + `ClearLS::Macros` + `IDE::MacroTypeRef`)
+declaration-level expansion. opal evaluates these calls lazily on demand
+during inference (`Types::Infer` + `Opal::Macros` + `IDE::MacroTypeRef`)
 using whole-program reflection over the finished `DefMap`, with no "macro
 must be defined before" check. Evaluation fails closed on `@def`,
 `@type.instance_vars`, `@type.class_vars`, `run`/`system`/`env`/`read_file`,
@@ -1507,7 +1507,7 @@ Project method facts pre-filter obvious unconditional `Origin::Source` defs
 outside `MacroCall`/`InlineMacro` ranges (`CompilerFacts.filter_source_defs`),
 merge and run `prepare` off the request fiber
 (`Fiber::ExecutionContext::Isolated`), and deduplicate identical stdlib and
-project compiler ivars in `apply`. `clearLs/expandMacro` continues to invoke
+project compiler ivars in `apply`. `opal/expandMacro` continues to invoke
 `crystal tool expand` on the saved file.
 
 ## 23. Query database and invalidation

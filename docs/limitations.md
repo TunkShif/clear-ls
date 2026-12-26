@@ -16,7 +16,7 @@
   blocks as opaque (`Missing`).
 - Declaration macros, inline declaration macros (`{% for %}`, `{% begin %}`,
   `{% if %}`), and hooks (`inherited`, `included`, `extended`, `method_added`,
-  `finished`) are expanded in program order by clear-ls itself (plain no-block
+  `finished`) are expanded in program order by opal itself (plain no-block
   accessors and `forward_missing_to` use a fast path; `record`, bang
   accessors, and block-form accessors fall back to built-in rules if
   expansion fails). Expansions fail closed when they hit depth/step/output
@@ -50,7 +50,7 @@
 - Inlay hints don't cover parameters.
 - The server runs on one thread. Long requests yield to others, but requests
   run one at a time.
-- Windows is untested: it may work, but nobody has tried it yet ([#16](https://github.com/TunkShif/clear-ls/issues/16)).
+- Windows is untested: it may work, but nobody has tried it yet ([#16](https://github.com/TunkShif/opal-ls/issues/16)).
 
 See [docs/dev/architecture.md](dev/architecture.md#known-limitations) for the
 full list.

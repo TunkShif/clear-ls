@@ -7,7 +7,7 @@ module RenameDemo
   end
 
   def self.update
-    item = Item.new(name: "clear-ls")
+    item = Item.new(name: "opal")
     item.name = "opal"
     puts item.name
   end

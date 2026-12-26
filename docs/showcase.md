@@ -1,10 +1,10 @@
 # Feature Showcase
 
-A visual tour of what `clear-ls` provides in an editor—covering both general
+A visual tour of what `opal` provides in an editor—covering both general
 LSP IDE features and Crystal-specific type inference, macro expansion, and C
 binding support.
 
-> Every image below is generated directly from live `clear-ls lsp` responses
+> Every image below is generated directly from live `opal lsp` responses
 > using [`tools/showcase/`](../tools/showcase/README.md). Run `make showcase`
 > to regenerate them against a newer build.
 

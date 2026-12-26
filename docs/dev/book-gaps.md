@@ -1,13 +1,13 @@
 # Book gaps
 
-Differences between clear-ls inference and the
+Differences between opal inference and the
 [Crystal 1.22 syntax and semantics book](https://github.com/crystal-lang/crystal-book/tree/release/1.22/docs/syntax_and_semantics),
 found by running the book's examples through both the compiler and
-clear-ls. Phase 8 in the [roadmap](../archive/roadmap.md) works through this list.
+opal. Phase 8 in the [roadmap](../archive/roadmap.md) works through this list.
 
 ## Goal
 
-clear-ls does not try to reproduce the compiler exactly. Its inference is
+opal does not try to reproduce the compiler exactly. Its inference is
 best-effort and DX-first, and `crystal tool` results (diagnostics, facts,
 `tool context`) stay the source of truth where precision matters. In this
 phase:
@@ -28,9 +28,9 @@ tools/probes/book_diff.py [FILE...]
 
 `tools/fixtures/book/src/*.cr` are the book's examples with `__t(expr)`
 markers. The compiler prints `typeof(expr)` for every marker through the
-macro in `h.cr`. The `type_marks` probe prints clear-ls's type for each
+macro in `h.cr`. The `type_marks` probe prints opal's type for each
 marker in the compiler's spelling. `book_diff.py` prints the lines where
-the two disagree. A trailing `# cls: TYPE  reason` on a marker line
+the two disagree. A trailing `# opal: TYPE  reason` on a marker line
 records an accepted deviation.
 
 Baseline (Phase 7 end, Crystal 1.22.0): 191 of 290 markers match, 1 is an
@@ -62,11 +62,11 @@ Entries marked **fixed (step N)** stay in the tables as a record.
 ## Categories
 
 IDs are used by the archived roadmap steps. *Wrong* = known but incorrect;
-*unknown* = clear-ls prints `?`; *wider* = sound but less precise.
+*unknown* = opal prints `?`; *wider* = sound but less precise.
 
 ### A. Literals
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | A1 | `2147483648` | `Int64` | `Int32` | **fixed (step 1)**; was wrong: suffix-less literals are Int32 only when they fit, else Int64 (else UInt64) |
 | A2 | `..2` | `Range(Nil, Int32)` | `Range(Int32, Nil)` | **fixed (step 1)**; was wrong: begin-less range puts the end in `B` |
@@ -74,7 +74,7 @@ IDs are used by the archived roadmap steps. *Wrong* = known but incorrect;
 
 ### B. Autocasting and overload ranking
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | B1 | `over(1.5)` with `over(x : Int32)`, `over(x)` | `Char` | `Int32` | **fixed (step 1)**; was wrong: float literals never autocast to integers |
 | B2 | `cnt = 1; cnt += 2.0` | `Float64` | `Int32` | **fixed (step 1)**; was wrong: same cause, and op-assign ignored the number primitives |
@@ -101,7 +101,7 @@ Crystal 1.22 in `fixtures/book/src/autocast.cr`):
 
 ### C. Enums
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | C1 | `Big::A` (`enum Big : UInt8; A = 1`), `C::E::X` (lib enum) | `Big`, `C::E` | `Int32` | **fixed (step 2)**; was wrong: members were typed from their value text like constants |
 | C2 | `Color::Red` (no value), `Big::B` | `Color` | `?` | **fixed (step 2)**; was unknown |
@@ -110,7 +110,7 @@ Crystal 1.22 in `fixtures/book/src/autocast.cr`):
 
 ### D. Primitives and built-ins
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | D1 | `Dog.new.class`, `pet.class`, `Person.new.class` | `Dog.class` | `Nil` | **fixed (step 3)**; was wrong: empty `@[Primitive]` bodies summarised as `Nil`. Primitives without a return type are typed in `primitive_return` (`class`, `pointer_malloc`, `pointer_new`) or unknown |
 | D2 | `Pointer(Int32).malloc(1)`, `IntP.malloc(1)` | `Pointer(Int32)` | `Nil` | **fixed (step 3)**; `IntP` also needed aliases to generic instances (`alias Bytes = Slice(UInt8)`) to keep their args |
@@ -139,7 +139,7 @@ hit them:
 
 ### E. Loops, `break`, and `next`
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | E1 | `x = while …; break "four"; break 3; end` | `Int32 \| String \| Nil` | `Nil` | **fixed (step 4)**; was wrong: `break` values were dropped |
 | E2 | `while true; break 1; end` | `Int32` | `Nil` | **fixed (step 4)**: only `while true` (the compiler does not special-case `until false`) |
@@ -147,7 +147,7 @@ hit them:
 
 ### F. Procs and blocks
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | F1 | `-> : Int32 \| String { 1 }`, `->(x) : Nil { … }` | declared return | body type | **fixed (step 5)**; was wrong: the proc's return annotation was ignored |
 | F2 | `[1].map(&pr)` | `Array(Int32)` | `Array(Proc(Int32, Int32))` | **fixed (step 5)**; was wrong: a passed proc's value is its return type, not the proc |
@@ -157,7 +157,7 @@ hit them:
 
 ### G. Splats and tuples
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | G1 | `def s(*xs : Int32)`, `s(1, 2)` | `Tuple(Int32, Int32)` | `Tuple(Int32)` | **fixed (step 6)**: the tuple of the bound arguments |
 | G2 | `{1, *t}` | `Tuple(Int32, String, Char)` | `Tuple(Int32, ?, String, Char)` | **fixed (step 6)**: the grammar splits `*x` into ERROR + operand; lowering rejoins it. A literal operand (`{1, *{…}}`) mis-parses and stays unknown (accepted) |
@@ -168,13 +168,13 @@ hit them:
 
 ### H. Closures
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | H1 | `x = 1; -> { x = "s" }; x = 'a'; x` and captured blocks (`&block`) | `Char \| Int32 \| String` | `Char` | **fixed (step 7)**: locals used in a proc literal or a captured block (`&block` without `yield`) take the join of all their assignments and are not narrowed by truthiness (`is_a?`/`nil?`/`case` still narrow, as in the compiler) |
 
 ### I. Methods: redefinition, `super`, generics
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | I1 | second `def m` calling `previous_def` | `Float64` | `Int32` | **fixed (step 7)**: a later def with the same restriction key (defaulted trailing params ignored, as in the compiler) hides the earlier one; `previous_def` calls it |
 | I2 | `def foo; super.to_s; end` | `String` | `?` | **fixed (step 7)**: bare `super` forwards the def's arguments |
@@ -183,7 +183,7 @@ hit them:
 
 ### J. Instance and class variables
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | J1 | `@age = 0`, `@addr = Address.new`, `@vals = Array(Int32).new` | literal / `T.new` type | `?` | **fixed (step 8)**: `Origin::Assigned` ivar items from def bodies; literals include collections and `c ? a : b` of literals |
 | J2 | `@nick = nick` with `nick = "x"`, `@p3 = obj` with `obj : Int64` | param restriction / default | `?` | **fixed (step 8)** |
@@ -197,7 +197,7 @@ assigned only in one branch of `initialize` (it doesn't make it nilable).
 
 ### K. Narrowing
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | K1 | `if y.responds_to?(:upcase)` | `String` | `Int32 \| String` | **fixed (step 8)**: members with / without the method |
 | K2 | `case {p1, p2}` / `when {String, Char}` | `String`, `Char` | unnarrowed | **fixed (step 8)**: per element on a match; `_` skips |
@@ -205,7 +205,7 @@ assigned only in one branch of `initialize` (it doesn't make it nilable).
 
 ### L. C bindings
 
-| ID | Example | Compiler | clear-ls | Kind |
+| ID | Example | Compiler | opal | Kind |
 |---|---|---|---|---|
 | L1 | `C::S.new.a`, `C::U.new.f` (lib struct/union fields) | field type | `?` | **fixed (step 10)**; also setters and `pointerof(s).value.x` |
 | L2 | `C.strlen("a")` (`fun … : C::Size`), `C.errno` (`$errno : Int32`) | `UInt64`, `Int32` | `?` | **fixed (step 10)**: by name and arity (C calls convert arguments); `Void` → Nil; variadic funs; `out x` declares x as the pointee |
@@ -214,7 +214,7 @@ assigned only in one branch of `initialize` (it doesn't make it nilable).
 
 These are not wrong, just shaped differently from the compiler's types.
 How each is handled: [Decisions](#decisions). Implemented in step 9; the
-book's examples are marked as accepted deviations (`# cls:`).
+book's examples are marked as accepted deviations (`# opal:`).
 
 - M1: unions merge to the members' least common ancestor, as the
   compiler does. Completion on a union offers only methods every member
@@ -234,7 +234,7 @@ book's examples are marked as accepted deviations (`# cls:`).
   and bodyless items keep the annotation.
 - M5: `A | B` on types and `T?` in expression position are metaclasses.
 
-| ID | Example | Compiler | clear-ls |
+| ID | Example | Compiler | opal |
 |---|---|---|---|
 | M1 | `cond ? Bar.new : Baz.new` (both `< Foo`), `rescue ex : A \| B` | `Foo+` (printed `Foo`), `Exception+` | `Foo`, `Exception` |
 | M2 | `cond ? {1, "a"} : {true, nil}`, same-key named tuples | `Tuple(Bool \| Int32, String \| Nil)` | merged, same as the compiler; other tuple unions stay unions |
@@ -257,10 +257,10 @@ These came up in the comparison but are not about inference. They stay in
 
 ## Accepted deviations
 
-| Where | clear-ls | Compiler | Why |
+| Where | opal | Compiler | Why |
 |---|---|---|---|
-| `flow.cr:59` | `Int32 \| String` once | `Int32`, then `Int32 \| String` | The compiler prints once per loop fixed-point step; clear-ls shows the joined fixed point |
-| `loops.cr` `forever` | `NoReturn` | not typed | A def whose body is `while true` without `break`: the compiler doesn't instantiate code after it; clear-ls reports `NoReturn` |
+| `flow.cr:59` | `Int32 \| String` once | `Int32`, then `Int32 \| String` | The compiler prints once per loop fixed-point step; opal shows the joined fixed point |
+| `loops.cr` `forever` | `NoReturn` | not typed | A def whose body is `while true` without `break`: the compiler doesn't instantiate code after it; opal reports `NoReturn` |
 | `splats.cr` inside `sum`/`opts` | `Tuple`, `NamedTuple` | one type per call | A def body analysed on its own has no call; hover inside it shows the open shape (call sites get the exact tuple) |
 | `literals.cr:62` | `?` | `Tuple(Int32, String, Char)` | `{1, *{"a", 'b'}}`: the grammar mis-parses a splatted literal (tree-sitter-grammar-notes) |
 | `ivars.cr` `@lib_age`, `@out_age` | `?` / from facts | `Int32` | Rules 6–7 (lib fun results, `out`) come from compiler facts only (decision 5) |
@@ -305,7 +305,7 @@ Agreed before step 1. Steps 7 and 8 implement them.
    of 100 ms or more, and default-`nil` hooks becoming `Nil`), and the
    annotation is the method's contract. Overrides keep the annotation
    because they lack a virtual identity (#17).
-5. **Ivar rules (J).** Implement the book's rules 1–5 in clear-ls
+5. **Ivar rules (J).** Implement the book's rules 1–5 in opal
    (literals, `T.new`, restricted or defaulted params, plus `Nil` when not
    set in every `initialize`), so ivars are typed before the first check
    and in unsaved buffers. Compiler facts win when present. Rules 6–7

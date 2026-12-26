@@ -1,6 +1,6 @@
-"""Declarative registry of all `clear-ls` showcase scenarios.
+"""Declarative registry of all `opal` showcase scenarios.
 
-Each scenario queries a real `clear-ls lsp` session (via `ShowcaseSession`) and
+Each scenario queries a real `opal lsp` session (via `ShowcaseSession`) and
 renders its PNG or animated GIF via `renderer.py`.
 
 To add a new showcase card:
@@ -128,7 +128,7 @@ def run_hover_docs(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("lookup"), "hover-target")},
         overlay_html=card,
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "hover-docs.png"
     render_png(h, out, width=820, height=780)
@@ -184,7 +184,7 @@ def run_signature_overloads(sess: ShowcaseSession, out_dir: Path) -> str:
         overlay_html=card,
         mode="INSERT",
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
         extra_css=".editor { min-height: 225px; }",
     )
     out = out_dir / "signature-overloads.png"
@@ -228,7 +228,7 @@ def run_navigation_definition(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("badge"), "hover-target")},
         panel_after_line=(line, peek_html),
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "navigation-definition.png"
     render_png(h, out, width=820, height=720)
@@ -271,7 +271,7 @@ def run_navigation_references(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("badge"), "hover-target")},
         panel_after_line=(line, panel),
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "navigation-references.png"
     render_png(h, out, width=820, height=540)
@@ -299,7 +299,7 @@ def run_completion_basic(sess: ShowcaseSession, out_dir: Path) -> str:
         overlay_html=popup,
         mode="INSERT",
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · {len(items)} items",
+        status_right=f"opal {sess.version} · {len(items)} items",
         extra_css=".editor { min-height: 390px; }",
     )
     out = out_dir / "completion-basic.png"
@@ -334,7 +334,7 @@ def run_completion_do(sess: ShowcaseSession, out_dir: Path) -> str:
         (base + ["tasks.each_with_index d", "", ""], 7, 23, hints_before, popup, "completion: do |elem, i| ... end", 1500),
         (base + ["tasks.each_with_index do |e, i|", "  ", "end"], 8, 2, hints_after, "", "snippet expanded · live inlay hints", 950),
         (base + ["tasks.each_with_index do |e, i|", '  puts "#{i}: ', "end"], 8, 14, hints_after, "", "typing…", 260),
-        (base + ["tasks.each_with_index do |e, i|", '  puts "#{i}: #{e.title}"', "end"], 8, 25, hints_after, "", f"clear-ls {sess.version} · crystal", 1900),
+        (base + ["tasks.each_with_index do |e, i|", '  puts "#{i}: #{e.title}"', "end"], 8, 25, hints_after, "", f"opal {sess.version} · crystal", 1900),
     ]
     frames = []
     for flines, aline, ccol, hmap, overlay, status_r, dur in frames_spec:
@@ -417,7 +417,7 @@ def run_completion_case(sess: ShowcaseSession, out_dir: Path) -> str:
         (before_lines + [""] * 5, line, 2, "", "typing…", 550),
         (before_lines + [""] * 5, line, 3, popup, "exhaustive case: 3 missing branches", 1600),
         (empty_branches, 9, 4, "", "inserted all Status enum branches", 1000),
-        (expanded_lines, 13, 14, "", f"clear-ls {sess.version} · crystal", 1800),
+        (expanded_lines, 13, 14, "", f"opal {sess.version} · crystal", 1800),
     ]
     frames = [
         (
@@ -469,7 +469,7 @@ def run_code_action_block(sess: ShowcaseSession, out_dir: Path) -> str:
     after_lines = after_text.splitlines()
     pad = max(len(before_lines), len(after_lines))
     frames_spec = [
-        (before_lines + [""] * (pad - len(before_lines)), line, col, "", "NORMAL", f"clear-ls {sess.version}", 700),
+        (before_lines + [""] * (pad - len(before_lines)), line, col, "", "NORMAL", f"opal {sess.version}", 700),
         (before_lines + [""] * (pad - len(before_lines)), line, col, menu, "NORMAL", "codeAction: rewrite block", 1500),
         (after_lines + [""] * (pad - len(after_lines)), line, col, "", "NORMAL", "applied: Convert to do ... end", 1900),
     ]
@@ -532,7 +532,7 @@ def run_refactor_rename(sess: ShowcaseSession, out_dir: Path) -> str:
         "</div>"
     )
     frames_spec = [
-        (before_lines, line, {}, "", "NORMAL", f"clear-ls {sess.version}", 700),
+        (before_lines, line, {}, "", "NORMAL", f"opal {sess.version}", 700),
         (before_lines, line, hl_before, prompt1, "RENAME", f"{len(edits)} linked sites (property + @ivar + setter + new)", 900),
         (before_lines, line, hl_before, prompt2, "RENAME", "name → title", 1200),
         (after_lines, line, hl_after, "", "NORMAL", f"renamed {len(edits)} occurrences cleanly", 2000),
@@ -574,7 +574,7 @@ def run_inlay_hints(sess: ShowcaseSession, out_dir: Path) -> str:
         lines=text.splitlines(),
         hints_by_line=_hints_map(hints),
         status_pos=f"{len(hints)} hints",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "inlay-hints.png"
     render_png(h, out, width=820, height=540)
@@ -616,7 +616,7 @@ def run_diagnostics_compiler(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={dline: (c0, c1, "diag-target")},
         panel_after_line=(dline, panel),
         status_pos=f"Ln {dline + 1}, Col {c0 + 1}",
-        status_right=f"clear-ls {sess.version} · 1 error",
+        status_right=f"opal {sess.version} · 1 error",
     )
     out = out_dir / "diagnostics-compiler.png"
     render_png(h, out, width=820, height=440)
@@ -637,7 +637,7 @@ def run_inference_summaries(sess: ShowcaseSession, out_dir: Path) -> str:
         lines=text.splitlines(),
         hints_by_line=_hints_map(hints),
         status_pos=f"{len(hints)} inferred types",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "inference-summaries.png"
     render_png(h, out, width=820, height=500)
@@ -665,7 +665,7 @@ def run_inference_cfg(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("input"), "hover-target")},
         overlay_html=card,
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "inference-cfg.png"
     render_png(h, out, width=820, height=450)
@@ -693,7 +693,7 @@ def run_macros_accessor(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("label"), "hover-target")},
         overlay_html=card,
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "macros-accessor-record.png"
     render_png(h, out, width=820, height=450)
@@ -721,7 +721,7 @@ def run_macros_live(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("field_names"), "hover-target")},
         overlay_html=card,
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "macros-live-expansion.png"
     render_png(h, out, width=820, height=820)
@@ -749,7 +749,7 @@ def run_ffi_builtins(sess: ShowcaseSession, out_dir: Path) -> str:
         highlight_spans={line: (col, col + len("strlen"), "hover-target")},
         overlay_html=card,
         status_pos=f"Ln {line + 1}, Col {col + 1}",
-        status_right=f"clear-ls {sess.version} · crystal",
+        status_right=f"opal {sess.version} · crystal",
     )
     out = out_dir / "ffi-builtins.png"
     render_png(h, out, width=820, height=450)

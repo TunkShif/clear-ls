@@ -1,7 +1,7 @@
 # tools
 
 Development, testing, benchmarking, and analysis tooling. None of these are
-needed to run clear-ls (only `tools/build/build_id.sh` is called at compile time).
+needed to run opal (only `tools/build/build_id.sh` is called at compile time).
 
 ## Layout
 
@@ -43,7 +43,7 @@ usage comment.
 | `startup ROOT [RUNS]` | startup split: detect, `Index#load` (walk / parse rounds / require resolution / word sets / trim), DefMap build. `WORKERS=n` |
 | `grammar_bench [--stdlib\|--ext\|--repo\|PATH...] [--runs N] [--top N] [--edits N] [--json]` | `tree-sitter-crystal` metadata/table sizes, cold & warm throughput (raw C runtime vs `Syntax::Parser`), slowest files, and incremental 1-char edit latency |
 | `mem_profile [ROOT] [INFER_FILES] [VFS_FILES]` | isolated per-component memory attribution (OS RSS/footprint, Boehm GC heap/live, libc `uordblks`, live `Syntax::Tree` count) |
-| `type_marks ROOT FILE...` | clear-ls type of every `__t(expr)` marker, spelled like the compiler; used by `tools/probes/book_diff.py` |
+| `type_marks ROOT FILE...` | opal type of every `__t(expr)` marker, spelled like the compiler; used by `tools/probes/book_diff.py` |
 | `macro_sites ROOT < sites.jsonl` | macro evaluator expansion and inferred type of each macro call site; used by `macros/diff/run.py` |
 
 Python diff helpers in `tools/probes/`:
@@ -51,7 +51,7 @@ Python diff helpers in `tools/probes/`:
 | Script | Use |
 |---|---|
 | `types_diff.py BEFORE AFTER [N]` | regressions/improvements between two `types_dump` outputs |
-| `book_diff.py [FILE...]` | compiler `typeof` vs clear-ls for the `__t` markers in `tools/fixtures/book/` (examples from the Crystal 1.22 syntax & semantics book) |
+| `book_diff.py [FILE...]` | compiler `typeof` vs opal for the `__t` markers in `tools/fixtures/book/` (examples from the Crystal 1.22 syntax & semantics book) |
 
 Example: `bin/probes/coverage $PWD $PWD/src`, or with the stdlib as PREFIX
 (`crystal env CRYSTAL_PATH`).
@@ -60,25 +60,25 @@ Example: `bin/probes/coverage $PWD $PWD/src`, or with the stdlib as PREFIX
 
 `tools/bench/external.sh` clones pinned external projects (Marten, 1955 indexed
 files) into `tools/external/` (gitignored) and installs their shards.
-The scripts use `tools/lsp_client.py` (warm-up off unless asked) and `bin/clear-ls` (`make
-release` first; `CLEAR_LS_BIN` overrides). Memory is RSS on Linux and
+The scripts use `tools/lsp_client.py` (warm-up off unless asked) and `bin/opal` (`make
+release` first; `OPAL_BIN` overrides). Memory is RSS on Linux and
 physical footprint on macOS (`footprint -p`; RSS printed next to it).
 
 | Script | Use |
 |---|---|
-| `lsp_bench.py` | quick stdio session against `bin/clear-ls` on this repo: semantic tokens, local definition/references/rename, hover timings |
+| `lsp_bench.py` | quick stdio session against `bin/opal` on this repo: semantic tokens, local definition/references/rename, hover timings |
 | `soak.py [--specs N] [--searches N]` | index time and memory, memory after opening N specs, references cold/warm, hover p50/p99 while a references search runs, `$/cancelRequest`; prints `EXIT ok/FAIL` for the Phase 10 exit criteria |
 | `warm.py` | Phase 11 criteria: cold vs warm start (persistent cache, temp global dir), first references after the background warm-up vs warm, memory; prints `EXIT ok/FAIL` |
 | `sweep.py [--root DIR] [--seconds S] [--include-full] [--json OUT]` | random-position hover/definition/completion/... over source files: internal errors and timeouts (exit 1), p50/p95/p99/max per method, answers over 300 ms, optional JSON + memory/perf stats |
-| `session_bench.py [--root DIR] [--warmup on\|off] [--cache warm\|cold\|off] [--json OUT] [--compare A B]` | 8-phase interactive editor session benchmark recording `clearLs/memoryStats` attribution and request latencies, with JSON diffing |
+| `session_bench.py [--root DIR] [--warmup on\|off] [--cache warm\|cold\|off] [--json OUT] [--compare A B]` | 8-phase interactive editor session benchmark recording `opal/memoryStats` attribution and request latencies, with JSON diffing |
 
 ## Crystal LSP suite (`tools/lsp_suite/`)
 
 Multi-server Crystal **semantic analysis** comparison suite (issue #79,
 Python ≥ 3.14) built on the generalized stdio client in `tools/lsp_client.py`
 and the real installed Crystal stdlib + prelude. Built-in server profiles live
-in `tools/lsp_suite/profiles/` for `clear-ls`, `marmennill`, `microlite`, and
-`crystalline` (override binary paths with `CLEAR_LS_BIN`, `MARMENNILL_BIN`,
+in `tools/lsp_suite/profiles/` for `opal`, `marmennill`, `microlite`, and
+`crystalline` (override binary paths with `OPAL_BIN`, `MARMENNILL_BIN`,
 `MICROLITE_BIN`, `CRYSTALLINE_BIN`, or pass a custom `.toml`/`.json` profile
 path).
 
@@ -96,11 +96,11 @@ out of cross-server semantic scoring and tested in `spec/` and `tools/nvim/`
 instead.
 
 ```sh
-make lsp-check                                                     # default stdio suites on bin/clear-ls (excludes tradeoffs)
-python3 tools/lsp_suite/cli.py --server clear-ls,marmennill,microlite,crystalline --tag conformance --matrix
-python3 tools/lsp_suite/cli.py --server clear-ls --track all       # stdio + headless Neovim track
-python3 tools/lsp_suite/cli.py --server clear-ls --audit-root . --seconds 20   # corpus protocol fuzzer
-python3 tools/lsp_suite/cli.py --server clear-ls --json out.json --markdown out.md
+make lsp-check                                                     # default stdio suites on bin/opal (excludes tradeoffs)
+python3 tools/lsp_suite/cli.py --server opal,marmennill,microlite,crystalline --tag conformance --matrix
+python3 tools/lsp_suite/cli.py --server opal --track all       # stdio + headless Neovim track
+python3 tools/lsp_suite/cli.py --server opal --audit-root . --seconds 20   # corpus protocol fuzzer
+python3 tools/lsp_suite/cli.py --server opal --json out.json --markdown out.md
 python3 tools/lsp_suite/cli.py --review out.json --export-unsure unsure.jsonl  # Stage-2 UNSURE triage
 python3 tools/lsp_suite/cli.py --review out.json --import-verdicts verdicts.jsonl --suggest-rules
 python3 tools/lsp_suite/cli.py --compare before.json after.json
@@ -120,7 +120,7 @@ Suite tracks (`--tag`):
 - **`tradeoffs`**: architectural comparison suite (`tradeoffs_whole_program_inference`) covering genuine whole-program single-entry compiler vs. modular static analysis tradeoffs (unannotated parameter inference inside def bodies, concrete generic instantiation vs. declared `T`, abstract supertype narrowing by sole caller, abstract-def `definition` dispatch, and unconstrained generic module parameter completion). Excluded from `make lsp-check` via `--exclude-tag tradeoffs`, included in multi-server comparison runs.
 - **`audit`**: deterministic protocol audit (`audit_protocol`), plus `--audit-root DIR` for multi-server corpus fuzzing over real Crystal projects.
 - **`portable`**: all conformance + audit suites plus the 14 migrated `tools/fixtures/` suites (`smoke`, `calls`, `chains`, `workspace`, `ffi`, `macros`, `constants`, `constructors`, `macrocalls`, `defmacros`, `recovery`, `typeparams`, `metaclass`, `heredocs`).
-- **`clear-ls`**: `clear-ls`-specific lifecycle suites (`cache`, `facts`, `factbodies`).
+- **`opal`**: `opal`-specific lifecycle suites (`cache`, `facts`, `factbodies`).
 
 To add a new portable test without writing Python, add a compilable real-stdlib
 fixture with `shard.yml` `targets:` under `tools/fixtures/conformance_semantics/`,
@@ -165,7 +165,7 @@ to `NVIM_REPORT_JSON` and accepts `LSP_CMD_JSON` / `LSP_SERVER_NAME`.
 | `annotations` | `annotations/src/demo.cr` | `[` trigger character, insert-mode `@[` and `@[JSON::` autotrigger (`xs = [` opens nothing), explicit annotation arg completions and hovers |
 | `multiroot` | `multiroot/` | `vim.lsp.buf.add_workspace_folder` / `remove_workspace_folder` across two projects with independent `lib/dep`, diagnostics, and `workspace/symbol` |
 | `progress` | `progress/` | Real `LspProgress` autocmd receiving `begin` → `end` for workspace indexing, compiler checks, and warm-up |
-| `compiler` | `compiler/` | Async `vim.diagnostic.get`, `vim.lsp.inlay_hint` refresh after check, `:e` reload, fix+save clear, `clearLs/expandMacro`, and `apply_text_edits` formatting |
+| `compiler` | `compiler/` | Async `vim.diagnostic.get`, `vim.lsp.inlay_hint` refresh after check, `:e` reload, fix+save clear, `opal/expandMacro`, and `apply_text_edits` formatting |
 | `entries` | `entries/` | Convention entry resolution (`lib_ok`) and `window/showMessage` warning on adding `no_entry` workspace folder |
 
 Shared helpers (`start`, `req`, `hover`, `set_line`, `check`, `check_eq`,
@@ -179,8 +179,8 @@ server must match a folder to buffers Neovim names by real path).
 
 | Script | Use |
 |---|---|
-| `build_id.sh` | computes `ClearLS::Cache::BUILD_ID` (`src/` digest + tree-sitter-crystal commit) at compile time |
-| `gen_syntax.cr` | generates `src/clear_ls/syntax/kinds.cr` (`make syntax-gen`) |
+| `build_id.sh` | computes `Opal::Cache::BUILD_ID` (`src/` digest + tree-sitter-crystal commit) at compile time |
+| `gen_syntax.cr` | generates `src/opal/syntax/kinds.cr` (`make syntax-gen`) |
 | `grammar_coverage.sh save\|check` | records files that fail to parse (ERROR/MISSING) in the stdlib (`make grammar-check`) and `lib/` + `tools/external` (`make grammar-check-ext`); `check` exits 1 when a previously passing file regresses |
 
 ## Macro tools (`tools/macros/`)
@@ -201,7 +201,7 @@ parser, not tree-sitter.
 ### Macro evaluator vs compiler (`tools/macros/diff/`)
 
 Issue #25: for every macro call in value position found by the
-macro survey, compares the clear-ls expansion and the call's type with
+macro survey, compares the opal expansion and the call's type with
 the compiler's. The compiler side links the compiler as a library and
 type-checks each program once (the compiler itself for stdlib/compiler
 calls; each shard's specs for the shard's calls).
@@ -221,7 +221,7 @@ Order: `tools/macros/survey/fetch.sh`, `tools/macros/survey/run.sh`,
 
 ### Macro parity (`tools/macros/parity/`)
 
-Issue #49: systematic parity checks comparing clear-ls's macro layer
+Issue #49: systematic parity checks comparing opal's macro layer
 against the installed Crystal compiler's macro interpreter
 (`compiler/crystal/macros/`).
 
@@ -230,7 +230,7 @@ against the installed Crystal compiler's macro interpreter
 | `api_matrix.py [--all] [--class C] [--json OUT] [--check BASELINE]` | static diff of macro AST types, top-level builtins, and `(Class, method)` pairs against `compiler/crystal/macros/{types,methods}.cr`; `--check tools/macros/parity/baseline_1.22.json` exits 1 on regressions or newly added uncategorized Crystal methods |
 | `method_fuzz.py [--only GROUP,...] [--random K] [--seed N]` | batched combinatorial differential fuzzer comparing pure macro methods against `crystal build --no-codegen` via `bin/probes/macro_eval_batch` (~1 s) |
 | `ast_roundtrip.py [--only GROUP,...] [--harvest DIR --sample N]` | Tree-sitter CST ↔ Crystal AST shape, structural accessor, and Pass 2 re-emitted `{{ node }}` parse/AST round-trip oracle over `tools/fixtures/macro_ast/` and optional harvested real-world syntax, separating `#38` grammar errors from converter/emitter divergences |
-| `macro_book_diff.py [--only TOPIC,...] [--mode both\|puts\|decls] [--flag FLAG]` | differential macro conformance suite over `tools/fixtures/macro_book/` comparing `{% puts %}` output and `DefMap` declarations against Crystal via `bin/probes/macro_book_probe` with inline `# cls:` / `# cls-decl:` deviations |
+| `macro_book_diff.py [--only TOPIC,...] [--mode both\|puts\|decls] [--flag FLAG]` | differential macro conformance suite over `tools/fixtures/macro_book/` comparing `{% puts %}` output and `DefMap` declarations against Crystal via `bin/probes/macro_book_probe` with inline `# opal:` / `# opal-decl:` deviations |
 
 Run all four checks together with `make macro-parity`.
 
@@ -238,7 +238,7 @@ Run all four checks together with `make macro-parity`.
 ## Feature showcase (`tools/showcase/`)
 
 Generates the PNG and animated GIF assets embedded in `docs/showcase.md` by
-driving a real `clear-ls lsp` process (via `tools/lsp_client.py`) against
+driving a real `opal lsp` process (via `tools/lsp_client.py`) against
 `tools/showcase/fixtures/` and rendering HTML cards with headless Chrome +
 Pillow. Run `make showcase` (or `make showcase SHOWCASE_ONLY=hover-docs`).
 See `tools/showcase/README.md` for how to add new scenarios.
