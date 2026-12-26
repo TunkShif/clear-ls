@@ -834,4 +834,85 @@ describe "completion lookahead and named argument context" do
     complete_call.call(%(foo("a,", ‸))).should contain("count:")
     complete_call.call(%(foo(bar(1, 2), ‸))).should contain("count:")
   end
+
+  # #71: bare implicit-self completion includes private methods/macros/constructors
+  # of the enclosing type and its ancestors, while explicit receivers and `with` blocks
+  # keep private methods hidden.
+  it "includes private methods in bare implicit-self completion but hides them on explicit receivers" do
+    complete_in_page = ->(instance_line : String, class_line : String) do
+      text, pos = split_cursor(<<-CR)
+        module Helpers
+          private def helper_secret : Nil
+          end
+        end
+
+        module ClassHelpers
+          private def class_secret : Nil
+          end
+        end
+
+        class Other
+          private def other_secret : Nil
+          end
+
+          def other_public : Nil
+          end
+
+          def self.with_other(&)
+            with new yield
+          end
+        end
+
+        class Page
+          include Helpers
+          extend ClassHelpers
+
+          private def initialize
+          end
+
+          private macro render_macro
+          end
+
+          private def render_user_info : Nil
+          end
+
+          def self.build
+            #{class_line}
+          end
+
+          def content(other : Other) : Nil
+            #{instance_line}
+          end
+        end
+        CR
+      c = FeatureClient.new({"src/page.cr" => text}, PRELUDE_FILES)
+      begin
+        u = c.open("src/page.cr")
+        r = c.request("textDocument/completion", {textDocument: {uri: u}, position: pos})
+        r["items"].as_a.map(&.["label"].as_s)
+      ensure
+        c.cleanup
+      end
+    end
+
+    # Bare implicit self in instance method: own private def, included private def, private macro.
+    inst = complete_in_page.call("render_‸", "")
+    inst.should contain("render_user_info")
+    inst.should contain("render_macro")
+    complete_in_page.call("helper_‸", "").should contain("helper_secret")
+
+    # Bare implicit self in class method: extended private def and private `new`.
+    complete_in_page.call("", "class_‸").should contain("class_secret")
+    complete_in_page.call("", "ne‸").should contain("new")
+
+    # Explicit `self.` and `other.` still hide private methods.
+    complete_in_page.call("self.render_‸", "").should_not contain("render_user_info")
+    complete_in_page.call("other.other_‸", "").should_not contain("other_secret")
+    complete_in_page.call("other.other_‸", "").should contain("other_public")
+
+    # `with other yield` targets `Other`, so its private methods stay hidden.
+    with_items = complete_in_page.call("Other.with_other { other_‸ }", "")
+    with_items.should contain("other_public")
+    with_items.should_not contain("other_secret")
+  end
 end

@@ -405,7 +405,7 @@ module ClearLS::IDE
       @typing.table.unknown?(t) ? nil : {t, inf}
     end
 
-    def method_items(recv_t : Types::TyId, prefix : String) : Array(CompletionItem)
+    def method_items(recv_t : Types::TyId, prefix : String, *, include_private : Bool = false) : Array(CompletionItem)
       table = @typing.table
       map = @typing.def_map
       if lib_id = lib_receiver(recv_t)
@@ -441,7 +441,7 @@ module ClearLS::IDE
             next if type_macro && HOOK_MACROS.includes?(name)
             defs = sites.select { |s| type_macro ? s.item.kind.macro? : s.item.kind.def? }
             next if defs.empty?
-            defs = defs.reject { |s| s.item.visibility.private? }
+            defs = defs.reject { |s| s.item.visibility.private? } unless include_private
             next if defs.empty?
             next if name == "initialize" || (class_side && name == "new")
             prev = by_name[name]?
@@ -451,7 +451,8 @@ module ClearLS::IDE
         if class_side
           # Every class responds to `.new`: its constructors.
           if "new".starts_with?(prefix) && ctors.nil?
-            ctors = Types::Constructors.of(map, owner).reject(&.private?)
+            all_ctors = Types::Constructors.of(map, owner)
+            ctors = include_private ? all_ctors : all_ctors.reject(&.private?)
           end
           map.superclass_chain(owner).each do |tid|
             ext_depth = ancestors.index(tid) || ancestors.size
@@ -460,7 +461,10 @@ module ClearLS::IDE
                 map[anc].members.each do |key, sites|
                   next if key.starts_with?("self.") || !key.starts_with?(prefix)
                   next if key == "initialize" || key == "new"
-                  defs = sites.select { |s| (s.item.kind.def? || (s.item.kind.macro? && !HOOK_MACROS.includes?(key))) && !s.item.visibility.private? }
+                  defs = sites.select do |s|
+                    (s.item.kind.def? || (s.item.kind.macro? && !HOOK_MACROS.includes?(key))) &&
+                      (include_private || !s.item.visibility.private?)
+                  end
                   by_name[key] = {defs, ext_depth} unless defs.empty? || by_name.has_key?(key)
                 end
               end
@@ -473,7 +477,7 @@ module ClearLS::IDE
       # one member has would not compile.
       members = table.members(recv_t).reject { |m| table.nil_type?(m) && table.members(recv_t).size > 1 }
       if members.size > 1
-        by_name.select! { |name, _| members.all? { |m| member_has?(m, name) } }
+        by_name.select! { |name, _| members.all? { |m| member_has?(m, name, include_private: include_private) } }
       end
       items = by_name.map do |name, (sites, depth)|
         blocks, plains = sites.partition { |s| s.item.signature.try(&.params.any?(&.kind.block?)) || false }
@@ -584,7 +588,7 @@ module ClearLS::IDE
     # the methods of a `forward_missing_to` target.
     # Does a value of type *member* respond to *name* (own or inherited
     # def/macro, or a class-side one for metaclasses)?
-    private def member_has?(member : Types::TyId, name : String) : Bool
+    private def member_has?(member : Types::TyId, name : String, *, include_private : Bool = false) : Bool
       table = @typing.table
       map = @typing.def_map
       t = table[member]
@@ -594,13 +598,15 @@ module ClearLS::IDE
               when .tuple?, .named_tuple?, .proc? then Types.structural_def(map, t)
               end
       return true unless owner
-      return map.lookup_member(owner, name).any?(&.item.kind.def?) unless t.kind.metaclass?
+      unless t.kind.metaclass?
+        return map.lookup_member(owner, name).any? { |s| s.item.kind.def? && (include_private || !s.item.visibility.private?) }
+      end
       macro_owners = [owner]
       if map[owner].kind.module? && (obj = map.lookup_path("::Object"))
         macro_owners << obj
       end
-      map.lookup_class_member(owner, name).any? { |(s, _)| s.item.kind.def? || s.item.kind.macro? } ||
-        macro_owners.any? { |o| map.lookup_member(o, name).any?(&.item.kind.macro?) } ||
+      map.lookup_class_member(owner, name).any? { |(s, _)| (s.item.kind.def? || s.item.kind.macro?) && (include_private || !s.item.visibility.private?) } ||
+        macro_owners.any? { |o| map.lookup_member(o, name).any? { |s| s.item.kind.macro? && (include_private || !s.item.visibility.private?) } } ||
         name == "new"
     end
 
@@ -747,7 +753,8 @@ module ClearLS::IDE
       end
       unless @typing.table.unknown?(self_t)
         allow_blocks = @options.snippets && @options.block_snippets && !call_continues_after?(text, offset)
-        method_items(self_t, prefix).each do |i|
+        include_private = with_self.nil?
+        method_items(self_t, prefix, include_private: include_private).each do |i|
           next unless seen.add?(i.label)
           item = i.copy_with(sort_text: "1#{i.sort_text}")
           if allow_blocks
@@ -759,7 +766,7 @@ module ClearLS::IDE
         # Instance self: bare macro calls still reach the class's
         # macros (the compiler's `Call#lookup_macro`).
         if @typing.table[self_t].kind.named?
-          method_items(@typing.table.metaclass(self_t), prefix).each do |i|
+          method_items(@typing.table.metaclass(self_t), prefix, include_private: include_private).each do |i|
             next unless i.kind.macro?
             items << i.copy_with(sort_text: "1#{i.sort_text}") if seen.add?(i.label)
           end
