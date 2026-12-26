@@ -1204,4 +1204,55 @@ describe "hover on inline def-body macros" do
       c.hover!("src/app.cr", "with(id: 1)").should contain("def Route.with(id, node = nil, anchor : String? = nil) : String")
     end
   end
+
+  # #84: captured block-ivar parameters type `@ivar` and unannotated property getters.
+  it "types ivars and property getters from captured block-ivar parameters" do
+    files = {"src/app.cr" => <<-CR}
+      struct Proc(*T, R)
+        def call(*args : *T) : R
+        end
+      end
+
+      class Config
+        property hook
+        property cb
+        class_property chook
+
+        def hook(&@hook : Int32 ->)
+        end
+
+        def set_cb(&@cb)
+        end
+
+        def set_chook(&@@chook : String -> Bool)
+        end
+      end
+
+      class StrictConfig
+        getter ready
+
+        def initialize(&@ready : Int32 -> String)
+        end
+      end
+
+      def run(cfg : Config, strict : StrictConfig)
+        h = cfg.hook
+        cfg.hook.try &.call(1)
+        b = cfg.cb
+        c = Config.chook
+        r = strict.ready
+        res = r.call(1)
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "h = cfg.hook").should contain("h : Proc(Int32, Nil)?\n")
+      c.hover!("src/app.cr", "b = cfg.cb").should contain("b : Proc(Nil)?\n")
+      c.hover!("src/app.cr", "c = Config.chook").should contain("c : Proc(String, Bool)?\n")
+      c.hover!("src/app.cr", "r = strict.ready").should contain("r : Proc(Int32, String)\n")
+      c.hover!("src/app.cr", "res = r.call").should contain("res : String\n")
+      c.locations("textDocument/definition", "src/app.cr", "try &.call").should_not be_empty
+      c.locations("textDocument/definition", "src/app.cr", "call(1)").should_not be_empty
+    end
+  end
 end

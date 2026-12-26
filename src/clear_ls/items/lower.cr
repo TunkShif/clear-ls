@@ -471,15 +471,18 @@ module ClearLS::Items
     # nested defs and type bodies don't.
     private def assigned_ivars(def_node : Syntax::Node, sig : Signature, def_name : String, order : UInt32, *, limit : Int32? = nil) : Array(Item)
       found = [] of Item
-      # `def initialize(@x : T, @y = v)`: params that assign ivars (any def).
+      # `def initialize(@x : T, @y = v)` / `def hook(&@hook : T ->)`: params
+      # that assign ivars (any def).
       def_node.field(Syntax::Field::Params).try &.named_children.each do |p|
-        next unless p.kind.param?
+        next unless p.kind.param? || p.kind.block_param?
         iv = p.field(Syntax::Field::Name) || next
         next unless iv.kind.instance_var? || iv.kind.class_var?
         detail = if r = p.field_text(Syntax::Field::Type)
                    ": #{r}"
                  elsif d = p.field_text(Syntax::Field::Default)
                    "= #{d}"
+                 elsif p.kind.block_param?
+                   ": -> Nil"
                  else
                    "?"
                  end
@@ -604,6 +607,8 @@ module ClearLS::Items
             return ": #{r}"
           elsif d = p.default
             return "= #{d}"
+          elsif p.kind.block?
+            return ": -> Nil"
           else
             return "?"
           end

@@ -1520,4 +1520,30 @@ describe Items do
     printf_sig.params.map(&.name).should eq ["fmt"]
     printf_sig.variadic.should be_true
   end
+
+  # #84: captured block-ivar parameters (`&@hook : T ->`, `&@cb`, `&@@chook`) record ivar/cvar types.
+  it "records captured block-ivar and block-cvar parameter assignments" do
+    t = items_of(<<-CR)
+      class Config
+        def hook(&@hook : Int32 ->)
+        end
+
+        def cb(&@cb)
+        end
+
+        def cvar(&@@chook : String -> Bool)
+        end
+
+        def assigned(&block)
+          @assigned = block
+        end
+      end
+      CR
+    cfg = find(t, "Config")
+    iv = ->(name : String) { cfg.children.find! { |i| i.name == name } }
+    {iv.call("@hook").origin, iv.call("@hook").detail}.should eq({Origin::Param, ": Int32 ->"})
+    {iv.call("@cb").origin, iv.call("@cb").detail}.should eq({Origin::Param, ": -> Nil"})
+    {iv.call("@@chook").kind, iv.call("@@chook").origin, iv.call("@@chook").detail}.should eq({ItemKind::ClassVar, Origin::Param, ": String -> Bool"})
+    {iv.call("@assigned").origin, iv.call("@assigned").detail}.should eq({Origin::Assigned, ": -> Nil"})
+  end
 end
