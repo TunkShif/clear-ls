@@ -9,6 +9,22 @@ opal gives you completion, hover types, go-to-definition, references,
 rename, inlay hints and more while you type, including in unsaved files and
 in code that doesn't parse yet. It doesn't wait for the compiler.
 
+## Status & roadmap
+
+opal is under active pre-release development on Linux and macOS (usable today
+in Neovim 0.11+ and any stdio LSP client). Key milestones ahead of the first
+public release:
+
+| Area | Status | Direction |
+|---|---|---|
+| Semantic soundness & bugfixes | In progress | Close remaining type-inference, generic substitution, and file-private scoping edge cases |
+| Compiler-free analysis & diagnostics | Planned | Bring macro expansion and inference to parity for responsive native diagnostics and macro previews without `crystal build` |
+| IDE ergonomics & DSL support | In progress | Static code actions, hover/inlay/completion polish, call-site awareness for untyped defs, macro/DSL completions, per-project settings, and cross-project navigation |
+| Reusable core & web showcase | Planned | Extract a protocol-free semantic/IDE layer, target WebAssembly, and ship an interactive browser playground |
+| Editor integrations & packaging | Planned | Finalize `opal-ls` release packaging alongside first-class Zed and VS Code support |
+
+See the issue tracker for current progress.
+
 ## The idea
 
 Crystal's compiler only answers questions about a program once the whole
