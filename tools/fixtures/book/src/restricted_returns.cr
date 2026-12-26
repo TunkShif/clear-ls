@@ -8,7 +8,7 @@ class Foo < Base; end
 def n : Foo?
   Foo.new
 end
-__t(n) # cls: (Foo | Nil)  leaf nilable: the annotation is the contract
+__t(n) # opal: (Foo | Nil)  leaf nilable: the annotation is the contract
 def n2 : Base?
   Foo.new
 end
@@ -42,5 +42,5 @@ class Pl2 < Pl
     Bar.new
   end
 end
-__t(Pl.new.m) # cls: Base  overridden def: no virtual identity (#17)
+__t(Pl.new.m) # opal: Base  overridden def: no virtual identity (#17)
 __t((c ? Pl.new : Pl2.new).m)

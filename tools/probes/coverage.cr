@@ -5,16 +5,16 @@
 #
 # ENV: N=files limit, SHOW=1 samples unknown locals. Also lists defs slower
 # than 5 ms.
-require "../../src/clear_ls"
+require "../../src/opal"
 root = ARGV[0]
-proj = ClearLS::Workspace::Project.detect(root)
-vfs = ClearLS::VFS.new
-idx = ClearLS::Workspace::Index.new(proj, vfs)
+proj = Opal::Workspace::Project.detect(root)
+vfs = Opal::VFS.new
+idx = Opal::Workspace::Index.new(proj, vfs)
 idx.load
 # One Typing per program view (a stdlib file outside the project's
 # require closure is a program of its own).
-typings = {} of UInt64 => ClearLS::IDE::Typing
-typing_for = ->(f : ClearLS::FileId) { m = idx.def_map_for(f); typings[m.object_id] ||= ClearLS::IDE::Typing.new(m, vfs) }
+typings = {} of UInt64 => Opal::IDE::Typing
+typing_for = ->(f : Opal::FileId) { m = idx.def_map_for(f); typings[m.object_id] ||= Opal::IDE::Typing.new(m, vfs) }
 SLOW = [] of {Float64, String}
 reasons = Hash(String, Int32).new(0)
 known = 0; total = 0; defs = 0
@@ -22,11 +22,11 @@ files = [] of String
 idx.each_entry { |id, e| files << e.path if e.path.starts_with?(ARGV[1]) }
 t = Time.measure do
   files.sort.first(ENV["N"]?.try(&.to_i) || 100000).each do |path|
-    state = vfs.load(ClearLS::VFS.uri_for(path)).not_nil!
+    state = vfs.load(Opal::VFS.uri_for(path)).not_nil!
     typing = typing_for.call(state.id)
     table = typing.table
-    bodies = ClearLS::IDE::Bodies.new(state)
-    nodes = [] of ClearLS::Syntax::Node
+    bodies = Opal::IDE::Bodies.new(state)
+    nodes = [] of Opal::Syntax::Node
     state.tree.walk_code { |n| nodes << n if n.kind.method_def?; true }
     nodes.each do |n|
       defs += 1

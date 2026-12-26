@@ -3,24 +3,24 @@
 #
 #   bin/probes/completion_bench ROOT FILE [RUNS]
 #
-# e.g. bin/probes/completion_bench $PWD src/clear_ls/macros/methods.cr 20
-require "../../src/clear_ls"
+# e.g. bin/probes/completion_bench $PWD src/opal/macros/methods.cr 20
+require "../../src/opal"
 
 root = File.expand_path(ARGV[0]? || Dir.current)
 file = File.expand_path(ARGV[1]? || "", root)
 runs = (ARGV[2]? || "20").to_i
 
-proj = ClearLS::Workspace::Project.detect(root)
-vfs = ClearLS::VFS.new
-idx = ClearLS::Workspace::Index.new(proj, vfs)
+proj = Opal::Workspace::Project.detect(root)
+vfs = Opal::VFS.new
+idx = Opal::Workspace::Index.new(proj, vfs)
 ::Log.setup(:error)
 idx.load
-state = vfs.load(ClearLS::VFS.uri_for(file)).not_nil!
-typing = ClearLS::IDE::Typing.new(idx.def_map_for(state.id), vfs)
+state = vfs.load(Opal::VFS.uri_for(file)).not_nil!
+typing = Opal::IDE::Typing.new(idx.def_map_for(state.id), vfs)
 
 # Cursor positions right after a `.` inside a def body: the `x.` case the
 # client asks for on every keystroke.
-defs = [] of ClearLS::TextRange
+defs = [] of Opal::TextRange
 state.tree.walk_code do |n|
   defs << n.range if n.kind.method_def?
   true
@@ -40,7 +40,7 @@ abort "no `.` positions inside defs in #{file}" if positions.empty?
 
 # Warm the summary caches so the numbers are steady-state (as when typing).
 positions.each do |p|
-  ClearLS::IDE::Completion.new(state, idx, typing).complete(p)
+  Opal::IDE::Completion.new(state, idx, typing).complete(p)
 end
 
 samples = [] of Float64
@@ -48,7 +48,7 @@ counts = [] of Int32
 runs.times do
   t = Time.measure do
     positions.each do |p|
-      items = ClearLS::IDE::Completion.new(state, idx, typing).complete(p)
+      items = Opal::IDE::Completion.new(state, idx, typing).complete(p)
       counts << items.size
     end
   end

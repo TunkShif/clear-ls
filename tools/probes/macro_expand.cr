@@ -4,8 +4,8 @@
 # `fail: <message> at <file>:<line>:<col>`.
 #
 #   bin/probes/macro_expand ROOT FILE LINE COL
-require "../../src/clear_ls"
-include ClearLS
+require "../../src/opal"
+include Opal
 
 root, path = ARGV[0], ARGV[1]
 line, col = ARGV[2].to_i - 1, ARGV[3].to_i - 1

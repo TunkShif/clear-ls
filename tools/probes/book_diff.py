@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compiler vs clear-ls types of `__t(expr)` markers in tools/fixtures/book.
+"""Compiler vs opal types of `__t(expr)` markers in tools/fixtures/book.
 
     tools/probes/book_diff.py [FILE...]     (default: every fixture except h.cr)
 
@@ -8,8 +8,8 @@ per-file match count. The compiler may print several types for one line
 (one per instantiation, or loop fixed-point steps); they are joined
 with ` / `.
 
-A marker line may carry `# cls: TYPE  reason` for an accepted deviation:
-clear-ls printing TYPE then counts as accepted, not as a mismatch.
+A marker line may carry `# opal: TYPE  reason` for an accepted deviation:
+opal printing TYPE then counts as accepted, not as a mismatch.
 """
 from pathlib import Path
 import os
@@ -57,13 +57,13 @@ for path in files:
     for ln in sorted(set(c) | set(s)):
         cv = " / ".join(dict.fromkeys(c.get(ln, ["<not instantiated>"])))
         sv = " / ".join(s.get(ln, ["<none>"]))
-        want = re.search(r"#\s*cls:\s*(.+?)(?:\s{2,}|$)", src[ln - 1])
+        want = re.search(r"#\s*opal:\s*(.+?)(?:\s{2,}|$)", src[ln - 1])
         if cv == sv:
             ok += 1
         elif want and want[1].strip() == sv:
             accepted += 1
         else:
             bad += 1
-            print(f"{ln:4} {src[ln - 1].strip()[:50]:50} | compiler: {cv} | clear-ls: {sv}")
+            print(f"{ln:4} {src[ln - 1].strip()[:50]:50} | compiler: {cv} | opal: {sv}")
     total = ok + bad + accepted
     print(f"-- {ok}/{total} match, {accepted} accepted deviations\n")

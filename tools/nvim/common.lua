@@ -2,11 +2,11 @@
 -- Supports arbitrary LSP servers via LSP_CMD_JSON / LSP_SERVER_NAME and emits
 -- structured pass/fail assertions (plus optional JSON to NVIM_REPORT_JSON).
 local M = {}
-M.root = assert(os.getenv("CLEAR_LS_ROOT"), "run via tools/nvim/run.sh")
-M.work = assert(os.getenv("CLEAR_LS_WORK"))
+M.root = assert(os.getenv("OPAL_ROOT"), "run via tools/nvim/run.sh")
+M.work = assert(os.getenv("OPAL_WORK"))
 M.work_real = vim.uv.fs_realpath(M.work) or M.work
-M.log = os.getenv("CLEAR_LS_LOG") or (M.work .. "/clear-ls.log")
-M.server_name = os.getenv("LSP_SERVER_NAME") or "clear-ls"
+M.log = os.getenv("OPAL_LOG") or (M.work .. "/opal.log")
+M.server_name = os.getenv("LSP_SERVER_NAME") or "opal"
 M.checks = {}
 M.failures = 0
 
@@ -25,7 +25,7 @@ function M.server_cmd()
       return out
     end
   end
-  return { M.root .. "/bin/clear-ls", "lsp", "--log-file", M.log, "--log-level", "debug" }
+  return { M.root .. "/bin/opal", "lsp", "--log-file", M.log, "--log-level", "debug" }
 end
 
 function M.start(file, extra_cfg)

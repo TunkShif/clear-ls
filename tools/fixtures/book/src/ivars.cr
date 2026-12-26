@@ -62,7 +62,7 @@ class Person
     __t(@unknown_addr)
     __t(@typed_addr)
     __t(@lib_age)
-    __t(@out_age) # cls: ?  rule 7 comes from compiler facts only
+    __t(@out_age) # opal: ?  rule 7 comes from compiler facts only
     __t(@maybe)
     __t(@either)
     __t(@lucky_number)
@@ -101,7 +101,7 @@ class Gen(T)
     @x = x
   end
   def x
-    __t(@x) # cls: T  generic def analysed alone; call sites substitute (line below)
+    __t(@x) # opal: T  generic def analysed alone; call sites substitute (line below)
     @x
   end
 end

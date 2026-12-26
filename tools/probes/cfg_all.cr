@@ -1,8 +1,8 @@
 # Builds the CFG of every def in DIR (crash check + timing).
 #
 #   bin/probes/cfg_all DIR
-require "../../src/clear_ls"
-include ClearLS
+require "../../src/opal"
+include Opal
 dir = ARGV[0]
 parser = Syntax::Parser.new
 files = Dir.glob("#{dir}/**/*.cr")

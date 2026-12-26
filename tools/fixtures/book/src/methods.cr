@@ -1,11 +1,11 @@
 require "./h"
 def sum(*elements)
-  __t(elements) # cls: Tuple  inside the def: one compiler type per call (see splats.cr)
+  __t(elements) # opal: Tuple  inside the def: one compiler type per call (see splats.cr)
   elements
 end
 sum 1, 2, 3
 def opts(x, **other)
-  __t(other) # cls: NamedTuple  inside the def: one compiler type per call
+  __t(other) # opal: NamedTuple  inside the def: one compiler type per call
   other
 end
 opts 1, y: 2, z: "s"
@@ -109,7 +109,7 @@ pr = ->(x : Int32) { x * 2 }
 __t([1].map(&pr))
 __t([{1, "a"}].map { |(a, b)| b })
 __t([{1, "a"}].map { |a, b| b })
-__t([1].each_with_index.map { |x, i| i }) # cls: Iterator::MapIterator(Iterator::WithIndexIterator(Indexable::ItemIterator(?, Int32), Int32, Int32), Tuple(Int32, Int32), Int32)  ItemIterator(A, T) gets self from module Indexable
+__t([1].each_with_index.map { |x, i| i }) # opal: Iterator::MapIterator(Iterator::WithIndexIterator(Indexable::ItemIterator(?, Int32), Int32, Int32), Tuple(Int32, Int32), Int32)  ItemIterator(A, T) gets self from module Indexable
 def with_y(&)
   with "str" yield
 end

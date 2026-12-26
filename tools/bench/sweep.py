@@ -95,8 +95,8 @@ for f in files:
 mem_stats = None
 perf_stats = None
 try:
-    mem_stats = c.request("clearLs/memoryStats", {}, timeout=30)
-    perf_stats = c.request("clearLs/perfStats", {}, timeout=30)
+    mem_stats = c.request("opal/memoryStats", {}, timeout=30)
+    perf_stats = c.request("opal/perfStats", {}, timeout=30)
 except Exception:
     pass
 c.close()

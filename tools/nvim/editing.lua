@@ -1,7 +1,7 @@
 -- Completion as Neovim's built-in client applies it (vim.lsp.completion),
 -- snippet expansion (vim.snippet), and WorkspaceEdit application (rename,
 -- refactor code action).
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
 vim.lsp.completion.enable(true, H.client.id, 0)
 local last = vim.api.nvim_buf_line_count(0) - 1
 

@@ -3,11 +3,11 @@
 #
 #   bin/probes/summary_blowup ROOT FILE LINE [REPEATS]
 #
-# e.g. bin/probes/summary_blowup $PWD src/clear_ls/macros/methods.cr 5
+# e.g. bin/probes/summary_blowup $PWD src/opal/macros/methods.cr 5
 #
 # `REPEATS=2` runs it twice in one process: the second run shows what a
 # warm cache leaves.
-require "../../src/clear_ls"
+require "../../src/opal"
 require "file_utils"
 
 root = File.expand_path(ARGV[0]? || Dir.current)
@@ -15,16 +15,16 @@ file = File.expand_path(ARGV[1]? || "", root)
 line = (ARGV[2]? || "1").to_i
 repeats = (ARGV[3]? || "1").to_i
 
-proj = ClearLS::Workspace::Project.detect(root)
-vfs = ClearLS::VFS.new
-idx = ClearLS::Workspace::Index.new(proj, vfs)
+proj = Opal::Workspace::Project.detect(root)
+vfs = Opal::VFS.new
+idx = Opal::Workspace::Index.new(proj, vfs)
 load = Time.measure { idx.load }
 puts "index: #{idx.size} files in #{load.total_seconds.round(2)}s"
 
-state = vfs.load(ClearLS::VFS.uri_for(file)).not_nil!
+state = vfs.load(Opal::VFS.uri_for(file)).not_nil!
 map = idx.def_map_for(state.id)
-typing = ClearLS::IDE::Typing.new(map, vfs)
-bodies = ClearLS::IDE::Bodies.new(state)
+typing = Opal::IDE::Typing.new(map, vfs)
+bodies = Opal::IDE::Bodies.new(state)
 
 # First byte of the def whose name is on *line* (1-based), via the tree.
 offset = nil.as(UInt32?)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scripted stdio session against bin/clear-ls on this repository: timings
+"""Scripted stdio session against bin/opal on this repository: timings
 for semantic tokens, local definition/references/rename and hover.
 
     python3 tools/bench/lsp_bench.py  (after `make release`)
@@ -10,7 +10,7 @@ import os
 import subprocess
 import time
 root = str(Path(__file__).resolve().parents[2])
-p = subprocess.Popen(["./bin/clear-ls", "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
+p = subprocess.Popen(["./bin/opal", "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
 nid = [0]
 def send(m):
     b = json.dumps(m).encode(); p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(b) + b); p.stdin.flush()
@@ -32,7 +32,7 @@ def pos(text, needle, shift=0):
 r, _ = req("initialize", {"rootUri": "file://" + root, "capabilities": {"general": {"positionEncodings": ["utf-16"]}}})
 legend = r["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"]
 send({"jsonrpc":"2.0","method":"initialized","params":{}})
-f = root + "/src/clear_ls/hir/lower_body.cr"; uri = "file://" + f; text = Path(f).read_text(encoding="utf-8")
+f = root + "/src/opal/hir/lower_body.cr"; uri = "file://" + f; text = Path(f).read_text(encoding="utf-8")
 send({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"crystal","version":1,"text":text}}})
 req("textDocument/documentSymbol", {"textDocument":{"uri":uri}})  # wait for index
 lines = text.count("\n")

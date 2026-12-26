@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Interactive editor session benchmark for clear-ls memory and latency.
+"""Interactive editor session benchmark for opal memory and latency.
 
     python3 tools/bench/session_bench.py [--root DIR] [--warmup on|off] [--cache warm|cold|off]
                                          [--edits N] [--churn N] [--json OUT]
     python3 tools/bench/session_bench.py --compare BEFORE.json AFTER.json
 
-Drives bin/clear-ls (or CLEAR_LS_BIN) through 8 realistic editor phases and
-queries `clearLs/memoryStats` after each phase so OS RSS/footprint, Boehm GC
+Drives bin/opal (or OPAL_BIN) through 8 realistic editor phases and
+queries `opal/memoryStats` after each phase so OS RSS/footprint, Boehm GC
 heap/live/free, libc malloc uordblks/fordblks, live Syntax::Tree count, and
 internal cache cardinalities are attributed side-by-side.
 """
@@ -159,16 +159,16 @@ def run_benchmark(args):
     temp_cache = None
     extra_args = []
     if args.cache == "cold":
-        temp_cache = tempfile.mkdtemp(prefix="clear-ls-session-cache-")
-        env_saved["CLEAR_LS_CACHE_DIR"] = os.environ.get("CLEAR_LS_CACHE_DIR")
-        os.environ["CLEAR_LS_CACHE_DIR"] = temp_cache
+        temp_cache = tempfile.mkdtemp(prefix="opal-session-cache-")
+        env_saved["OPAL_CACHE_DIR"] = os.environ.get("OPAL_CACHE_DIR")
+        os.environ["OPAL_CACHE_DIR"] = temp_cache
     elif args.cache == "off":
         extra_args.append("--no-cache")
 
     if extra_args:
-        env_saved["CLEAR_LS_ARGS"] = os.environ.get("CLEAR_LS_ARGS")
-        prev = os.environ.get("CLEAR_LS_ARGS", "").strip()
-        os.environ["CLEAR_LS_ARGS"] = (prev + " " + " ".join(extra_args)).strip()
+        env_saved["OPAL_ARGS"] = os.environ.get("OPAL_ARGS")
+        prev = os.environ.get("OPAL_ARGS", "").strip()
+        os.environ["OPAL_ARGS"] = (prev + " " + " ".join(extra_args)).strip()
 
     phases = []
     latencies = {}
@@ -178,7 +178,7 @@ def run_benchmark(args):
         c = Client(root, init_options={"warmup": {"enabled": args.warmup == "on"}})
 
         def snapshot(name, extra=None, req_params=None):
-            st = c.request("clearLs/memoryStats", req_params or {}, timeout=120)
+            st = c.request("opal/memoryStats", req_params or {}, timeout=120)
             entry = {
                 "phase": name,
                 "elapsed_s": round(time.perf_counter() - t0, 2),
@@ -202,7 +202,7 @@ def run_benchmark(args):
             w0 = time.perf_counter()
             done = False
             while time.perf_counter() - w0 < args.warmup_timeout:
-                st = c.request("clearLs/memoryStats", {}, timeout=120)
+                st = c.request("opal/memoryStats", {}, timeout=120)
                 if st.get("warmup", {}).get("done"):
                     done = True
                     break
@@ -342,7 +342,7 @@ def run_benchmark(args):
         st_final = snapshot("post_gc_trim", req_params={"gc": True, "trim": True})
         perf_stats = None
         try:
-            perf_stats = c.request("clearLs/perfStats", {}, timeout=30)
+            perf_stats = c.request("opal/perfStats", {}, timeout=30)
         except Exception:
             pass
 

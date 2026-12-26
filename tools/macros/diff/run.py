@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""clear-ls macro expansions vs the compiler (issue #25).
+"""opal macro expansions vs the compiler (issue #25).
 
     tools/macros/diff/run.py [--only PROGRAM,...] [--show N] [OUT_DIR]
 
@@ -7,12 +7,12 @@ Takes every macro call in value position from the macro survey (issue #25
 section 4: `records.jsonl` from tools/macros/survey/run.sh, resolved with
 the survey's own approximate rules), then for each call compares
 
-  * the expansion: clear-ls's macro evaluator (bin/probes/macro_sites)
+  * the expansion: opal's macro evaluator (bin/probes/macro_sites)
     vs the compiler (tools/macros/diff/compiler_sites, the first-level
     expansion `crystal tool expand` prints). Both texts are parsed and
     printed by the compiler's parser and `__temp_N` is renumbered, so
     layout and comments do not count.
-  * the type of the call: clear-ls inference vs the compiler's type of
+  * the type of the call: opal inference vs the compiler's type of
     the call (one per instantiation of the enclosing def).
 
 The compiler only types code a program reaches, so each call belongs to
@@ -23,7 +23,7 @@ or the spec files of a corpus shard (its `spec/**/*_spec.cr`, after
 Needs: tools/macros/survey/fetch.sh + run.sh, `shards install` in each
 corpus shard, tools/macros/diff/build.sh, `make bin/probes/macro_sites`.
 Writes OUT_DIR (default tools/macros/diff/out/): `sites-*.jsonl`,
-`compiler-*.jsonl`, `clear-ls-*.jsonl`, `results-*.jsonl` (one joined
+`compiler-*.jsonl`, `opal-*.jsonl`, `results-*.jsonl` (one joined
 record per call), `results.jsonl` (all programs) and `report.txt` (also
 printed; covers every program with results, so `--only` refreshes one).
 """
@@ -139,14 +139,14 @@ def run_program(prog, sites):
     comp_err = None
     if r.returncode != 0:
         comp_err = (r.stderr.strip().splitlines() or ["?"])[-1][:300]
-    lp = os.path.join(OUT, f"clear-ls-{name}.jsonl")
+    lp = os.path.join(OUT, f"opal-{name}.jsonl")
     with open(sp) as i, open(lp, "w") as o:
         r2 = subprocess.run([PROBE, prog["root"]], stdin=i, stdout=o, stderr=subprocess.PIPE, text=True)
     if r2.returncode != 0:
         print(f"!! macro_sites failed for {name}: {r2.stderr.strip()[-500:]}", file=sys.stderr)
     comp = {} if comp_err else {j["id"]: j for j in jsonl(cp)}
     cls = {j["id"]: j for j in jsonl(lp)}
-    # Normalize clear-ls expansions with the compiler's parser, like the
+    # Normalize opal expansions with the compiler's parser, like the
     # compiler side.
     texts = [{"id": i, "text": j["expansion"]} for i, j in cls.items() if j.get("expansion") is not None]
     norm = {}
@@ -171,12 +171,12 @@ def classify(s, comp_err, comp, cls, norm):
         return rec
     # Expansion.
     if l["status"] != "ok":
-        rec["expansion"] = "clear-ls failed" if l["status"] == "fail" else f"clear-ls: {l['status']}"
+        rec["expansion"] = "opal failed" if l["status"] == "fail" else f"opal: {l['status']}"
     else:
         n = norm.get(s["id"], {})
         rec["cls_expansion"] = n.get("text")
         if n.get("text") is None:
-            rec["expansion"] = "clear-ls text does not parse"
+            rec["expansion"] = "opal text does not parse"
             rec["parse_error"] = n.get("error")
         elif n["text"] in c["expansions"]:
             rec["expansion"] = "same"
@@ -188,10 +188,10 @@ def classify(s, comp_err, comp, cls, norm):
         rec["type"] = "same"
     elif len(ct) == 1 and re.sub(r"\+", "", ct[0]) == lt:
         # `Shape+`: the compiler's virtual type (Shape or a subclass);
-        # clear-ls has no such spelling.
+        # opal has no such spelling.
         rec["type"] = "same but virtual (T+)"
     elif lt == "?":
-        rec["type"] = "clear-ls unknown"
+        rec["type"] = "opal unknown"
     elif len(ct) > 1:
         rec["type"] = "same as one instantiation" if lt in ct else "different (several instantiations)"
     else:
@@ -255,7 +255,7 @@ def table(header, rows):
     P()
 
 
-P(f"# Macro expansions: clear-ls vs compiler (Crystal {subprocess.run(['crystal', 'env', 'CRYSTAL_VERSION'], capture_output=True, text=True).stdout.strip()})")
+P(f"# Macro expansions: opal vs compiler (Crystal {subprocess.run(['crystal', 'env', 'CRYSTAL_VERSION'], capture_output=True, text=True).stdout.strip()})")
 P()
 P(f"Value-position macro calls from the survey: {len(calls)}; in this run: {len(results)}"
   + (f"; skipped (no spec files): {sum(skipped.values())}" if skipped else ""))
@@ -304,7 +304,7 @@ for (m, p), rs in sorted(bym.items(), key=lambda kv: -len(kv[1]))[:40]:
                  "; ".join(f"{k} {v}" for k, v in (exp_bad + typ_bad).most_common(3)) or "-"))
 table(["macro", "program", "calls", "same expansion", "same type", "top differences"], rows)
 
-P("## clear-ls expansion failures (by message)")
+P("## opal expansion failures (by message)")
 fails = collections.Counter(re.sub(r" at .*", "", r["cls_failure"] or r["cls_status"]) for r in cmp_
                             if r["expansion"] not in ("same", "different"))
 table(["failure", "calls"], fails.most_common(25))
@@ -322,9 +322,9 @@ def clip(t, n=300):
 P("## Examples")
 for title, pred in (
     ("Different expansion", lambda r: r["expansion"] == "different"),
-    ("clear-ls text does not parse", lambda r: r["expansion"] == "clear-ls text does not parse"),
+    ("opal text does not parse", lambda r: r["expansion"] == "opal text does not parse"),
     ("Different type (same expansion)", lambda r: r["expansion"] == "same" and r["type"].startswith("different")),
-    ("Unknown type (same expansion)", lambda r: r["expansion"] == "same" and r["type"] == "clear-ls unknown"),
+    ("Unknown type (same expansion)", lambda r: r["expansion"] == "same" and r["type"] == "opal unknown"),
     ("Different type (expansion differs or failed)", lambda r: r["expansion"] != "same" and r["type"].startswith("different")),
 ):
     xs = [r for r in cmp_ if pred(r)]
@@ -340,13 +340,13 @@ for title, pred in (
         P(f"- `{r['macro']}` at {loc(r)}")
         if r["expansion"] == "different":
             P(f"  - compiler: `{clip(r['comp_expansions'][0])}`")
-            P(f"  - clear-ls: `{clip(r.get('cls_expansion'))}`")
-        if r["expansion"] == "clear-ls text does not parse":
+            P(f"  - opal: `{clip(r.get('cls_expansion'))}`")
+        if r["expansion"] == "opal text does not parse":
             P(f"  - parse error: {r.get('parse_error')}")
         if r["type"] != "same":
-            P(f"  - type: compiler `{' / '.join(r['comp_types'])}`, clear-ls `{r['cls_type']}`")
+            P(f"  - type: compiler `{' / '.join(r['comp_types'])}`, opal `{r['cls_type']}`")
         if r["cls_failure"]:
-            P(f"  - clear-ls failure: {short(r['cls_failure'])}")
+            P(f"  - opal failure: {short(r['cls_failure'])}")
     P()
 
 text = rep.getvalue()

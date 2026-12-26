@@ -4,8 +4,8 @@
 #   bin/probes/hover_probe ROOT FILE
 #
 # ENV: ALL=1 lists every miss, SHOW=1 prints the hovers that worked.
-require "../../src/clear_ls"
-include ClearLS
+require "../../src/opal"
+include Opal
 proj = Workspace::Project.detect(ARGV[0])
 ::Log.setup(:error)
 srv_out = IO::Memory.new

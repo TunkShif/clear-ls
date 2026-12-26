@@ -9,9 +9,9 @@
 # When a top-level statement is immediately preceded by `# CASE:<id>` and
 # fails evaluation, prints `@CASE\t<id>\tFAIL\t<reason>` (or
 # `@CASE\t<id>\tCST_ERROR\t<reason>` if the CST itself contains ERROR/MISSING).
-require "../../src/clear_ls"
+require "../../src/opal"
 
-include ClearLS
+include Opal
 
 ::Log.setup(:error, backend: ::Log::IOBackend.new(STDERR))
 

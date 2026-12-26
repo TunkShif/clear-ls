@@ -9,29 +9,29 @@
 #
 # Build the old revision in a `git worktree`, never with
 # `git checkout REV -- src` (it overwrites uncommitted work).
-require "../../src/clear_ls"
+require "../../src/opal"
 root = ARGV[0]
-proj = ClearLS::Workspace::Project.detect(root)
-vfs = ClearLS::VFS.new
-idx = ClearLS::Workspace::Index.new(proj, vfs)
+proj = Opal::Workspace::Project.detect(root)
+vfs = Opal::VFS.new
+idx = Opal::Workspace::Index.new(proj, vfs)
 ::Log.setup(:error)
 idx.load
 if ENV["STDLIB_FACTS"]?
-  export = ClearLS::Compiler::StdlibExport.new(ENV["CRYSTAL"]? || "crystal", proj.stdlib_dir.not_nil!)
+  export = Opal::Compiler::StdlibExport.new(ENV["CRYSTAL"]? || "crystal", proj.stdlib_dir.not_nil!)
   idx.stdlib_facts = export.run || abort "stdlib facts export failed"
   t = Time.measure { idx.def_map }
   STDERR.puts "stdlib facts: #{idx.stdlib_facts.methods.size} methods, #{idx.fact_members} members applied, first DefMap #{t.total_milliseconds.round} ms"
 end
 # One Typing per program view (a stdlib file outside the project's
 # require closure is a program of its own).
-typings = {} of UInt64 => ClearLS::IDE::Typing
-typing_for = ->(f : ClearLS::FileId) { m = idx.def_map_for(f); typings[m.object_id] ||= ClearLS::IDE::Typing.new(m, vfs) }
+typings = {} of UInt64 => Opal::IDE::Typing
+typing_for = ->(f : Opal::FileId) { m = idx.def_map_for(f); typings[m.object_id] ||= Opal::IDE::Typing.new(m, vfs) }
 files = [] of String
 idx.each_entry { |id, e| files << e.path if e.path.starts_with?(ARGV[1]) }
 files.sort.each do |path|
-  state = vfs.load(ClearLS::VFS.uri_for(path)).not_nil!
+  state = vfs.load(Opal::VFS.uri_for(path)).not_nil!
   typing = typing_for.call(state.id)
-  bodies = ClearLS::IDE::Bodies.new(state)
+  bodies = Opal::IDE::Bodies.new(state)
   starts = [] of UInt32
   state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
   starts.unshift(0_u32) if ENV["FILE_BODIES"]?

@@ -4,8 +4,8 @@
 # --dump FILE: the gaps, one sorted line each (to diff two targets).
 #
 #   bin/probes/stdlib_facts [STDLIB_DIR] [--prelude] [--apply ROOT] [--dump FILE]
-require "../../src/clear_ls"
-include ClearLS
+require "../../src/opal"
+include Opal
 
 apply_root = ARGV.index("--apply").try { |i| ARGV.delete_at(i); ARGV.delete_at(i) }
 dump_path = ARGV.index("--dump").try { |i| ARGV.delete_at(i); ARGV.delete_at(i) }

@@ -3,7 +3,7 @@
 --    resolves silently via convention and publishes diagnostics in required files.
 -- 2. Adding `no_entry` (`name: orphan`, no `targets`, no `src/orphan.cr`) emits
 --    a single `window/showMessage` warning explaining single-file fallback.
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua")
 local work = H.work
 local shown = {}
 

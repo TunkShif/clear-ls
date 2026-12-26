@@ -21,7 +21,7 @@ __t(ov3(1))
 class A1; def m; 1; end; end
 class B1 < A1; def m; "b"; end; end
 v = cond ? A1.new : B1.new
-__t(v.m) # cls: Int32  merged A1 isn't virtual; only the parent's def is used
+__t(v.m) # opal: Int32  merged A1 isn't virtual; only the parent's def is used
 def tr(x : Int32?) ; x; end
 __t(tr(nil))
 def zz(*, a : Int32 = 1); a; end

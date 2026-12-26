@@ -1,6 +1,6 @@
 -- Async compiler diagnostics, inlay hint refresh, :e reload, fix+save clear,
 -- compiler facts hover, macro expansion, and unsaved buffer formatting in Neovim.
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/app.cr")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua").start("src/app.cr")
 local td, req = H.td(), H.req
 local function hover(line, col)
   local r, t = req("textDocument/hover", { textDocument = td, position = { line = line, character = col } })
@@ -58,16 +58,16 @@ vim.cmd("buffer " .. H.work .. "/src/app.cr")
 
 -- 5. macro expansion of `getter` and `define_fsm` in shapes.cr
 local su = vim.uri_from_fname(H.work .. "/src/shapes.cr")
-local ex = req("clearLs/expandMacro", { textDocument = { uri = su }, position = { line = 11, character = 3 } })
-H.check("clearLs/expandMacro getter", ex and ex.status == "ok",
+local ex = req("opal/expandMacro", { textDocument = { uri = su }, position = { line = 11, character = 3 } })
+H.check("opal/expandMacro getter", ex and ex.status == "ok",
   ex and (ex.status .. " / " .. (ex.expansions and ex.expansions[1] and ex.expansions[1].original or "nil")) or "nil",
-  "clearLs/expandMacro")
-local ex_fsm = req("clearLs/expandMacro", { textDocument = { uri = su }, position = { line = 39, character = 3 } })
+  "opal/expandMacro")
+local ex_fsm = req("opal/expandMacro", { textDocument = { uri = su }, position = { line = 39, character = 3 } })
 local fsm_code = ex_fsm and ex_fsm.expansions and ex_fsm.expansions[1] and ex_fsm.expansions[1].steps and ex_fsm.expansions[1].steps[1] and ex_fsm.expansions[1].steps[1].source or ""
-H.check("clearLs/expandMacro define_fsm",
+H.check("opal/expandMacro define_fsm",
   ex_fsm and ex_fsm.status == "ok" and fsm_code:find("enum State", 1, true) ~= nil and fsm_code:find("def run!", 1, true) ~= nil,
   ex_fsm and (ex_fsm.status .. " / " .. fsm_code:gsub("\n", " "):sub(1, 100)) or "nil",
-  "clearLs/expandMacro")
+  "opal/expandMacro")
 
 -- 6. formatting of unsaved buffer text applied via vim.lsp.util.apply_text_edits
 vim.api.nvim_buf_set_lines(0, 2, 3, false, { "def twice( x )" })

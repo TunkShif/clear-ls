@@ -1,0 +1,13 @@
+{
+  "name": "opal",
+  "cmd": ["{repo}/bin/opal", "lsp"],
+  "env_bin_var": "OPAL_BIN",
+  "log_args": ["--log-file", "{log}", "--log-level", "debug"],
+  "cache_env_var": "OPAL_CACHE_DIR",
+  "init_options": {
+    "compiler": {"enabled": false},
+    "warmup": {"enabled": false}
+  },
+  "readiness": "documentSymbol",
+  "nvim_cmd": ["{repo}/bin/opal", "lsp", "--log-file", "{log}", "--log-level", "debug"]
+}

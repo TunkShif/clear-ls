@@ -8,9 +8,9 @@
 #
 # Defaults: --max-expansions 0 (uncapped), --top 25, --samples 3.
 require "json"
-require "../../src/clear_ls"
+require "../../src/opal"
 
-include ClearLS
+include Opal
 
 ::Log.setup(:error, backend: ::Log::IOBackend.new(STDERR))
 

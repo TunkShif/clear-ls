@@ -3,7 +3,7 @@
 
     tools/macros/parity/ast_roundtrip.py [options]
 
-Compares clear-ls's macro CST converter, structural accessors, and `{{ node }}`
+Compares opal's macro CST converter, structural accessors, and `{{ node }}`
 emitter against the installed Crystal compiler (`crystal build --no-codegen`)
 in two batched passes:
 
@@ -14,8 +14,8 @@ in two batched passes:
     (`node.stringify`).
 
   Pass 2 (Re-emitted `{{ node }}` Round-Trip Parse & AST Parity):
-    Feeds both Crystal's and clear-ls's emitted `{{ node }}` strings back into
-    Crystal's parser and AST shape inspector to verify that clear-ls's emission
+    Feeds both Crystal's and opal's emitted `{{ node }}` strings back into
+    Crystal's parser and AST shape inspector to verify that opal's emission
     (a) parses as valid Crystal syntax and (b) parses to the exact same Crystal
     AST shape as Crystal's own emission.
 
@@ -314,7 +314,7 @@ def load_fixture_cases(only: set[str] | None) -> tuple[str, list[dict]]:
 
 def harvest_cases(directory: Path, sample_n: int, seed: int) -> tuple[str, list[dict]]:
     """Harvest real Crystal syntax expressions from DIR via Crystal::Parser."""
-    with tempfile.TemporaryDirectory(prefix="clear-ls-harvest-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="opal-harvest-") as tmp:
         script = Path(tmp) / "harvest.cr"
         script.write_text(HARVEST_CRYSTAL, encoding="utf-8")
         res = subprocess.run(
@@ -369,7 +369,7 @@ def run_pass2_roundtrip(
 
     Returns:
       rt_parse_errs: {cid: crystal_parse_error}
-      rt_ast_diffs:  {cid: (crystal_rt_shape, clear_ls_rt_shape)}
+      rt_ast_diffs:  {cid: (crystal_rt_shape, opal_rt_shape)}
     """
     candidates: dict[str, tuple[str, str, str]] = {}  # cid -> (mode, c_emit, s_emit)
     parse_payload: dict[str, list[str]] = {}
@@ -397,7 +397,7 @@ def run_pass2_roundtrip(
     if not candidates:
         return {}, {}
 
-    # Step 2a: Batch parse-validate every differing clear-ls emission via Crystal::Parser
+    # Step 2a: Batch parse-validate every differing opal emission via Crystal::Parser
     payload_json = tmp_dir / "rt_parse_in.json"
     payload_json.write_text(json.dumps(parse_payload), encoding="utf-8")
     checker_cr = tmp_dir / "rt_parse_check.cr"
@@ -426,7 +426,7 @@ def run_pass2_roundtrip(
     )
     c_parse_errs: dict[str, str] = json.loads(cp_res.stdout) if cp_res.returncode == 0 else {}
 
-    # Step 2b: Re-inspect both Crystal and clear-ls emissions inside `crystal build --no-codegen`
+    # Step 2b: Re-inspect both Crystal and opal emissions inside `crystal build --no-codegen`
     rt_lines = [inspector_src, "# === Pass 2 Round-Trip AST Parity ==="]
     rt_ids: list[str] = []
     for cid, (mode, c_code, s_code) in candidates.items():
@@ -511,7 +511,7 @@ def main() -> int:
     if args.deviations and args.deviations.is_file():
         deviations = json.loads(args.deviations.read_text(encoding="utf-8"))
 
-    with tempfile.TemporaryDirectory(prefix="clear-ls-ast-rt-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="opal-ast-rt-") as tmp:
         tmp_dir = Path(tmp)
         batch_cr = tmp_dir / "pass1.cr"
         batch_cr.write_text(full_src, encoding="utf-8")
@@ -601,16 +601,16 @@ def main() -> int:
         rt_adiff = rt_ast_diffs.get(cid)
 
         if not shape_ok:
-            if dev and dev.get("kind") == "shape" and dev.get("clear_ls_shape") == s_shape:
+            if dev and dev.get("kind") == "shape" and dev.get("opal_shape") == s_shape:
                 accepted_list.append({"case": c, "category": "shape", "reason": dev.get("reason", "")})
                 by_group[grp]["accepted"] += 1
             else:
                 shape_diffs.append({
                     "case": c,
                     "crystal_shape": c_shape,
-                    "clear_ls_shape": s_shape,
+                    "opal_shape": s_shape,
                     "crystal_emit": c_emit,
-                    "clear_ls_emit": s_emit,
+                    "opal_emit": s_emit,
                 })
                 by_group[grp]["shape"] += 1
             continue
@@ -625,7 +625,7 @@ def main() -> int:
                     "case": c,
                     "error": rt_perr,
                     "crystal_emit": c_emit,
-                    "clear_ls_emit": s_emit,
+                    "opal_emit": s_emit,
                 })
                 by_group[grp]["rt_parse"] += 1
             continue
@@ -639,9 +639,9 @@ def main() -> int:
                 rt_ast_list.append({
                     "case": c,
                     "crystal_rt": rt_adiff[0],
-                    "clear_ls_rt": rt_adiff[1],
+                    "opal_rt": rt_adiff[1],
                     "crystal_emit": c_emit,
-                    "clear_ls_emit": s_emit,
+                    "opal_emit": s_emit,
                 })
                 by_group[grp]["rt_ast"] += 1
             continue
@@ -654,13 +654,13 @@ def main() -> int:
             emit_cosmetic.append({
                 "case": c,
                 "crystal_emit": c_emit,
-                "clear_ls_emit": s_emit,
+                "opal_emit": s_emit,
             })
 
     total = len(cases)
     bad = len(grammar_errs) + len(eval_fails) + len(shape_diffs) + len(rt_parse_list) + len(rt_ast_list)
 
-    timing = f"crystal {t_comp:.2f}s, clear-ls {t_cls:.2f}s"
+    timing = f"crystal {t_comp:.2f}s, opal {t_cls:.2f}s"
     if not args.no_roundtrip:
         timing += f", roundtrip {t_rt:.2f}s"
     if args.harvest:
@@ -709,7 +709,7 @@ def main() -> int:
         lambda x: print(
             f"  [{x['case']['group']}] {x['case']['id']}: {x['case']['source']}\n"
             f"    crystal : {x['crystal_shape']}\n"
-            f"    clear-ls: {x['clear_ls_shape']}"
+            f"    opal: {x['opal_shape']}"
         ),
     )
     show_section(
@@ -719,7 +719,7 @@ def main() -> int:
             f"  [{x['case']['group']}] {x['case']['id']}: {x['case']['source']}\n"
             f"    error   : {x['error']}\n"
             f"    crystal : {x['crystal_emit']}\n"
-            f"    clear-ls: {x['clear_ls_emit']}"
+            f"    opal: {x['opal_emit']}"
         ),
     )
     show_section(
@@ -728,9 +728,9 @@ def main() -> int:
         lambda x: print(
             f"  [{x['case']['group']}] {x['case']['id']}: {x['case']['source']}\n"
             f"    crystal emit : {x['crystal_emit']}\n"
-            f"    clear-ls emit: {x['clear_ls_emit']}\n"
+            f"    opal emit: {x['opal_emit']}\n"
             f"    crystal rt   : {x['crystal_rt']}\n"
-            f"    clear-ls rt  : {x['clear_ls_rt']}"
+            f"    opal rt  : {x['opal_rt']}"
         ),
     )
 

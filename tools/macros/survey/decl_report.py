@@ -13,7 +13,7 @@ import sys
 
 ALL_HOOKS = ("inherited", "included", "extended", "method_added", "finished", "method_missing")
 
-# Built-in macros in clear-ls (`Items::Lower#lower_builtin_call`, receiverless).
+# Built-in macros in opal (`Items::Lower#lower_builtin_call`, receiverless).
 BUILTIN_MACROS = {
     "getter", "getter?", "getter!",
     "setter",

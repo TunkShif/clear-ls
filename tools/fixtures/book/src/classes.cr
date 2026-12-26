@@ -21,7 +21,7 @@ class Person
     __t(@@count)
     __t(@from_cm)
     __t(@from_lib)
-    __t(@out_v) # cls: ?  ivar rule 7 (out) comes from compiler facts only
+    __t(@out_v) # opal: ?  ivar rule 7 (out) comes from compiler facts only
     __t(self)
   end
   def init2(obj : Int64)

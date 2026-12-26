@@ -1,6 +1,6 @@
 # Measures passive CompilerFacts delta telemetry on a Crystal project: runs
 # the compiler facts exporter (`crystal build --no-codegen`), applies the
-# exported facts to clear-ls's DefMap with a detailed `FactsDelta` collector,
+# exported facts to opal's DefMap with a detailed `FactsDelta` collector,
 # and groups `missing_owner`, `missing_member` (inside macro/inline/hook spans
 # vs other), and `attached_body` deltas for macro-parity gap discovery.
 #
@@ -10,9 +10,9 @@
 # Defaults: --top 30, --samples 3.
 require "file_utils"
 require "json"
-require "../../src/clear_ls"
+require "../../src/opal"
 
-include ClearLS
+include Opal
 
 ::Log.setup(:error, backend: ::Log::IOBackend.new(STDERR))
 

@@ -12,9 +12,9 @@
 # The JSON snapshot is taken before any edit. Body and DSL edits are
 # limited to `visible_files` of the measured view.
 require "json"
-require "../../src/clear_ls"
+require "../../src/opal"
 
-include ClearLS
+include Opal
 
 ::Log.setup(:error, backend: ::Log::IOBackend.new(STDERR))
 STDOUT.sync = true
@@ -399,7 +399,7 @@ begin
   unless warmed.ends_with?('\n')
     warmed += "\n"
   end
-  warmed += "CLEAR_LS_DECL_DIFF = 1\n"
+  warmed += "OPAL_DECL_DIFF = 1\n"
   rebuild_uri = VFS.uri_for(edit.try(&.path) || idx.entry?(target_id).try(&.path) || "")
   rebuild_version = (open_version[rebuild_uri]? || 0_i64) + 1
   open_version[rebuild_uri] = rebuild_version
@@ -421,7 +421,7 @@ begin
     idx.update(vfs.open(suri, stext, base_version))
     idx.def_map_for(target_id)
     cache = idx.expansion_cache
-    marker = "CLEAR_LS_DECL_DIFF_SHIFT = 1\n"
+    marker = "OPAL_DECL_DIFF_SHIFT = 1\n"
     bottom = stext.ends_with?('\n') ? stext + marker : stext + "\n" + marker
     m0 = cache.misses
     shift_bottom_ms = ms(Time.measure do

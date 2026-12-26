@@ -2,16 +2,16 @@
   "arr_of": {
     "class": "Path",
     "value": "\"Int32\"",
-    "reason": "Crystal's MacroInterpreter drops @of when evaluating an ArrayLiteral expression inside {% %}, whereas clear-ls preserves @of on both evaluated and macro-arg arrays"
+    "reason": "Crystal's MacroInterpreter drops @of when evaluating an ArrayLiteral expression inside {% %}, whereas opal preserves @of on both evaluated and macro-arg arrays"
   },
   "hash_empty_of_k": {
     "class": "Path",
     "value": "\"String\"",
-    "reason": "Crystal's MacroInterpreter drops @of when evaluating a HashLiteral expression inside {% %}, whereas clear-ls preserves @of on both evaluated and macro-arg hashes"
+    "reason": "Crystal's MacroInterpreter drops @of when evaluating a HashLiteral expression inside {% %}, whereas opal preserves @of on both evaluated and macro-arg hashes"
   },
   "hash_empty_of_v": {
     "class": "Path",
     "value": "\"Int32\"",
-    "reason": "Crystal's MacroInterpreter drops @of when evaluating a HashLiteral expression inside {% %}, whereas clear-ls preserves @of on both evaluated and macro-arg hashes"
+    "reason": "Crystal's MacroInterpreter drops @of when evaluating a HashLiteral expression inside {% %}, whereas opal preserves @of on both evaluated and macro-arg hashes"
   }
 }

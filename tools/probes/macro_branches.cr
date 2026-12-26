@@ -6,8 +6,8 @@
 #   bin/probes/macro_branches DIR...
 #
 # ENV: SHOW=1 lists plain branches that don't parse alone.
-require "../../src/clear_ls"
-include ClearLS
+require "../../src/opal"
+include Opal
 
 alias Node = Syntax::Node
 

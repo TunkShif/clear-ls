@@ -1,6 +1,6 @@
 -- Type definition and declaration through vim.lsp.buf, and range/full
 -- formatting through vim.lsp.buf.format (no conform).
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
 local caps = H.client.server_capabilities
 H.check("caps typeDefinition/declaration/rangeFmt",
   caps.typeDefinitionProvider ~= nil and caps.declarationProvider ~= nil and caps.documentRangeFormattingProvider ~= nil,

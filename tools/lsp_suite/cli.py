@@ -34,8 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--server",
-        default="clear-ls",
-        help="Comma-separated server profiles or JSON paths (default: clear-ls). "
+        default="opal",
+        help="Comma-separated server profiles or JSON paths (default: opal). "
         f"Built-in: {', '.join(list_profiles())}",
     )
     ap.add_argument(
@@ -46,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--tag",
         default=None,
-        help="Comma-separated suite tags to include (e.g. portable, clear-ls, tradeoffs).",
+        help="Comma-separated suite tags to include (e.g. portable, opal, tradeoffs).",
     )
     ap.add_argument(
         "--exclude-tag",

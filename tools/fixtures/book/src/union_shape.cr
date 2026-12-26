@@ -12,7 +12,7 @@ class Cat < Animal
   def talk; :m; end
 end
 def speak(a : Animal)
-  __t(a.talk) # cls: (String | Symbol)  the def analysed for any Animal (compiler: per instantiation)
+  __t(a.talk) # opal: (String | Symbol)  the def analysed for any Animal (compiler: per instantiation)
   __t(a.name)
 end
 speak(Dog.new)
@@ -28,7 +28,7 @@ n3 = cond ? {x: 1, y: "hi"} : {y: true, x: nil}
 __t(n3[:x])
 alias Num = Int32 | Float64
 nn : Num = 1
-__t(nn) # cls: Int32  flow type here (compiler also prints the loop-free declared type)
+__t(nn) # opal: Int32  flow type here (compiler also prints the loop-free declared type)
 nn = 2.5
 __t(nn)
 n2 : Int32? = nil

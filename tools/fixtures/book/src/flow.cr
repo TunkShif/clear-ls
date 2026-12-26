@@ -56,7 +56,7 @@ __t(x && "y")
 __t(!x)
 w = 1
 while cond
-  __t(w) # cls: (Int32 | String)  compiler prints each loop iteration
+  __t(w) # opal: (Int32 | String)  compiler prints each loop iteration
   w = "hello"
   __t(w)
 end

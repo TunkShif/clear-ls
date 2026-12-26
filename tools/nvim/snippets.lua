@@ -1,8 +1,8 @@
 -- Phase 13 completions as Neovim's built-in client applies them: do-end,
 -- exhaustive case, definition snippets, require paths.
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
 vim.lsp.completion.enable(true, H.client.id, 0)
-H.client:notify("workspace/didChangeConfiguration", { settings = { clearLs = { completion = { definitionSnippets = true } } } })
+H.client:notify("workspace/didChangeConfiguration", { settings = { opal = { completion = { definitionSnippets = true } } } })
 local last = vim.api.nvim_buf_line_count(0) - 1
 local base = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 

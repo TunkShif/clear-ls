@@ -8,7 +8,7 @@
     "extra": [
       {
         "name": "OpAssign",
-        "clear_parent": "ASTNode"
+        "opal_parent": "ASTNode"
       }
     ]
   },

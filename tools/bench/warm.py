@@ -3,9 +3,9 @@
 
     tools/bench/external.sh && python3 tools/bench/warm.py
 
-Against tools/external/marten (or SOAK_ROOT) with bin/clear-ls (or
-CLEAR_LS_BIN), using a temp global cache dir and the project's
-.clear-ls/cache (cleared first). Reports:
+Against tools/external/marten (or SOAK_ROOT) with bin/opal (or
+OPAL_BIN), using a temp global cache dir and the project's
+.opal/cache (cleared first). Reports:
 - start time to the first answer: cold (no cache), then warm;
 - references cold (no warm-up), warm (repeated), and first search after
   the background warm-up, with how long the warm-up took and memory (RSS; physical footprint on macOS).
@@ -23,9 +23,9 @@ from lsp_client import Client, pos, REPO
 root = os.environ.get("SOAK_ROOT", os.path.join(REPO, "tools/external/marten"))
 if not os.path.isdir(root):
     sys.exit(f"{root} missing: run tools/bench/external.sh")
-cache = tempfile.mkdtemp(prefix="clear-ls-warm-")
-os.environ["CLEAR_LS_CACHE_DIR"] = cache
-shutil.rmtree(os.path.join(root, ".clear-ls"), ignore_errors=True)
+cache = tempfile.mkdtemp(prefix="opal-warm-")
+os.environ["OPAL_CACHE_DIR"] = cache
+shutil.rmtree(os.path.join(root, ".opal"), ignore_errors=True)
 req_file = os.path.join(root, "src/marten/http/request.cr")
 text = Path(req_file).read_text(encoding="utf-8")
 ln, ch = pos(text, "def method", 4)

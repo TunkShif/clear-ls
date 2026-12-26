@@ -48,13 +48,13 @@ class TestReviewWorkflow(unittest.TestCase):
         return {
             "servers": [
                 {
-                    "name": "clear-ls",
+                    "name": "opal",
                     "summary": {"PASS": 10, "FAIL": 0, "UNSURE": 1, "UNSUPPORTED": 0, "ERROR": 0, "PROTOCOL_FAIL": 0, "SKIP": 0, "TOTAL": 11},
                 }
             ],
             "unsure_queue": [
                 {
-                    "server": "clear-ls",
+                    "server": "opal",
                     "suite": "demo",
                     "check": "hover x",
                     "method": "textDocument/hover",
@@ -98,7 +98,7 @@ class TestReviewWorkflow(unittest.TestCase):
             self.assertEqual(export_unsure_jsonl(rep, reloaded, export_path), 0)
 
             summary = format_adjudicated_report(rep, reloaded)
-            self.assertIn("| `clear-ls` | 10 | 0 | 1 | 1 | 0 | 0 | 0 |", summary)
+            self.assertIn("| `opal` | 10 | 0 | 1 | 1 | 0 | 0 | 0 |", summary)
             self.assertIn("Root-qualified ::Int32 matches Int32", summary)
 
             rules = suggest_normalizer_rules(reloaded)

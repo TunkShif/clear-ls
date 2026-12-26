@@ -8,7 +8,7 @@ and a `macro finished` exporter (methods and types under the program
 roots), and run `bin/probes/decl_diff` on the same entry with no
 compiler facts. Compare methods by (owner, class level, name) and by overload shape
 (positional count, splat, double-splat, block). Types match on full
-name (superclass and includes). Extras are declarations clear-ls has
+name (superclass and includes). Extras are declarations opal has
 that the compiler did not report for a compared type or owner.
 
 Programs: `stdlib` (every top-level stdlib file except llvm, prelude,
@@ -148,7 +148,7 @@ macro finished
             end
             has_double = !m.double_splat.is_a?(Nop)
             has_block = !m.block_arg.is_a?(Nop)
-            puts "clear-ls:M\\t#{owner.id}\\t#{cls}\\t#{m.name.id}\\t#{fn.id}:#{m.line_number}:#{m.column_number}\\t#{pos}\\t#{has_splat}\\t#{has_double}\\t#{has_block}"
+            puts "opal:M\\t#{owner.id}\\t#{cls}\\t#{m.name.id}\\t#{fn.id}:#{m.line_number}:#{m.column_number}\\t#{pos}\\t#{has_splat}\\t#{has_double}\\t#{has_block}"
           end
         end
       end
@@ -251,9 +251,9 @@ macro finished
           incs << a.name(generic_args: false).stringify
         end
       end
-      puts "clear-ls:T\\t#{t.name(generic_args: false).id}\\t#{kind.id}\\t#{super_s.id}\\t#{incs.join(",").id}"
+      puts "opal:T\\t#{t.name(generic_args: false).id}\\t#{kind.id}\\t#{super_s.id}\\t#{incs.join(",").id}"
     end
-    puts "clear-ls:END"
+    puts "opal:END"
   %}
 end
 """.replace("__ROOTS__", crystal_string_array(roots)).replace("__SKIPS__", crystal_string_array(skips))
@@ -427,9 +427,9 @@ def parse_compiler(stdout):
     methods = []
     ended = False
     for line in stdout.splitlines():
-        if not line.startswith("clear-ls:"):
+        if not line.startswith("opal:"):
             continue
-        body = line[len("clear-ls:"):]
+        body = line[len("opal:"):]
         if body == "END":
             ended = True
             continue
@@ -547,7 +547,7 @@ def run_probe(prog):
     return data, None
 
 
-def index_clear_ls(data):
+def index_opal(data):
     types = {}
     for row in data.get("types") or []:
         name = norm_type(row.get("full_name") or "")
@@ -786,7 +786,7 @@ def take_examples(items, limit):
 
 
 def compare(prog, compiler_types, compiler_methods, data):
-    types, methods = index_clear_ls(data)
+    types, methods = index_opal(data)
     ancestors = ancestors_of(types)
     by_key = collections.OrderedDict()
     compiler_shapes = collections.defaultdict(set)
@@ -907,7 +907,7 @@ def compare(prog, compiler_types, compiler_methods, data):
             "superclass_matched": super_ok,
             "includes_matched": includes_ok,
             "kind_matched": kind_ok,
-            "clear_ls": len(types),
+            "opal": len(types),
             "extra_types": extra_types,
             "extra_includes": extra_includes,
         },
@@ -967,11 +967,11 @@ def timing_cells(part):
 def render(programs, version):
     lines = []
     add = lines.append
-    add("# Declaration diff: clear-ls DefMap without CompilerFacts vs compiler (Crystal %s)" % version)
+    add("# Declaration diff: opal DefMap without CompilerFacts vs compiler (Crystal %s)" % version)
     add("")
     add("Name matches use `(owner, class level, name)` after dropping generic arguments.")
     add("Overload rows match only when the positional count, splat, double-splat, and block agree.")
-    add("One clear-ls method does not cover a different compiler overload.")
+    add("One opal method does not cover a different compiler overload.")
     add("A type matches on `full_name`. Superclass ignores a mismatch when both sides are only an implicit base (`Object`, `Reference`, `Value`, `Struct`, `Enum`).")
     add("Each compiler-included module must appear in that type's DefMap `includes` or ancestors.")
     add("Shard `lib/` is not part of the compiler roots. The probe does not load CompilerFacts.")
@@ -1056,7 +1056,7 @@ def render(programs, version):
             pct(methods["overloads_matched"], methods["compiler_rows"]),
             methods["compiler_rows"],
         ))
-        add("Extra clear-ls methods on compared owners: %s. Extra nested types: %s. Extra includes: %s." % (
+        add("Extra opal methods on compared owners: %s. Extra nested types: %s. Extra includes: %s." % (
             methods["extra_methods"], types["extra_types"], types["extra_includes"],
         ))
         add("Types: %s. Superclass: %s of matched. Includes: %s of matched. Kind (heuristic on the compiler side): %s of matched." % (
@@ -1123,9 +1123,9 @@ def selected_names():
 def main():
     version = crystal_version()
     programs = []
-    # Keep generated entry wrappers outside the clear-ls repo so clear-ls's
-    # Project.find_root does not treat them as belonging to the clear-ls project.
-    with tempfile.TemporaryDirectory(prefix="clear-ls-decl-diff-") as work_root:
+    # Keep generated entry wrappers outside the opal repo so opal's
+    # Project.find_root does not treat them as belonging to the opal project.
+    with tempfile.TemporaryDirectory(prefix="opal-decl-diff-") as work_root:
         for name in selected_names():
             print("-- %s" % name, file=sys.stderr, flush=True)
             if name == "stdlib":
@@ -1159,11 +1159,11 @@ def main():
                 continue
             compiler_types_rows, compiler_methods, ended = parse_compiler(stdout or "")
             if not ended:
-                programs.append({"name": name, "error": "compiler exporter did not print clear-ls:END", "timing": {}})
+                programs.append({"name": name, "error": "compiler exporter did not print opal:END", "timing": {}})
                 continue
             started = time.time()
             data, err = run_probe(prog)
-            print("   clear-ls %.1fs" % (time.time() - started), file=sys.stderr, flush=True)
+            print("   opal %.1fs" % (time.time() - started), file=sys.stderr, flush=True)
             if err:
                 print("   " + err, file=sys.stderr)
                 programs.append({"name": name, "error": err, "timing": {}})

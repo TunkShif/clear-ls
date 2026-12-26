@@ -3,7 +3,7 @@
 
     tools/macros/parity/macro_book_diff.py [options] [FILE...]
 
-Compares Crystal (`crystal build --no-codegen`) against clear-ls
+Compares Crystal (`crystal build --no-codegen`) against opal
 (`bin/probes/macro_book_probe`) across topic fixtures in
 `tools/fixtures/macro_book/` in two modes:
 
@@ -19,13 +19,13 @@ Compares Crystal (`crystal build --no-codegen`) against clear-ls
 
 Accepted deviations use inline comments in the fixture (mirroring book_diff.py):
   - Same-line puts deviation:
-      {% puts "@tag #{expr}" %}  # cls: EXPECTED  reason
+      {% puts "@tag #{expr}" %}  # opal: EXPECTED  reason
   - File-level puts deviation (e.g. dynamic tags from hooks/loops):
-      # cls: @tag EXPECTED  reason
+      # opal: @tag EXPECTED  reason
   - File-level declaration deviation:
-      # cls-decl: M:Owner#name EXPECTED  reason
-      # cls-decl: M:Owner.name EXPECTED  reason
-      # cls-decl: T:FullName EXPECTED  reason
+      # opal-decl: M:Owner#name EXPECTED  reason
+      # opal-decl: M:Owner.name EXPECTED  reason
+      # opal-decl: T:FullName EXPECTED  reason
 
 Per-fixture header directives (optional comments):
   # mode: both | puts | decls
@@ -196,20 +196,20 @@ def parse_fixture_meta(src: str) -> tuple[str, list[str], dict[str, tuple[str, s
                     flags.append(tok.removeprefix("-D"))
             continue
 
-        # File-level declaration deviation: `# cls-decl: KEY EXPECTED  reason`
-        m_decl = re.match(r"^\s*#\s*cls-decl:\s*(\S+)\s+(.+?)(?:\s{2,}(.+))?$", line)
+        # File-level declaration deviation: `# opal-decl: KEY EXPECTED  reason`
+        m_decl = re.match(r"^\s*#\s*opal-decl:\s*(\S+)\s+(.+?)(?:\s{2,}(.+))?$", line)
         if m_decl:
             decl_devs[m_decl.group(1)] = (m_decl.group(2).strip(), (m_decl.group(3) or "").strip())
             continue
 
-        # File-level puts deviation: `# cls: @tag EXPECTED  reason`
-        m_fputs = re.match(r"^\s*#\s*cls:\s*@(\S+)\s+(.+?)(?:\s{2,}(.+))?$", line)
+        # File-level puts deviation: `# opal: @tag EXPECTED  reason`
+        m_fputs = re.match(r"^\s*#\s*opal:\s*@(\S+)\s+(.+?)(?:\s{2,}(.+))?$", line)
         if m_fputs:
             puts_devs[m_fputs.group(1)] = (m_fputs.group(2).strip(), (m_fputs.group(3) or "").strip())
             continue
 
-        # Same-line puts deviation: `... "@tag ..." ... # cls: EXPECTED  reason`
-        m_inline = re.search(r"#\s*cls:\s*(.+?)(?:\s{2,}(.+))?$", line)
+        # Same-line puts deviation: `... "@tag ..." ... # opal: EXPECTED  reason`
+        m_inline = re.search(r"#\s*opal:\s*(.+?)(?:\s{2,}(.+))?$", line)
         if m_inline:
             code_part = line[: m_inline.start()]
             m_tag = re.search(r"""["']@([A-Za-z0-9_.:/-]+)""", code_part)
@@ -419,7 +419,7 @@ def main() -> int:
                     p_acc += 1
                 else:
                     p_bad += 1
-                    mismatches.append(f"  [puts] @{tag:28} | crystal: {cv} | clear-ls: {sv}")
+                    mismatches.append(f"  [puts] @{tag:28} | crystal: {cv} | opal: {sv}")
 
         if want_decls:
             c_types, c_methods = parse_crystal_decls(c_out)
@@ -434,7 +434,7 @@ def main() -> int:
                     d_acc += 1
                 else:
                     d_bad += 1
-                    mismatches.append(f"  [decl] {k:30} | crystal: {cv} | clear-ls: {sv}")
+                    mismatches.append(f"  [decl] {k:30} | crystal: {cv} | opal: {sv}")
 
             for k in sorted(set(c_methods) | set(s_methods)):
                 cv = c_methods.get(k, "<missing>")
@@ -445,7 +445,7 @@ def main() -> int:
                     d_acc += 1
                 else:
                     d_bad += 1
-                    mismatches.append(f"  [decl] {k:30} | crystal: {cv} | clear-ls: {sv}")
+                    mismatches.append(f"  [decl] {k:30} | crystal: {cv} | opal: {sv}")
 
         f_ok = p_ok + d_ok
         f_acc = p_acc + d_acc
@@ -493,7 +493,7 @@ def main() -> int:
         f"TOTAL: {total_ok}/{grand_total} match, {total_acc} accepted, {total_bad} mismatches"
         f" (puts: {total_puts_ok}/{total_puts_ok + total_puts_acc + total_puts_bad},"
         f" decls: {total_decl_ok}/{total_decl_ok + total_decl_acc + total_decl_bad})"
-        f" [crystal {crystal_sec:.2f}s, clear-ls {probe_sec:.2f}s]"
+        f" [crystal {crystal_sec:.2f}s, opal {probe_sec:.2f}s]"
     )
 
     if args.json_out:

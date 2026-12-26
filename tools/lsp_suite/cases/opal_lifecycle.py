@@ -1,4 +1,4 @@
-"""clear-ls-specific compiler-facts and persistent-cache lifecycle suites."""
+"""opal-specific compiler-facts and persistent-cache lifecycle suites."""
 import os
 import re
 import time
@@ -145,8 +145,8 @@ register_suite(
         "cache",
         fn=lambda _s: None,
         entry_file="src/demo.cr",
-        tags=("clear-ls", "lifecycle"),
-        server_only=("clear-ls",),
+        tags=("opal", "lifecycle"),
+        server_only=("opal",),
         passes=2,
         custom_runner=_run_cache_two_pass,
     )
@@ -157,8 +157,8 @@ register_suite(
         "facts",
         _run_facts,
         entry_file="src/app.cr",
-        tags=("clear-ls", "lifecycle"),
-        server_only=("clear-ls",),
+        tags=("opal", "lifecycle"),
+        server_only=("opal",),
         init_options_override={"compiler": {"enabled": True, "debounceMs": 0}},
         needs_log=True,
     )
@@ -169,8 +169,8 @@ register_suite(
         "factbodies",
         _run_factbodies,
         entry_file="src/app.cr",
-        tags=("clear-ls", "lifecycle"),
-        server_only=("clear-ls",),
+        tags=("opal", "lifecycle"),
+        server_only=("opal",),
         init_options_override={"compiler": {"enabled": True, "debounceMs": 0}},
         needs_log=True,
     )

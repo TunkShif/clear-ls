@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Static macro API matrix diff: Crystal compiler vs clear-ls.
+"""Static macro API matrix diff: Crystal compiler vs opal.
 
     tools/macros/parity/api_matrix.py [options]
 
 Parses the installed Crystal compiler's macro interpreter sources
 (`compiler/crystal/macros/{types,methods}.cr` via `crystal env CRYSTAL_PATH`)
-and diffs them against clear-ls's macro implementation
-(`src/clear_ls/macros/{value,interpreter,methods}.cr` and
-`src/clear_ls/semantics/decl_host.cr`).
+and diffs them against opal's macro implementation
+(`src/opal/macros/{value,interpreter,methods}.cr` and
+`src/opal/semantics/decl_host.cr`).
 
 Compares:
   1. Macro AST type hierarchy (`define_macro_types` vs `Macros::TYPE_PARENTS`)
@@ -36,11 +36,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-CLEAR_VALUE = ROOT / "src/clear_ls/macros/value.cr"
-CLEAR_INTERP = ROOT / "src/clear_ls/macros/interpreter.cr"
-CLEAR_METHODS = ROOT / "src/clear_ls/macros/methods.cr"
-CLEAR_DECL_HOST = ROOT / "src/clear_ls/semantics/decl_host.cr"
-CLEAR_MACRO_TYPES = ROOT / "src/clear_ls/ide/macro_types.cr"
+OPAL_VALUE = ROOT / "src/opal/macros/value.cr"
+OPAL_INTERP = ROOT / "src/opal/macros/interpreter.cr"
+OPAL_METHODS = ROOT / "src/opal/macros/methods.cr"
+OPAL_DECL_HOST = ROOT / "src/opal/semantics/decl_host.cr"
+OPAL_MACRO_TYPES = ROOT / "src/opal/ide/macro_types.cr"
 DEFAULT_SURVEY = ROOT / "tools/macros/survey/out/records.jsonl"
 
 # Crystal defines `class MetaMacroVar` in methods.cr, registered as `MetaVar` in types.cr.
@@ -228,7 +228,7 @@ def parse_crystal_methods(methods_path: Path) -> tuple[set[str], dict[str, set[s
 
 
 # ---------------------------------------------------------------------------
-# clear-ls extraction
+# opal extraction
 # ---------------------------------------------------------------------------
 
 
@@ -500,13 +500,13 @@ def build_report(
                 {
                     "name": name,
                     "crystal_parent": c_types[name],
-                    "clear_parent": l_types[name],
+                    "opal_parent": l_types[name],
                 }
             )
         else:
             type_match.append(name)
     type_extra = [
-        {"name": name, "clear_parent": l_types[name]}
+        {"name": name, "opal_parent": l_types[name]}
         for name in sorted(l_types)
         if name not in c_types
     ]
@@ -521,7 +521,7 @@ def build_report(
 
     # 3. Direct (Class, method) matrix diff
     def clear_handles(cls: str, meth: str) -> str:
-        # Check class and its clear-ls ancestor chain for implemented/unsupported
+        # Check class and its opal ancestor chain for implemented/unsupported
         for anc in ancestor_chain(cls, l_types):
             if meth in l_methods.get(anc, set()):
                 return "implemented"
@@ -547,7 +547,7 @@ def build_report(
                     "survey_hits": weights.get(meth, 0),
                 }
             )
-        # Clear-ls extras defined directly on this class that Crystal doesn't accept on cls or its ancestors
+        # Opal extras defined directly on this class that Crystal doesn't accept on cls or its ancestors
         c_effective: set[str] = set()
         for anc in ancestor_chain(cls, c_types):
             c_effective.update(c_methods.get(anc, set()))
@@ -556,7 +556,7 @@ def build_report(
                 bucket["extra"].append(meth)
         by_class[cls] = bucket
 
-    # Classes present only in clear-ls methods (e.g. OpAssign)
+    # Classes present only in opal methods (e.g. OpAssign)
     for cls in sorted(l_methods.keys()):
         if cls not in by_class:
             c_effective = set()
@@ -623,24 +623,24 @@ def print_report(
         f"Macro types:     {pct(t['matched'], t['crystal_count'])} match"
         f", {len(t['parent_mismatch'])} parent mismatch"
         f", {len(t['missing'])} missing"
-        f", {len(t['extra'])} clear-ls extra"
+        f", {len(t['extra'])} opal extra"
     )
     if t["parent_mismatch"]:
         for item in t["parent_mismatch"]:
             print(
                 f"  PARENT MISMATCH {item['name']}: "
-                f"crystal={item['crystal_parent']} vs clear-ls={item['clear_parent']}"
+                f"crystal={item['crystal_parent']} vs opal={item['opal_parent']}"
             )
     if t["missing"]:
         print("  MISSING TYPES: " + ", ".join(x["name"] for x in t["missing"]))
     if t["extra"]:
-        print("  CLEAR-LS EXTRA TYPES: " + ", ".join(x["name"] for x in t["extra"]))
+        print("  OPAL EXTRA TYPES: " + ", ".join(x["name"] for x in t["extra"]))
 
     print(
         f"Top-level calls: {pct(len(tl['implemented']), tl['crystal_count'])} implemented"
         f", {len(tl['unsupported'])} intentionally fail-closed"
         f", {len(tl['missing'])} missing"
-        f", {len(tl['extra'])} clear-ls extra"
+        f", {len(tl['extra'])} opal extra"
     )
     if tl["missing"]:
         print("  MISSING TOP-LEVEL: " + ", ".join(tl["missing"]))
@@ -790,11 +790,11 @@ def main() -> int:
         crystal_src / "compiler/crystal/macros/methods.cr"
     )
 
-    l_types = parse_clear_types(CLEAR_VALUE)
-    l_top_impl, l_top_unsup = parse_clear_top_level(CLEAR_INTERP)
-    l_methods, l_unsup = parse_clear_methods(CLEAR_METHODS, CLEAR_DECL_HOST)
-    decl_type_ref = parse_type_ref_methods(CLEAR_DECL_HOST, "class DeclTypeRef")
-    macro_type_ref = parse_type_ref_methods(CLEAR_MACRO_TYPES, "class MacroTypeRef")
+    l_types = parse_clear_types(OPAL_VALUE)
+    l_top_impl, l_top_unsup = parse_clear_top_level(OPAL_INTERP)
+    l_methods, l_unsup = parse_clear_methods(OPAL_METHODS, OPAL_DECL_HOST)
+    decl_type_ref = parse_type_ref_methods(OPAL_DECL_HOST, "class DeclTypeRef")
+    macro_type_ref = parse_type_ref_methods(OPAL_MACRO_TYPES, "class MacroTypeRef")
     weights = load_survey_weights(args.survey)
 
     report = build_report(

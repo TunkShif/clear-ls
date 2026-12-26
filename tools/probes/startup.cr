@@ -6,7 +6,7 @@
 #
 # `WORKERS=n` overrides the worker count. Each run uses a fresh index.
 # `CACHE=dir` enables the persistent cache in *dir* (run twice: cold, warm).
-require "../../src/clear_ls"
+require "../../src/opal"
 
 root = File.expand_path(ARGV[0]? || Dir.current)
 runs = (ARGV[1]? || "1").to_i
@@ -14,11 +14,11 @@ workers = ENV["WORKERS"]?.try(&.to_i)
 ms = ->(s : Time::Span) { s.total_milliseconds.round(1) }
 runs.times do |i|
   project = nil
-  detect = Time.measure { project = ClearLS::Workspace::Project.detect(root) }
+  detect = Time.measure { project = Opal::Workspace::Project.detect(root) }
   project = project.not_nil!
-  idx = ClearLS::Workspace::Index.new(project, ClearLS::VFS.new)
+  idx = Opal::Workspace::Index.new(project, Opal::VFS.new)
   if dir = ENV["CACHE"]?
-    idx.store = ClearLS::Cache::Store.new(dir, project.stdlib_dir, project.crystal_version, root)
+    idx.store = Opal::Cache::Store.new(dir, project.stdlib_dir, project.crystal_version, root)
   end
   workers ? idx.load(workers) : idx.load
   map = Time.measure { idx.def_map }

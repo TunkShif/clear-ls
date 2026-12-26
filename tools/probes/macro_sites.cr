@@ -1,4 +1,4 @@
-# clear-ls side of tools/macros/diff (issue #25): for each macro
+# opal side of tools/macros/diff (issue #25): for each macro
 # call site on stdin, the macro evaluator's expansion and the call's
 # inferred type.
 #
@@ -8,15 +8,15 @@
 # method name, of `[` for `Di[...]`). Output, one line per site:
 #   {"id", "status", "expansion", "failure", "type"}
 # status: `ok` (expanded), `fail` (evaluator failed; `failure` says why),
-# `crash` (clear-ls raised; `failure` has the exception), or a reason the
+# `crash` (opal raised; `failure` has the exception), or a reason the
 # call was not expanded: `no-call`, `no-body`, `no-expr`,
 # `no-macro` (inference did not resolve the call to a macro), `no-scope`
 # (unknown receiver type). `type` is printed like the compiler (`?` for
 # unknown), also when the call was not expanded.
 require "json"
-require "../../src/clear_ls"
+require "../../src/opal"
 require "./support/type_names"
-include ClearLS
+include Opal
 
 root = ARGV[0]? || abort "usage: macro_sites ROOT < sites.jsonl"
 ::Log.setup(:error)
@@ -82,14 +82,14 @@ def site(s : JSON::Any, vfs, typing_for, bodies_for) : Nil
   end
 end
 
-# An exception at one site (a clear-ls bug) is reported as `crash` and
+# An exception at one site (a opal bug) is reported as `crash` and
 # the next sites still run.
 STDIN.each_line do |l|
   s = JSON.parse(l)
   begin
     site(s, vfs, typing_for, bodies_for)
   rescue ex
-    frame = ex.backtrace?.try(&.find(&.includes?("src/clear_ls/"))).try(&.sub(/.*src\/clear_ls\//, "")) || "?"
+    frame = ex.backtrace?.try(&.find(&.includes?("src/opal/"))).try(&.sub(/.*src\/opal\//, "")) || "?"
     emit(s["id"], "crash", failure: "#{ex.class}: #{ex.message} (#{frame})")
   end
 end

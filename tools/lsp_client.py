@@ -1,6 +1,6 @@
 """Stdio LSP client for tool scripts and tools/lsp_suite.
 
-Supports arbitrary LSP server commands (not only clear-ls), server-to-client
+Supports arbitrary LSP server commands (not only opal), server-to-client
 request handling, progress/diagnostic waiters, UTF-16 TextEdit application,
 and cross-platform OS memory helpers while staying backwards-compatible with
 soak.py, sweep.py, warm.py, session_bench.py, and tools/showcase/lsp_export.py.
@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.environ.get("CLEAR_LS_BIN", os.path.join(REPO, "bin", "clear-ls"))
+BIN = os.environ.get("OPAL_BIN", os.path.join(REPO, "bin", "opal"))
 
 # Rich client capabilities used by tools/lsp_suite so servers advertise their
 # full feature surface (hover markdown, snippets, workDoneProgress, etc.).
@@ -194,13 +194,13 @@ class Client:
         self.language_id = language_id
         self._stderr_file = None
         if cmd is None:
-            # Backwards-compatible default for clear-ls scripts (soak/sweep/warm/showcase).
-            extra = shlex.split(os.environ.get("CLEAR_LS_ARGS", ""))
+            # Backwards-compatible default for opal scripts (soak/sweep/warm/showcase).
+            extra = shlex.split(os.environ.get("OPAL_ARGS", ""))
             args = [BIN, "lsp"] + extra
-            default_clear_ls = True
+            default_opal = True
         else:
             args = list(cmd)
-            default_clear_ls = False
+            default_opal = False
 
         proc_env = os.environ.copy()
         if env:
@@ -235,7 +235,7 @@ class Client:
         self._reader_thread = threading.Thread(target=self._reader, daemon=True)
         self._reader_thread.start()
 
-        if default_clear_ls:
+        if default_opal:
             opts: dict[str, Any] = dict(init_options or {})
             if not compiler:
                 opts.setdefault("compiler", {"enabled": False})
@@ -256,7 +256,7 @@ class Client:
             "rootPath": os.path.abspath(root),
             "capabilities": caps,
         }
-        if opts or default_clear_ls:
+        if opts or default_opal:
             init["initializationOptions"] = opts
         # folders: extra workspace folders after *root* (multi-root).
         if folders:

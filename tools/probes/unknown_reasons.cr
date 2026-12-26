@@ -2,8 +2,8 @@
 # assignment (unknown receiver, def without return type, ...), with samples.
 #
 #   bin/probes/unknown_reasons ROOT PREFIX
-require "../../src/clear_ls"
-include ClearLS
+require "../../src/opal"
+include Opal
 root = ARGV[0]
 proj = Workspace::Project.detect(root)
 vfs = VFS.new

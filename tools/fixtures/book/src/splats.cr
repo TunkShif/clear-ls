@@ -3,14 +3,14 @@ require "./h"
 # literals/array.md, literals/tuple.md (splat expansion), assignment.md
 # G4: splat params inside the body
 def sum(*elements)
-  __t(elements) # cls: Tuple  inside the def: one compiler type per call, clear-ls shows the def alone
+  __t(elements) # opal: Tuple  inside the def: one compiler type per call, opal shows the def alone
   elements
 end
 __t(sum 1, 2, 3)
 __t(sum 1, 2.5)
 __t(sum)
 def opts(x, **other)
-  __t(other) # cls: NamedTuple  inside the def: one compiler type per call
+  __t(other) # opal: NamedTuple  inside the def: one compiler type per call
   other
 end
 __t(opts 1, y: 2, z: "s")

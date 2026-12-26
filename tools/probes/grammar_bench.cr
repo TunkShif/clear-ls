@@ -17,7 +17,7 @@
 #   --json          emit machine-readable JSON instead of text tables
 require "json"
 require "option_parser"
-require "../../src/clear_ls"
+require "../../src/opal"
 
 lib LibTreeSitter
   fun ts_language_state_count(TSLanguage*) : LibC::UInt32T
@@ -63,7 +63,7 @@ private def collect_cr_files(roots : Array(String)) : Array(String)
 end
 
 private def detect_stdlib_dir : String
-  project = ClearLS::Workspace::Project.detect(Dir.current)
+  project = Opal::Workspace::Project.detect(Dir.current)
   if dir = project.stdlib_dir
     return dir if Dir.exists?(dir)
   end
@@ -104,8 +104,8 @@ private def read_grammar_meta : NamedTuple(
   parser_c_bytes: Int64?,
   parser_o_bytes: Int64?,
   scanner_o_bytes: Int64?)
-  lang = ClearLS::Syntax::Grammar.language
-  abi = ClearLS::Syntax::Grammar.abi_version
+  lang = Opal::Syntax::Grammar.language
+  abi = Opal::Syntax::Grammar.abi_version
   states = LibTreeSitter.ts_language_state_count(lang)
   symbols = LibTreeSitter.ts_language_symbol_count(lang)
   fields = LibTreeSitter.ts_language_field_count(lang)
@@ -137,7 +137,7 @@ private def read_grammar_meta : NamedTuple(
 end
 
 private def bench_raw_batch(files : Array(SourceFile), runs : Int32) : {Array(IterResult), Array(FileTiming)}
-  lang = ClearLS::Syntax::Grammar.language
+  lang = Opal::Syntax::Grammar.language
   parser = LibTreeSitter.ts_parser_new
   abort "failed to set language" unless LibTreeSitter.ts_parser_set_language(parser, lang)
 
@@ -189,7 +189,7 @@ end
 
 private def bench_wrapper_batch(files : Array(SourceFile), runs : Int32) : Array(IterResult)
   total_bytes = files.sum(&.text.bytesize.to_i64)
-  parser = ClearLS::Syntax::Parser.new
+  parser = Opal::Syntax::Parser.new
   iters = [] of IterResult
   begin
     runs.times do
@@ -217,10 +217,10 @@ private def bench_incremental(files : Array(SourceFile), edits : Int32) : Array(
   candidates = files.select { |f| f.text.bytesize >= 8192 }.sort_by { |f| -f.text.bytesize }.first(5)
   candidates = files.sort_by { |f| -f.text.bytesize }.first(3) if candidates.empty?
 
-  lang = ClearLS::Syntax::Grammar.language
+  lang = Opal::Syntax::Grammar.language
   raw_parser = LibTreeSitter.ts_parser_new
   abort "failed to set language" unless LibTreeSitter.ts_parser_set_language(raw_parser, lang)
-  syn_parser = ClearLS::Syntax::Parser.new
+  syn_parser = Opal::Syntax::Parser.new
   results = [] of IncResult
 
   begin
@@ -245,7 +245,7 @@ private def bench_incremental(files : Array(SourceFile), edits : Int32) : Array(
         i += 1
       end
 
-      edit = ClearLS::Syntax::TextEdit.insert(mid, "x")
+      edit = Opal::Syntax::TextEdit.insert(mid, "x")
       text2 = edit.apply(text)
 
       # Fresh baseline (warm)

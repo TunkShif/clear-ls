@@ -8,9 +8,9 @@
 # once and each FILE is evaluated in its own isolated per-file DefMap view.
 # Used by tools/macros/parity/macro_book_diff.py.
 require "json"
-require "../../src/clear_ls"
+require "../../src/opal"
 
-include ClearLS
+include Opal
 
 ::Log.setup(:error, backend: ::Log::IOBackend.new(STDERR))
 STDOUT.sync = true

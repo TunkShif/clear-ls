@@ -3,8 +3,8 @@
 
     tools/bench/external.sh && python3 tools/bench/soak.py [--specs N] [--searches N]
 
-Against tools/external/marten (or SOAK_ROOT), with bin/clear-ls (or
-CLEAR_LS_BIN). Reports:
+Against tools/external/marten (or SOAK_ROOT), with bin/opal (or
+OPAL_BIN). Reports:
 - index time and memory (RSS; physical footprint on macOS);
 - memory after opening N spec files (one hover each);
 - references cold/warm on a few methods and types;

@@ -20,7 +20,7 @@ vim.api.nvim_create_autocmd("LspProgress", {
   end,
 })
 
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/app.cr")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua").start("src/app.cr")
 
 local function ended(title)
   for _, t in pairs(by_token) do

@@ -105,7 +105,7 @@ def run_suite_on_server(
     work = os.path.join(tmp_root, "work")
     cache_dir = os.path.join(tmp_root, "cache")
     os.makedirs(cache_dir, exist_ok=True)
-    shutil.copytree(fixture_src, work, ignore=shutil.ignore_patterns(".clear-ls"))
+    shutil.copytree(fixture_src, work, ignore=shutil.ignore_patterns(".opal"))
     work = os.path.realpath(work)
 
     try:
@@ -123,7 +123,7 @@ def run_suite_on_server(
         log_path = os.path.join(tmp_root, "server.log") if spec.needs_log else None
         stderr_path = os.path.join(tmp_root, "stderr.log")
         init_opts = dict(profile.init_options)
-        if spec.init_options_override and profile.name == "clear-ls":
+        if spec.init_options_override and profile.name == "opal":
             for k, v in spec.init_options_override.items():
                 init_opts[k] = v
 
@@ -262,12 +262,12 @@ def run_nvim_track(
     run_sh = os.path.join(TOOLS_DIR, "nvim", "run.sh")
     out: list[dict[str, Any]] = []
     for name in names:
-        # Clear-ls specific nvim checks skip on external servers.
-        if profile.name != "clear-ls" and name in ("snippets", "multiroot", "progress", "compiler", "entries"):
+        # Opal specific nvim checks skip on external servers.
+        if profile.name != "opal" and name in ("snippets", "multiroot", "progress", "compiler", "entries"):
             out.append({
                 "name": f"nvim:{name}",
                 "track": "nvim",
-                "skipped_reason": "server_only=['clear-ls']",
+                "skipped_reason": "server_only=['opal']",
                 "elapsed_s": 0.0,
                 "summary": summarize_records([]),
                 "checks": [],

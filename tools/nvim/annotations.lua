@@ -1,6 +1,6 @@
 -- Annotation completion, hover, and insert-mode `[` autotrigger in Neovim's
 -- built-in completion client.
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua").start("src/demo.cr")
 local triggers = (H.client.server_capabilities.completionProvider or {}).triggerCharacters or {}
 local trigger_str = table.concat(triggers, " ")
 H.check_contains("completion triggerCharacters has [", trigger_str, "[", "initialize")

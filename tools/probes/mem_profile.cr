@@ -7,9 +7,9 @@
 # and live Syntax::Tree count.
 #
 # `CACHE=1` loads the persistent cache packs (Step 1) and uses them in Index#load.
-require "../../src/clear_ls"
+require "../../src/opal"
 
-include ClearLS
+include Opal
 
 root = File.expand_path(ARGV[0]? || Dir.current)
 infer_limit = (ARGV[1]? || "10").to_i
@@ -41,10 +41,10 @@ end
 private def measure(label : String, prev_os : Int64, prev_gc : Int64, prev_libc : Int64, note : String = "")
   GC.collect
   GC.collect
-  ClearLS::Memory.trim
-  os_s = ClearLS::Memory.os_stats
-  gc_s = ClearLS::Memory.gc_stats
-  libc_s = ClearLS::Memory.libc_stats
+  Opal::Memory.trim
+  os_s = Opal::Memory.os_stats
+  gc_s = Opal::Memory.gc_stats
+  libc_s = Opal::Memory.libc_stats
   cur_os = os_bytes(os_s)
   cur_gc = gc_s[:live_bytes]
   cur_libc = libc_used(libc_s)

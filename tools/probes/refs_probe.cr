@@ -7,15 +7,15 @@
 # Prints call resolutions by kind (unique / runtime-targets / ambiguous /
 # name-only / unresolved), constant references resolved, and timings.
 # `SHOW=kind` samples call sites of one resolution kind.
-require "../../src/clear_ls"
+require "../../src/opal"
 root = ARGV[0]
-proj = ClearLS::Workspace::Project.detect(root)
-vfs = ClearLS::VFS.new
-idx = ClearLS::Workspace::Index.new(proj, vfs)
+proj = Opal::Workspace::Project.detect(root)
+vfs = Opal::VFS.new
+idx = Opal::Workspace::Index.new(proj, vfs)
 idx.load
 # One Typing per program view.
-typings = {} of UInt64 => ClearLS::IDE::Typing
-typing_for = ->(f : ClearLS::FileId) { m = idx.def_map_for(f); typings[m.object_id] ||= ClearLS::IDE::Typing.new(m, vfs) }
+typings = {} of UInt64 => Opal::IDE::Typing
+typing_for = ->(f : Opal::FileId) { m = idx.def_map_for(f); typings[m.object_id] ||= Opal::IDE::Typing.new(m, vfs) }
 kinds = Hash(String, Int32).new(0)
 receiverless = Hash(String, Int32).new(0)
 consts = Hash(String, Int32).new(0)
@@ -27,10 +27,10 @@ idx.each_entry { |_, e| files << e.path if e.path.starts_with?(ARGV[1]) }
 lower_t = Time::Span.zero
 t = Time.measure do
   files.sort.each do |path|
-    state = vfs.load(ClearLS::VFS.uri_for(path)).not_nil!
+    state = vfs.load(Opal::VFS.uri_for(path)).not_nil!
     typing = typing_for.call(state.id)
     map = typing.def_map
-    bodies = ClearLS::IDE::Bodies.new(state)
+    bodies = Opal::IDE::Bodies.new(state)
     starts = [0_u32]
     state.tree.walk_code { |n| starts << n.start_byte + 1 if n.kind.method_def?; true }
     done = Set(UInt32).new
@@ -72,7 +72,7 @@ puts "const paths: #{consts}"
 # Name-filtered lookup: for each NAMES entry, infer only the bodies whose
 # text contains the word (cold Typing per name), count resolved calls.
 (ENV["NAMES"]? || "infer_at,def_map,lookup_path,size,each").split(',').each do |name|
-  cold = {} of UInt64 => ClearLS::IDE::Typing
+  cold = {} of UInt64 => Opal::IDE::Typing
   word = /(?<![\w@])#{Regex.escape(name)}(?![\w])/
   hits = 0; cand_files = 0; cand_bodies = 0; exact = 0; loose = 0
   elapsed = Time.measure do
@@ -80,10 +80,10 @@ puts "const paths: #{consts}"
       text = File.read(path)
       next unless text.matches?(word)
       cand_files += 1
-      state = vfs.load(ClearLS::VFS.uri_for(path)).not_nil!
+      state = vfs.load(Opal::VFS.uri_for(path)).not_nil!
       m = idx.def_map_for(state.id)
-      ty = cold[m.object_id] ||= ClearLS::IDE::Typing.new(m, vfs)
-      bodies = ClearLS::IDE::Bodies.new(state)
+      ty = cold[m.object_id] ||= Opal::IDE::Typing.new(m, vfs)
+      bodies = Opal::IDE::Bodies.new(state)
       seen = Set(UInt32).new
       text.scan(word) do |m|
         off = m.byte_begin(0).to_u32

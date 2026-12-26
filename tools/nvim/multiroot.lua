@@ -1,6 +1,6 @@
 -- Multi-root workspace folder lifecycle via vim.lsp.buf.add/remove_workspace_folder:
 -- one client over two projects that each have their own `lib/dep`.
-local H = dofile(os.getenv("CLEAR_LS_ROOT") .. "/tools/nvim/common.lua")
+local H = dofile(os.getenv("OPAL_ROOT") .. "/tools/nvim/common.lua")
 local work = H.work
 
 vim.lsp.config("crystal_lsp", {

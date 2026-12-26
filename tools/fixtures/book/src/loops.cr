@@ -61,6 +61,6 @@ def forever
   w7 = while true
     puts "x"
   end
-  __t(w7) # cls: NoReturn  unreachable: the compiler never types it
+  __t(w7) # opal: NoReturn  unreachable: the compiler never types it
 end
-__t(forever) # cls: NoReturn  not instantiated by the compiler
+__t(forever) # opal: NoReturn  not instantiated by the compiler

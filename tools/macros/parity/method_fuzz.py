@@ -14,7 +14,7 @@ Options:
   --only GROUP,...    Filter to specific groups (e.g. number,string,array)
   --seed N            PRNG seed for extra randomized chained expressions
   --random K          Number of extra randomized chains to generate (default 0)
-  --deviations PATH   JSON map of accepted case_id -> expected clear-ls value
+  --deviations PATH   JSON map of accepted case_id -> expected opal value
   --show N            Max mismatches to print (default 60)
   --keep PATH         Write the generated .cr batch file to PATH for debugging
 """
@@ -510,7 +510,7 @@ def main() -> int:
     if args.deviations and args.deviations.is_file():
         deviations = json.loads(args.deviations.read_text(encoding="utf-8"))
 
-    with tempfile.TemporaryDirectory(prefix="clear-ls-method-fuzz-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="opal-method-fuzz-") as tmp:
         batch_cr = Path(tmp) / "batch.cr"
         batch_cr.write_text(src, encoding="utf-8")
         if args.keep:
@@ -562,7 +562,7 @@ def main() -> int:
     print(
         f"method_fuzz: {matched}/{total} match, {accepted} accepted, "
         f"{len(mismatches)} mismatches "
-        f"(crystal {t_comp:.2f}s, clear-ls {t_cls:.2f}s)"
+        f"(crystal {t_comp:.2f}s, opal {t_cls:.2f}s)"
     )
     print()
     print(f"{'Group':<12} {'Match':>6} {'Acc':>5} {'Bad':>5} {'Total':>6}")
@@ -578,7 +578,7 @@ def main() -> int:
         for group, cid, expr, cv, sv in mismatches[: args.show]:
             print(f"  [{group}] {cid}: {expr}")
             print(f"    crystal : {cv}")
-            print(f"    clear-ls: {sv}")
+            print(f"    opal: {sv}")
         return 1
     return 0
 

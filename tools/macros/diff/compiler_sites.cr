@@ -18,7 +18,7 @@
 #   compiler_sites normalize < texts.jsonl
 #     {"id", "text"} -> {"id", "text"} with the text parsed and printed by
 #     the compiler's parser (`"text": null, "error": ...` when it does not
-#     parse). Used on clear-ls expansions so both sides print the same way.
+#     parse). Used on opal expansions so both sides print the same way.
 #
 # Output texts have `__temp_N` renumbered from 1 in order of appearance.
 #

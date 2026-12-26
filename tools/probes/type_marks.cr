@@ -1,4 +1,4 @@
-# Types of `__t(expr)` marker arguments in FILEs as clear-ls infers them,
+# Types of `__t(expr)` marker arguments in FILEs as opal infers them,
 # printed like the compiler prints types (`@LINE Type`), for diffing with
 # the output of the `__t` macro in tools/fixtures/book/src/h.cr:
 #
@@ -8,9 +8,9 @@
 #
 # Unknown prints `?`. One line per marker (the compiler prints one per
 # instantiation of the enclosing def).
-require "../../src/clear_ls"
+require "../../src/opal"
 require "./support/type_names"
-include ClearLS
+include Opal
 
 root = ARGV[0]
 proj = Workspace::Project.detect(root)

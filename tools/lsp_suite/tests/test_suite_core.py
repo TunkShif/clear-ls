@@ -129,7 +129,7 @@ class TestTypesNorm(unittest.TestCase):
 class TestProfiles(unittest.TestCase):
     def test_builtin_profiles_load(self) -> None:
         names = list_profiles()
-        for expected in ("clear-ls", "crystalline", "marmennill", "microlite"):
+        for expected in ("opal", "crystalline", "marmennill", "microlite"):
             self.assertIn(expected, names)
             prof = load_profile(expected)
             self.assertEqual(prof.name, expected)
@@ -199,7 +199,7 @@ class TestAssertionsAndReport(unittest.TestCase):
         rep_a = {
             "servers": [
                 {
-                    "name": "clear-ls",
+                    "name": "opal",
                     "elapsed_s": 1.2,
                     "summary": summarize_records([{"status": PASS}, {"status": FAIL}]),
                     "suites": [
@@ -217,7 +217,7 @@ class TestAssertionsAndReport(unittest.TestCase):
         rep_b = {
             "servers": [
                 {
-                    "name": "clear-ls",
+                    "name": "opal",
                     "elapsed_s": 1.1,
                     "summary": summarize_records([{"status": FAIL}, {"status": PASS}]),
                     "suites": [
@@ -233,7 +233,7 @@ class TestAssertionsAndReport(unittest.TestCase):
             ]
         }
         md = format_markdown_table(rep_a)
-        self.assertIn("| `clear-ls` |", md)
+        self.assertIn("| `opal` |", md)
         with tempfile.TemporaryDirectory() as td:
             pa = os.path.join(td, "a.json")
             pb = os.path.join(td, "b.json")
