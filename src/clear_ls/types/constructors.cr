@@ -98,14 +98,16 @@ module ClearLS::Types
     # Same overload for the compiler: param kinds, restrictions, which
     # ones have defaults, and the names of named-only params.
     def self.same_params?(a : Array(Items::Param)?, b : Array(Items::Param)?) : Bool
-      a ||= [] of Items::Param
-      b ||= [] of Items::Param
+      return true if a.nil? && b.nil?
+      return a ? a.empty? : b.not_nil!.empty? if a.nil? || b.nil?
       return false unless a.size == b.size
       splat = a.index(&.kind.splat?)
-      a.zip(b).each_with_index.all? do |(x, y), i|
-        x.kind == y.kind && x.restriction == y.restriction && x.default.nil? == y.default.nil? &&
-          (splat.nil? || i <= splat || x.call_name == y.call_name)
+      a.size.times do |i|
+        x, y = a[i], b[i]
+        return false unless x.kind == y.kind && x.restriction == y.restriction && x.default.nil? == y.default.nil? &&
+                            (splat.nil? || i <= splat || x.call_name == y.call_name)
       end
+      true
     end
   end
 end

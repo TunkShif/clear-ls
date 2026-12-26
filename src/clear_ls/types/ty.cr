@@ -23,6 +23,11 @@ module ClearLS::Types
     Void
   end
 
+  # Shared empty arrays for immutable `Ty` fields so bare types avoid heap
+  # allocations on construction and interning lookups.
+  EMPTY_ARGS  = [] of TyId
+  EMPTY_NAMES = [] of String
+
   # Structural type. Generic args, union members, tuple elements, and proc
   # params+return all live in `args`; named tuple keys in `names`.
   struct Ty
@@ -33,11 +38,7 @@ module ClearLS::Types
     # TypeParam name.
     getter param : String?
 
-    def initialize(@kind, @def_id = nil, @args = [] of TyId, @names = [] of String, @param = nil)
-    end
-
-    def key : {TyKind, Int32, Array(Int32), Array(String), String?}
-      {kind, def_id.try(&.value) || -1, args.map(&.value), names, param}
+    def initialize(@kind, @def_id = nil, @args = EMPTY_ARGS, @names = EMPTY_NAMES, @param = nil)
     end
   end
 
@@ -45,18 +46,24 @@ module ClearLS::Types
   class TypeTable
     getter def_map : Semantics::DefMap
     @types = [] of Ty
-    @ids = {} of {TyKind, Int32, Array(Int32), Array(String), String?} => TyId
+    @ids = {} of Ty => TyId
+    @bare_named = {} of Semantics::TypeId => TyId
+    @top_level_named = {} of String => TyId?
+    @nil_def_id : Semantics::TypeId? = nil
 
     getter unknown : TyId
     getter no_return : TyId
     getter pending : TyId
     getter void : TyId
+    getter nil_ty : TyId
 
     def initialize(@def_map)
       @unknown = intern(Ty.new(TyKind::Unknown))
       @no_return = intern(Ty.new(TyKind::NoReturn))
       @pending = intern(Ty.new(TyKind::Pending))
       @void = intern(Ty.new(TyKind::Void))
+      @nil_def_id = @def_map.lookup_path("Nil", Semantics::DefMap::PROGRAM)
+      @nil_ty = @nil_def_id.try { |d| named(d) } || @unknown
     end
 
     def [](id : TyId) : Ty
@@ -68,22 +75,30 @@ module ClearLS::Types
     end
 
     def intern(ty : Ty) : TyId
-      @ids[ty.key] ||= begin
+      @ids[ty] ||= begin
         @types << ty
         TyId.new(@types.size - 1)
       end
     end
 
-    def named(def_id : Semantics::TypeId, args = [] of TyId) : TyId
+    def named(def_id : Semantics::TypeId, args = EMPTY_ARGS) : TyId
+      if args.empty?
+        return @bare_named[def_id] ||= intern(Ty.new(TyKind::Named, def_id, EMPTY_ARGS))
+      end
       intern(Ty.new(TyKind::Named, def_id, args))
     end
 
     # Looks a stdlib/top-level type up by name (`String`, `Int32`, `Nil`).
-    def named?(name : String, args = [] of TyId) : TyId?
-      @def_map.lookup_path("::#{name}").try { |d| named(d, args) }
+    def named?(name : String, args = EMPTY_ARGS) : TyId?
+      if args.empty?
+        return @top_level_named.fetch(name) do
+          @top_level_named[name] = @def_map.lookup_path(name, Semantics::DefMap::PROGRAM).try { |d| named(d) }
+        end
+      end
+      @def_map.lookup_path(name, Semantics::DefMap::PROGRAM).try { |d| named(d, args) }
     end
 
-    def named!(name : String, args = [] of TyId) : TyId
+    def named!(name : String, args = EMPTY_ARGS) : TyId
       named?(name, args) || @unknown
     end
 
@@ -140,6 +155,17 @@ module ClearLS::Types
       intern(Ty.new(TyKind::Union, args: flat))
     end
 
+    # Fast two-member union without allocating an intermediate input array.
+    def union(a : TyId, b : TyId) : TyId
+      return a if a == b
+      ka = self[a].kind
+      kb = self[b].kind
+      return @unknown if ka.unknown? || kb.unknown?
+      return b if ka.no_return? || ka.pending?
+      return a if kb.no_return? || kb.pending?
+      union({a, b})
+    end
+
     # Flattened, deduplicated, ordered union. Unknown absorbs everything
     # (an unknown member means we cannot list the alternatives), NoReturn
     # disappears.
@@ -170,7 +196,8 @@ module ClearLS::Types
     private def merge_ancestors(members : Array(TyId)) : Array(TyId)
       return members if members.count { |m| mergeable?(self[m]) } < 2
       combined = [members[0]]
-      members[1..].each do |t2|
+      (1...members.size).each do |idx|
+        t2 = members[idx]
         merged = false
         combined.each_with_index do |t1, i|
           if (l = lca(t1, t2)) && virtual_root?(l)
@@ -214,8 +241,9 @@ module ClearLS::Types
     # cannot merge (different shapes, module only shared, enum, ...).
     def lca(a : TyId, b : TyId) : TyId?
       key = {a, b}
-      return @lca_cache[key] if @lca_cache.has_key?(key)
-      @lca_cache[key] = compute_lca(a, b)
+      @lca_cache.fetch(key) do
+        @lca_cache[key] = compute_lca(a, b)
+      end
     end
 
     private def compute_lca(a : TyId, b : TyId) : TyId?
@@ -437,7 +465,7 @@ module ClearLS::Types
         next if g.size < 2
         arity = self[g[0]].args.size
         merged[g[0]] = tuple((0...arity).map { |i| union(g.map { |m| self[m].args[i] }) })
-        g[1..].each { |m| drop << m }
+        (1...g.size).each { |i| drop << g[i] }
       end
       named.each_value do |g|
         next if g.size < 2
@@ -445,14 +473,14 @@ module ClearLS::Types
         merged[g[0]] = named_tuple(order, order.map do |k|
           union(g.map { |m| t = self[m]; t.args[t.names.index!(k)] })
         end)
-        g[1..].each { |m| drop << m }
+        (1...g.size).each { |i| drop << g[i] }
       end
       return members if merged.empty?
       members.compact_map { |m| drop.includes?(m) ? nil : (merged[m]? || m) }
     end
 
     def nilable(id : TyId) : TyId
-      union([id, named!("Nil")])
+      union(id, @nil_ty)
     end
 
     def unknown?(id : TyId) : Bool
@@ -461,8 +489,9 @@ module ClearLS::Types
     end
 
     def nil_type?(id : TyId) : Bool
+      return false unless nil_id = @nil_def_id
       t = self[id]
-      t.kind.named? && @def_map[t.def_id.not_nil!].full_name == "Nil"
+      t.kind.named? && t.def_id == nil_id
     end
 
     # Union members, or the type itself.
@@ -471,9 +500,31 @@ module ClearLS::Types
       t.kind.union? ? t.args : [id]
     end
 
+    def member_count(id : TyId) : Int32
+      t = self[id]
+      t.kind.union? ? t.args.size : 1
+    end
+
+    def each_member(id : TyId, & : TyId ->) : Nil
+      t = self[id]
+      if t.kind.union?
+        t.args.each { |m| yield m }
+      else
+        yield id
+      end
+    end
+
     # Removes `Nil` from a union (for `not_nil!`, `x.try`, `if x`).
     def without_nil(id : TyId) : TyId
-      union(members(id).reject { |m| nil_type?(m) })
+      t = self[id]
+      unless t.kind.union?
+        return nil_type?(id) ? @no_return : id
+      end
+      return id unless t.args.any? { |m| nil_type?(m) }
+      if t.args.size == 2
+        return nil_type?(t.args[0]) ? t.args[1] : t.args[0]
+      end
+      union(t.args.reject { |m| nil_type?(m) })
     end
 
     # Formats like the compiler: `Array(String)`, `Int32 | Nil` → `Int32?`.
@@ -493,13 +544,18 @@ module ClearLS::Types
           io << ')'
         end
       in .union?
-        non_nil = t.args.reject { |a| nil_type?(a) }
-        if non_nil.size == 1 && t.args.size == 2
-          to_s(non_nil[0], io)
-          io << '?'
-        else
-          t.args.each_with_index { |a, i| io << " | " if i > 0; to_s(a, io) }
+        if t.args.size == 2
+          if nil_type?(t.args[1])
+            to_s(t.args[0], io)
+            io << '?'
+            return
+          elsif nil_type?(t.args[0])
+            to_s(t.args[1], io)
+            io << '?'
+            return
+          end
         end
+        t.args.each_with_index { |a, i| io << " | " if i > 0; to_s(a, io) }
       in .tuple?
         io << "Tuple("
         t.args.each_with_index { |a, i| io << ", " if i > 0; to_s(a, io) }

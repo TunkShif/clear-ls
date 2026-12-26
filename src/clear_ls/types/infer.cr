@@ -404,7 +404,7 @@ module ClearLS::Types
       srcs = cfg.returns.select { |s| @live_out.includes?(s.block.value) }
       return @table.no_return if srcs.empty?
       ts = srcs.map { |s| s.expr.try { |x| source_value(x) } || nil_t }
-      union_or_unknown(ts.uniq)
+      union_or_unknown(ts)
     end
 
     # Extracts an immutable `InferResult` holding only queryable outputs so
@@ -646,8 +646,8 @@ module ClearLS::Types
 
     private def join(a : TyId, b : TyId) : TyId
       return a if a == b
-      u = @table.union([a, b])
-      @table.members(u).size > MAX_UNION ? @table.unknown : u
+      u = @table.union(a, b)
+      @table.member_count(u) > MAX_UNION ? @table.unknown : u
     end
 
     # Joins two incoming states. A binding missing on one side was not
@@ -665,7 +665,7 @@ module ClearLS::Types
     end
 
     private def nil_t : TyId
-      @table.named!("Nil")
+      @table.nil_ty
     end
 
     # -- dataflow -----------------------------------------------------------------
@@ -684,10 +684,10 @@ module ClearLS::Types
         b, i = top
         blk = cfg.blocks[b]
         succs = blk.succs
-        nexts = blk.handler ? succs + [blk.handler.not_nil!] : succs
-        if i < nexts.size
+        total = succs.size + (blk.handler ? 1 : 0)
+        if i < total
           stack[-1] = {b, i + 1}
-          s = nexts[i].value
+          s = (i < succs.size ? succs[i] : blk.handler.not_nil!).value
           unless seen[s]
             seen[s] = true
             stack << {s, 0}
@@ -1297,7 +1297,7 @@ module ClearLS::Types
     private def union_or_unknown(ts : Array(TyId)) : TyId
       return @table.unknown if ts.empty?
       u = @table.union(ts)
-      @table.members(u).size > MAX_UNION ? @table.unknown : u
+      @table.member_count(u) > MAX_UNION ? @table.unknown : u
     end
 
     private def const_type(e : HIR::Expr) : TyId
@@ -1808,7 +1808,7 @@ module ClearLS::Types
             end
           end
         end
-        return table.union(types.uniq) unless types.empty?
+        return table.union(types) unless types.empty?
         unless assigned.empty?
           return assigned_ivar_type(map, table, anc, name, class_var, assigned,
             summaries: summaries, source_loader: source_loader,
@@ -1984,13 +1984,13 @@ module ClearLS::Types
           sites.any? { |s| !s.item.origin.op_assigned? && s.file == i.file && i.item.range.covers?(s.item.range) }
         end
 
-        types << table.named!("Nil") unless all_init
+        types << table.nil_ty unless all_init
       else
         # Class vars are nil until assigned unless assigned at the type
         # level (those are declarations, handled above).
-        types << table.named!("Nil")
+        types << table.nil_ty
       end
-      table.union(types.uniq)
+      table.union(types)
     end
 
     private def self.assigned_value_type(map : Semantics::DefMap, table : TypeTable, owner : Semantics::TypeId,
@@ -2089,7 +2089,7 @@ module ClearLS::Types
     private def self.class_method_news?(site : Semantics::Site, source_loader : SourceLoader?) : Bool
       node = source_loader.try(&.call(site)) || return false
       body = node.field(Syntax::Field::Body) || return false
-      last = body.named_children.reject(&.kind.comment?).last? || return false
+      last = body.named_children.last? || return false
       (last.kind.call? && last.field(Syntax::Field::Receiver).nil? && last.field_text(Syntax::Field::Method) == "new") ||
         (last.kind.identifier? && last.text == "new")
     end
@@ -2106,7 +2106,8 @@ module ClearLS::Types
     private def visit_multi_assign(e : HIR::Expr) : TyId
       n = e.target_count
       targets = e.children[0, n]
-      values = e.children[n..].map { |v| operand(v) }
+      val_count = e.children.size - n
+      values = val_count > 0 ? Array(TyId).new(val_count) { |i| operand(e.children[n + i]) } : EMPTY_ARGS
       splat = targets.index { |t| @body.expr(t).kind.splat? }
       # `a, b = tuple`: the tuple's elements; `a, b = xs`: the element type.
       elems = values
@@ -2669,7 +2670,7 @@ module ClearLS::Types
           declared_return(c, block_ret) || return @table.unknown
         end
       end
-      union_or_unknown(types.uniq)
+      union_or_unknown(types)
     end
 
     # The `initialize` overloads a `Foo.new(...)` reaches through
@@ -3150,7 +3151,7 @@ module ClearLS::Types
       results = res.candidates.map do |c|
         declared_return(c, block_ret) || return @table.unknown
       end
-      union_or_unknown(results.uniq)
+      union_or_unknown(results)
     end
 
     # -- macro-call expansion (issue #25, stage 2) -------------------------
@@ -3413,7 +3414,9 @@ module ClearLS::Types
     # the same type (reopened classes, `previous_def` chains): the
     # compiler keeps only the last one.
     private def without_redefined(groups : Array({TyId, Array(MethodMatch)})) : Array({TyId, Array(MethodMatch)})
+      return groups if groups.all? { |(_, ms)| ms.size <= 1 }
       groups.map do |(self_t, ms)|
+        next {self_t, ms} if ms.size <= 1
         kept = ms.reject do |m|
           ms.any? { |o| o != m && o.owner == m.owner && Infer.redefines?(o.site, m.site) }
         end
@@ -3426,11 +3429,11 @@ module ClearLS::Types
     # splat/double-splat/block shape, and required named params.
     def self.redefines?(later : Semantics::Site, earlier : Semantics::Site) : Bool
       return false unless later.item.name == earlier.item.name && later.item.kind == earlier.item.kind
+      return false unless Infer.declared_after?(later, earlier)
       ls = later.item.signature || return false
       es = earlier.item.signature || return false
       return false unless (ls.receiver.nil?) == (es.receiver.nil?)
-      return false unless redef_key(ls) == redef_key(es)
-      Infer.declared_after?(later, earlier)
+      redef_key(ls) == redef_key(es)
     end
 
     # Positional params up to the first defaulted one (later defaulted
@@ -3466,7 +3469,7 @@ module ClearLS::Types
 
     private def method_groups_all(receiver_type : TyId, name : String, allow_private_macro : Bool = true) : Array({TyId, Array(MethodMatch)})
       groups = [] of {TyId, Array(MethodMatch)}
-      @table.members(receiver_type).each do |member|
+      @table.each_member(receiver_type) do |member|
         t = @table[member]
         ms = [] of MethodMatch
         case t.kind
@@ -3942,7 +3945,7 @@ module ClearLS::Types
         impls << t
         return nil if impls.size > MAX_VIRTUAL
       end
-      impls.empty? ? nil : union_or_unknown(impls.uniq)
+      impls.empty? ? nil : union_or_unknown(impls)
     end
 
     # Receiver and argument bindings, plus `forall` vars bound from the
@@ -4193,7 +4196,7 @@ module ClearLS::Types
       inner.def_body_expander = @def_body_expander
       inner.file = site.file
       inner.with_tree(tree).run
-      yields = inner.yield_types.map { |ts| union_or_unknown(ts.uniq) }
+      yields = inner.yield_types.map { |ts| union_or_unknown(ts) }
       Summaries::Summary.new(inner.opaque_macros? ? @table.unknown : inner.return_type, yields, inner.with_self)
     end
 
@@ -4264,7 +4267,7 @@ module ClearLS::Types
     end
 
     private def self.plain_branch_body?(body : Syntax::Node) : Bool
-      kids = body.named_children.reject(&.kind.comment?)
+      kids = body.named_children
       return true if kids.empty?
       return false unless kids.all?(&.kind.macro_content?)
       !body.tree.macro_branch(body).nil?
