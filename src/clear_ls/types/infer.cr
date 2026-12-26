@@ -1247,11 +1247,24 @@ module ClearLS::Types
                 end
         @table.named!("Range", [b, en])
       when .array_like?, .hash_like?
-        # `Set{1, 2}` → Set(Int32)
+        # `Set{1, 2}` → Set(Int32), `StringMap{"a" => 1}` → Hash(String, Int32),
+        # `CustomMap{"a" => 1}` → CustomMap(String, Int32)
         name = e.type_text || return @table.unknown
-        id = map.lookup_path(name, lookup_ns) || return @table.unknown
+        base = parse_type(name, e)
+        return @table.unknown if @table.unknown?(base)
+        bt = @table[base]
+        return base unless bt.kind.named? && bt.args.empty?
+        id = bt.def_id.not_nil!
         nparams = map[id].type_params.size
-        args = nparams == 1 && !elems.empty? ? [union_or_unknown(elems)] : [] of TyId
+        args = if e.syntax.hash_like? && nparams == 2 && !elems.empty?
+                 keys = elems.each_slice(2).map(&.first).to_a
+                 vals = elems.each_slice(2).compact_map(&.[1]?).to_a
+                 [union_or_unknown(keys), union_or_unknown(vals)]
+               elsif nparams == 1 && !elems.empty?
+                 [union_or_unknown(elems)]
+               else
+                 [] of TyId
+               end
         @table.named(id, args)
       else
         @table.unknown

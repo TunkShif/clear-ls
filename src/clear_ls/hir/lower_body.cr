@@ -227,8 +227,8 @@ module ClearLS::HIR
           kids << add(ExprKind::Splat, c.range, children: [inner ? lower(inner) : add(ExprKind::Missing, c.range)])
         elsif c.kind.hash_entry?
           c.named_children.each { |x| kids << lower(x) unless x.kind.operator? }
-        elsif (c.kind.tuple_node? || c.kind.array_node?) && type_name
-          # `Set{1, 2}`: values arrive wrapped.
+        elsif (c.kind.tuple_node? || c.kind.array_node? || c.kind.hash_node?) && type_name
+          # `Set{1, 2}`, `MyHash{"k" => 3}`: values arrive wrapped.
           add_elems(c, kids, names, [] of Syntax::Node, nil)
         else
           kids << lower(c)

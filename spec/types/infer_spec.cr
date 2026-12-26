@@ -2625,4 +2625,44 @@ describe "Types::Infer heredocs" do
     type_of_local(r, "from_cls").should eq "UserFollow"
     type_of_local(r, "leaked").should eq "?"
   end
+
+  # #80: hash-like and array-like literals on type aliases and explicit generic types
+  # must preserve generic arguments, and bare 2-param hash-like literals infer K, V.
+  it "preserves alias and generic type arguments on hash-like and array-like literals" do
+    r = infer(<<-CR, 2)
+      alias StringMap = Hash(String, Int32)
+      alias IntSet = Set(Int32)
+
+      class Set(T)
+        def first : T
+          raise ""
+        end
+      end
+
+      class CustomMap(K, V)
+        def [](key : K) : V
+          raise ""
+        end
+      end
+
+      def run
+        map = StringMap{"a" => 1}
+        empty_map = StringMap{}
+        entry = map["a"]
+        s = IntSet{1, 2}
+        empty_s = IntSet{}
+        explicit = Hash(String, Int32){"b" => 2}
+        custom = CustomMap{"k" => 3}
+        custom_val = custom["k"]
+      end
+      CR
+    type_of_local(r, "map").should eq "Hash(String, Int32)"
+    type_of_local(r, "empty_map").should eq "Hash(String, Int32)"
+    type_of_local(r, "entry").should eq "Int32"
+    type_of_local(r, "s").should eq "Set(Int32)"
+    type_of_local(r, "empty_s").should eq "Set(Int32)"
+    type_of_local(r, "explicit").should eq "Hash(String, Int32)"
+    type_of_local(r, "custom").should eq "CustomMap(String, Int32)"
+    type_of_local(r, "custom_val").should eq "Int32"
+  end
 end
