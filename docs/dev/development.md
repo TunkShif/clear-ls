@@ -241,7 +241,7 @@ see [gotchas.md](gotchas.md#macos) before comparing):
 
 | What | Value |
 |---|---|
-| Stdlib | 1646 files parse in 0.56–0.67 s single-thread |
+| Stdlib | 1646 files parse in 0.43–0.44 s single-thread (~21.2 MB/s raw, ~20.7 MB/s `Syntax::Parser` via `bin/probes/grammar_bench`, #88; was 0.48–0.50 s before) |
 | Inference coverage (`coverage`) | this repo 0.47 s, stdlib 1.25 s |
 | Compiler check | 0.93 s this repo |
 | Startup probe, Marten | load 350–480 ms (4–12 workers within noise), `detect` 18–20 ms |

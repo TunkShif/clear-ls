@@ -10,9 +10,12 @@ Grammar: clear-ls's own `tree-sitter-crystal`: upstream
 Phase 19, updated to `9edc7d2` with systemic scanner lookahead for
 keyword named arguments and keyword type declarations, reserved
 block/clause keywords, declarations as macro call arguments, and
-tolerant empty/half-typed collection literals, and updated to `eef0511`
+tolerant empty/half-typed collection literals, updated to `eef0511`
 with `@[Annotation]` call arguments and `rescue`/`ensure`/`when`
-reservation).
+reservation, and updated to `ae4743f` with scanner fast paths and LR
+state-table reductions: 24,313 states / 5,358 large states / 60.0 MB
+`parser.c` / 8.54 MB `crystal-parser.o`, down from 29,994 / 6,834 /
+73.8 MB / 10.74 MB).
 
 ## Changing the grammar
 
