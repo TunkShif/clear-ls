@@ -39,7 +39,8 @@ module ClearLS::IDE
         }.uniq.first(MAX_RESULTS)
       end
       if t = type_at(offset)
-        return map.descendants(t).flat_map { |d| map[d].declaration_sites.first(1) }.first(MAX_RESULTS)
+        return map.descendants(t).reject { |d| map.abstract?(d) || map[d].kind.module? }
+          .flat_map { |d| map[d].declaration_sites.first(1) }.first(MAX_RESULTS)
       end
       [] of Semantics::Site
     end

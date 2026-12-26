@@ -159,6 +159,55 @@ describe "implementation" do
       nav_lines(c, "textDocument/implementation", "Shape\n  abstract", 0).should eq [8, 14, 20]
     end
   end
+
+  # #86: `textDocument/implementation` on a module or abstract type returns only
+  # concrete implementing types, skipping intermediate abstract classes/structs and sub-modules.
+  it "excludes intermediate abstract classes, abstract structs, and sub-modules from type implementations" do
+    files = {"src/nav.cr" => <<-CR}
+      module Persistable
+        abstract def save : Bool
+      end
+
+      module ExtendedPersistable
+        include Persistable
+      end
+
+      abstract class BaseStore
+        include ExtendedPersistable
+      end
+
+      class MemoryStore < BaseStore
+        def save : Bool
+          true
+        end
+      end
+
+      abstract struct BaseRecord
+        include Persistable
+      end
+
+      struct InlineRecord < BaseRecord
+        def save : Bool
+          true
+        end
+      end
+
+      module Unimplemented
+      end
+
+      abstract class OnlyAbstract
+        include Unimplemented
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      # Module -> only concrete class & struct, skipping sub-module and abstract intermediates.
+      nav_lines(c, "textDocument/implementation", "Persistable\n  abstract", 0).should eq [12, 22]
+      # Intermediate abstract class -> concrete subclass only.
+      nav_lines(c, "textDocument/implementation", "BaseStore\n  include", 0).should eq [12]
+      # Module with only an abstract implementor -> empty.
+      nav_lines(c, "textDocument/implementation", "Unimplemented\nend", 0).should be_empty
+    end
+  end
 end
 
 describe "type definition and declaration" do
