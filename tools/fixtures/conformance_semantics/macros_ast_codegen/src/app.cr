@@ -343,3 +343,43 @@ def run_macro_generics_and_accessors : Nil
 end
 
 run_macro_generics_and_accessors
+
+# 7. Annotation node passed directly as a macro call argument (Marten field pattern)
+annotation FieldSpec
+end
+
+module ModelFieldMacro
+  macro contribute_field(model_klass, field_id, field_ann, kwargs)
+    class ::{{model_klass}}
+      @{{field_id}} : {{field_ann[:exposed_type]}}?
+
+      def {{field_id}} : {{field_ann[:exposed_type]}}?
+        @{{field_id}}
+      end
+
+      def {{field_id}}! : {{field_ann[:exposed_type]}}
+        @{{field_id}}.not_nil!
+      end
+    end
+  end
+end
+
+class PlayerRecord
+  ModelFieldMacro.contribute_field(
+    PlayerRecord,
+    player_id,
+    @[FieldSpec(id: :big_int, exposed_type: Int64)],
+    {primary_key: true}
+  )
+end
+
+def run_annotation_arg_macro : Nil
+  rec = PlayerRecord.new
+  opt_id = rec.player_id
+  # ^ hover:Int64?
+  req_id = rec.player_id!
+  # ^ hover:Int64
+  _ = {opt_id, req_id}
+end
+
+run_annotation_arg_macro

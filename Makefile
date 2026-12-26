@@ -33,7 +33,7 @@ TREE_SITTER_REV ?= v0.26.9
 # of a local clone, e.g.
 #   make grammar-update GRAMMAR_REPO=/path/to/tree-sitter-crystal
 GRAMMAR_REPO ?= https://github.com/TunkShif/tree-sitter-crystal
-GRAMMAR_REV ?= 9edc7d27b33500913d457d700d7b92213f982499
+GRAMMAR_REV ?= eef0511876a6e07b57691b2ae3f03a674f7ef0be
 
 ROOT := $(abspath .)
 VENDOR := $(ROOT)/vendor

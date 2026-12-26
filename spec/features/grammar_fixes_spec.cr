@@ -381,6 +381,76 @@ describe "incomplete assignment before end or clause keywords" do
       c.hover!("src/app.cr", "z = ").should start_with("```crystal\nz : Int32\n```")
     end
   end
+
+  it "keeps following when branch narrowing and locals across an incomplete assignment" do
+    src = <<-CR
+      def classify(x : String | Int32)
+        case x
+        when String
+          y =
+        when Int32
+          n = x
+        end
+      end
+      CR
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "n = ").should start_with("```crystal\nn : Int32\n```")
+    end
+  end
+
+  it "keeps rescue binding and ensure separation across an incomplete assignment" do
+    src = <<-CR
+      class MyError < Exception
+      end
+
+      def run_with_rescue
+        val =
+      rescue ex : MyError
+        caught = ex
+      ensure
+        done = 1
+      end
+
+      def run_with_ensure : Int32
+        x = 1
+        y =
+      ensure
+        cleanup = "hi"
+      end
+      CR
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "caught = ").should start_with("```crystal\ncaught : MyError\n```")
+      c.hover!("src/app.cr", "done = ").should start_with("```crystal\ndone : Int32\n```")
+      c.hover!("src/app.cr", "cleanup = ").should start_with("```crystal\ncleanup : String\n```")
+    end
+  end
+
+  it "keeps |when| block parameter and when.body dot receiver typed" do
+    src = <<-CR
+      class Branch
+        def body : String
+          "ok"
+        end
+      end
+
+      def each_branch(& : Branch ->)
+        yield Branch.new
+      end
+
+      def inspect_branches
+        each_branch do |when|
+          val = when.body
+        end
+      end
+      CR
+    Syntax::Parser.new.parse(src).root.has_error?.should be_false
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "val = ").should start_with("```crystal\nval : String\n```")
+    end
+  end
 end
 
 # #29
@@ -512,6 +582,59 @@ describe "empty and incomplete collection literals" do
           c.hover!("src/app.cr", "e = ").should start_with("```crystal\ne : Hash(String, ?)\n```")
         end
       end
+    end
+  end
+end
+
+# #68
+describe "annotations as macro call arguments" do
+  it "expands Marten-style field contribution macros receiving @[Annotation] arguments" do
+    src = <<-CR
+      annotation FieldRegistration
+      end
+
+      module BigIntField
+        macro contribute_to_model(model_klass, field_id, field_ann, kwargs)
+          class ::{{model_klass}}
+            @{{field_id}} : {{field_ann[:exposed_type]}}?
+
+            def {{field_id}} : {{field_ann[:exposed_type]}}?
+              @{{field_id}}
+            end
+
+            def {{field_id}}! : {{field_ann[:exposed_type]}}
+              @{{field_id}}.not_nil!
+            end
+          end
+        end
+      end
+
+      class SteamPlayer
+        BigIntField.contribute_to_model(
+          SteamPlayer,
+          id,
+          @[FieldRegistration(id: :big_int, exposed_type: Int64)],
+          {primary_key: true, auto: true}
+        )
+      end
+
+      def use(p : SteamPlayer)
+        maybe_id = p.id
+        strict_id = p.id!
+      end
+      CR
+    tree = Syntax::Parser.new.parse(src)
+    tree.root.has_error?.should be_false
+
+    with_client({"src/app.cr" => src}, PRELUDE_FILES) do |c|
+      u = c.open("src/app.cr")
+      syms = c.request("textDocument/documentSymbol", {textDocument: {uri: u}}).as_a
+      player = syms.find! { |s| s["name"] == "SteamPlayer" }
+      nested = player["children"].as_a.flat_map { |s| [s["name"].as_s] + (s["children"]?.try(&.as_a.map(&.["name"].as_s)) || [] of String) }
+      nested.should contain("id")
+      nested.should contain("id!")
+      c.hover!("src/app.cr", "maybe_id = ").should start_with("```crystal\nmaybe_id : Int64?\n```")
+      c.hover!("src/app.cr", "strict_id = ").should start_with("```crystal\nstrict_id : Int64\n```")
     end
   end
 end

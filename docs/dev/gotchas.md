@@ -39,13 +39,17 @@ changing it. Grammar quirks are in
   `ERROR` nodes `extra?`.
 - `class_def` degrades to `ERROR (constant) ...` around half-typed `x.` or
   `if x`, while `y = ` and unclosed `def foo(` stay contained (with `def
-  bar` surviving as a sibling) because `end`/`else`/`elsif`/`in`/`then`
-  are reserved words.
-- Grammar `reserved.global` reserves `end`, `else`, `elsif`, `in`, and
-  `then`, with `reserved('none', $.identifier)` only at genuine name sites;
-  `param.extern_name` stays reserved so unclosed `def foo(` cannot swallow
-  `end`, and `when` is not globally reserved because Crystal's own stdlib
-  (`type_guess_visitor.cr`) binds `|when|` as a block parameter.
+  bar` surviving as a sibling) because `end`/`else`/`elsif`/`in`/`then`/
+  `rescue`/`ensure`/`when` are reserved words.
+- Grammar `reserved.global` reserves `end`, `else`, `elsif`, `in`, `then`,
+  `rescue`, `ensure`, and `when`, with `reserved('none', $.identifier)`
+  only at genuine name sites; `param.extern_name` stays reserved so
+  unclosed `def foo(` cannot swallow `end`, `block_body_param` /
+  `block_body_splat_param` use a `block_param` set (all reserved words
+  except `when`) plus a narrow `WHEN_DOT_RECEIVER` token (`when.<ident>`,
+  no whitespace) so stdlib `type_guess_visitor.cr` (`|when|` /
+  `when.body`) parses cleanly, and only modifier `rescue`/`ensure` remain
+  external tokens while clause `rescue`/`ensure` use bare literals.
 - `x || return` parses `return` as an identifier/call.
 - `{% %}` bodies are opaque `macro_content`. Plain `{% if %}` branches
   are reparsed on use (`Tree#macro_branch`): find nodes with

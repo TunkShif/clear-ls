@@ -7,10 +7,12 @@ Grammar: clear-ls's own `tree-sitter-crystal`: upstream
 `GRAMMAR_REPO` is the fork,
 [TunkShif/tree-sitter-crystal](https://github.com/TunkShif/tree-sitter-crystal)
 (`main`: upstream plus clear-ls's commits; consolidated at `32319fe` in
-Phase 19 and updated to `9edc7d2` with systemic scanner lookahead for
+Phase 19, updated to `9edc7d2` with systemic scanner lookahead for
 keyword named arguments and keyword type declarations, reserved
 block/clause keywords, declarations as macro call arguments, and
-tolerant empty/half-typed collection literals).
+tolerant empty/half-typed collection literals, and updated to `eef0511`
+with `@[Annotation]` call arguments and `rescue`/`ensure`/`when`
+reservation).
 
 ## Changing the grammar
 
@@ -59,7 +61,7 @@ What fails today (the deferred list C of Phase 19 in
 |---|---|---|
 | Escaped macro tag with a nested macro expression (C3) | `\{% if Int{{n}} == LibGMP::SI %}` (`big/big_int.cr`, the one stdlib failure) | `\{%` is literal text to Crystal's macro lexer, but the grammar reads `{%` as a macro statement; a scanner try (consume `\{%` as content) broke the corpus's "escaped macro expression" tree and still left the `{% end %}` pairs unbalanced. Needs a model of escaped tags in the macro grammar |
 | Keywords as names — remaining minor edge cases (C5) | Scanner lookahead now handles keyword named arguments (`if:`, `unless:`, `with:`, …), keyword `type_declaration` names (`when : T`, `end : T`), and keyword method/property names | Remaining edge cases (if any) are minor; no failing file in the stdlib or external set |
-| Error recovery for half-typed code — deferred items (C6) | `@[` alone, `@[JSON::`, unclosed `e = {` without `}`, `when`/`rescue`/`ensure` reservation | `end`/`else`/`elsif`/`in`/`then` reservation (`#28`), unclosed `def foo(`, and empty/half-typed `{}`/`[]`/`of` (`#23`) are fixed; `when` conflicts with stdlib `type_guess_visitor.cr` and `rescue`/`ensure` are external scanner tokens, deferred to a follow-up |
+| Error recovery for half-typed code — deferred items (C6) | `@[` alone, `@[JSON::`, unclosed `e = {` without `}` | `end`/`else`/`elsif`/`in`/`then`/`rescue`/`ensure`/`when` reservation (`#28`, `#38`), unclosed `def foo(`, and empty/half-typed `{}`/`[]`/`of` (`#23`) are fixed |
 
 Not grammar bugs (the compiler rejects them too): mixed hash/named-tuple
 keys `{1 => 2, b: 3}` (C1), `{{` as two tuple braces (C2),
