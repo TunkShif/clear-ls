@@ -316,6 +316,12 @@ module ClearLS::Types
          args.none? { |a| @table[a].kind.type_param? }
         return @table.proc(args[0...-1], args.last)
       end
+      # `Union(A, B)` is the union `A | B`; `Union(*T)` collapses to `T` so
+      # stdlib `Tuple` signatures (`Array(Union(*T))`, `include Indexable(Union(*T))`)
+      # substitute cleanly when `T` is bound to the tuple's element union.
+      if path.lchop("::") == "Union" && parens && !args.empty?
+        return @table.union(args)
+      end
       # Built in, not declared in the stdlib.
       return @table.no_return if path.in?("NoReturn", "::NoReturn") && args.empty?
       def_id = @table.def_map.lookup_path(path, @ns)

@@ -3504,10 +3504,15 @@ module ClearLS::Types
           # Structural types resolve through their nominal type
           # (`{Int32}` → `Tuple`). Splat type params cannot be bound
           # positionally, so own params stay unknown — except `Proc`'s
-          # `R`, which is the proc type's last arg.
+          # `R` (the proc's return type) and `Tuple`'s `T` (the element
+          # union used by `Union(*T)` and `Indexable(Union(*T))`).
           def_id = Types.structural_def(map, t) || next
           bindings = generic_bindings(def_id, [] of TyId).dup
-          bindings["R"] = t.args.last if t.kind.proc? && !t.args.empty?
+          if t.kind.proc? && !t.args.empty?
+            bindings["R"] = t.args.last
+          elsif t.kind.tuple? && !t.args.empty?
+            bindings["T"] = union_or_unknown(t.args)
+          end
           map.lookup_member(def_id, name).each do |site|
             next unless site.item.kind.def? || site.item.kind.macro?
             next unless member_macro_visible?(site, allow_private_macro)

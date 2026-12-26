@@ -2665,4 +2665,73 @@ describe "Types::Infer heredocs" do
     type_of_local(r, "custom").should eq "CustomMap(String, Int32)"
     type_of_local(r, "custom_val").should eq "Int32"
   end
+
+  # #75: `Union(*T)` parsing + `Tuple` element-union binding fixes `Tuple#to_a`,
+  # `Tuple#each`, and splat-to-Array forwarding (`*fields -> order(fields.to_a)`).
+  it "types Tuple#to_a, Enumerable methods on tuples, and splat-to-Array forwarding" do
+    r = infer(<<-CR, 8)
+      struct Union(*T)
+      end
+
+      module Enumerable(T)
+        def to_a : Array(T)
+          [] of T
+        end
+
+        def select(& : T ->) : Array(T)
+          [] of T
+        end
+      end
+
+      struct Tuple(*T)
+        include Enumerable(Union(*T))
+
+        def to_a : Array(Union(*T))
+          raise ""
+        end
+
+        def each(& : Union(*T) ->) : Nil
+        end
+      end
+
+      class QuerySet(M)
+        include Enumerable(M)
+
+        def each(&)
+          yield M.new
+        end
+
+        def order(*fields : String | Symbol)
+          order(fields.to_a)
+        end
+
+        def order(fields : Array(String | Symbol))
+          self
+        end
+      end
+
+      class Player
+        def name : String
+          "p"
+        end
+      end
+
+      def run
+        qs = QuerySet(Player).new.order(:id)
+        players = qs.to_a.select do |player|
+          player.name == "p"
+        end
+        first_player = players.first
+        mixed = {1, "a"}.to_a
+        {1, "a"}.each do |el|
+          elem = el
+        end
+      end
+      CR
+    type_of_local(r, "qs").should eq "QuerySet(Player)"
+    type_of_local(r, "players").should eq "Array(Player)"
+    type_of_local(r, "first_player").should eq "Player"
+    type_of_local(r, "mixed").should eq "Array(String | Int32)"
+    type_of_local(r, "elem").should eq "String | Int32"
+  end
 end
