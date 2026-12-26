@@ -474,12 +474,13 @@ module ClearLS::Semantics
 
     def lookup_path(text : String, from : TypeId = PROGRAM) : TypeId?
       key = {text, from}
-      return @path_cache[key] if @path_cache.has_key?(key)
-      res = lookup_path_uncached(text, from)
-      @path_cache[key] = res
-      @path_cache_froms << from
-      record_segments(text, @path_cache_segments)
-      res
+      @path_cache.fetch(key) do
+        res = lookup_path_uncached(text, from)
+        @path_cache[key] = res
+        @path_cache_froms << from
+        record_segments(text, @path_cache_segments)
+        res
+      end
     end
 
     private def lookup_path_uncached(text : String, from : TypeId) : TypeId?

@@ -53,7 +53,9 @@ module ClearLS::IDE
         io << "```crystal
 "
         io << site.item.visibility.to_s.downcase << ' ' unless site.item.visibility.public?
-        io << full_name << " : " << table.to_s(t) << "
+        io << full_name << " : "
+        table.to_s(t, io)
+        io << "
 ```"
         if value = site.item.detail
           io << "
@@ -514,13 +516,22 @@ class method: `self` is `" << owner << ".class`"
         md = String.build do |io|
           io << "```crystal
 "
-          io << table.to_s(recv) << '#' if recv && !table.unknown?(recv)
-          io << call.name << " : " << table.to_s(ret) << "\n```\n\n"
+          if recv && !table.unknown?(recv)
+            table.to_s(recv, io)
+            io << '#'
+          end
+          io << call.name << " : "
+          table.to_s(ret, io)
+          io << "\n```\n\n"
           if inf.try(&.builtin_typed?(call.id))
             io << "compiler-defined (no source declaration)"
           else
             io << "no declaration found"
-            io << " on `" << table.to_s(recv) << '`' if recv && !table.unknown?(recv)
+            if recv && !table.unknown?(recv)
+              io << " on `"
+              table.to_s(recv, io)
+              io << '`'
+            end
           end
         end
         return {md, call.name_range.not_nil!}
@@ -541,11 +552,15 @@ class method: `self` is `" << owner << ".class`"
           io << owner << (sig.try(&.receiver) ? "." : "#") unless owner.empty?
           io << m.site.item.name << sig << '\n'
         end
-        io << "# … #{matches.size - 5} more overloads\n" if matches.size > 5
+        if matches.size > 5
+          io << "# … " << (matches.size - 5) << " more overloads\n"
+        end
         io << "```"
         # A generated `new`'s label already ends in the type.
         if ret && !table.unknown?(ret) && !(ctor_t && matches.all? { |m| Types::Constructors.generated?(m) })
-          io << "\n\n→ `" << table.to_s(ret) << '`'
+          io << "\n\n→ `"
+          table.to_s(ret, io)
+          io << '`'
         end
         first = matches.first
         if ctor_t && Types::Constructors.generated?(first)
@@ -636,7 +651,9 @@ class method: `self` is `" << owner << ".class`"
           io << (@typing.def_map[owner].kind.c_union? ? "union field" : "struct field")
         end
         if ret && !table.unknown?(ret) && item.kind.fun?
-          io << "\n\n→ `" << table.to_s(ret) << '`'
+          io << "\n\n→ `"
+          table.to_s(ret, io)
+          io << '`'
         end
         if doc = Docs.for(@typing.def_map, site)
           io << "\n\n" << doc

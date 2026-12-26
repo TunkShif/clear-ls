@@ -198,9 +198,12 @@ module ClearLS::Semantics
     end
 
     def ==(other : Macros::TypeRef) : Bool
-      other.is_a?(UnionTypeRef) && other.metaclass? == @metaclass &&
-        other.members.size == @members.size &&
-        other.members.zip(@members).all? { |a, b| a == b }
+      return false unless other.is_a?(UnionTypeRef) && other.metaclass? == @metaclass &&
+                          other.members.size == @members.size
+      @members.size.times do |i|
+        return false unless other.members[i] == @members[i]
+      end
+      true
     end
 
     def call(
@@ -304,7 +307,11 @@ module ClearLS::Semantics
       return false unless other.is_a?(DeclTypeRef) && other.id == @id && other.metaclass? == @metaclass
       a, b = @type_args, other.type_args
       return a.nil? && b.nil? if a.nil? || b.nil?
-      a.size == b.size && a.zip(b).all? { |x, y| x == y }
+      return false unless a.size == b.size
+      a.size.times do |i|
+        return false unless a[i] == b[i]
+      end
+      true
     end
 
     def call(
@@ -480,7 +487,9 @@ module ClearLS::Semantics
         info = def_map[id]
         io << info.full_name
         if generic_args && !info.type_params.empty?
-          io << '(' << info.type_params.join(", ") << ')'
+          io << '('
+          info.type_params.join(io, ", ")
+          io << ')'
         end
       end
       io << ".class" if metaclass
@@ -781,10 +790,10 @@ module ClearLS::Semantics
     end
 
     def self.digest_strings(def_map : DefMap, id : TypeId, query : String, vals : Array(String)) : UInt64
-      StableHash.hash(String.build do |io|
+      StableHash.build do |io|
         io << query << '\0' << def_map[id].full_name << '\0' << vals.size
         vals.each { |v| io << '\0' << v }
-      end)
+      end
     end
 
     def self.digest_subtype_order(def_map : DefMap, id : TypeId, other_id : TypeId, ord : Int32) : UInt64
@@ -793,17 +802,23 @@ module ClearLS::Semantics
 
     def self.digest_type_id_opt(def_map : DefMap, id : TypeId, query : String, target : TypeId?) : UInt64
       if target
-        StableHash.hash("#{query}\0#{def_map[id].full_name}\0#{def_map[target].full_name}\0#{def_map[target].type_params.join(",")}")
+        StableHash.build do |io|
+          io << query << '\0' << def_map[id].full_name << '\0' << def_map[target].full_name << '\0'
+          def_map[target].type_params.join(io, ',')
+        end
       else
-        StableHash.hash("#{query}\0#{def_map[id].full_name}\0nil")
+        StableHash.build { |io| io << query << '\0' << def_map[id].full_name << "\0nil" }
       end
     end
 
     def self.digest_type_ids(def_map : DefMap, id : TypeId, query : String, targets : Array(TypeId)) : UInt64
-      StableHash.hash(String.build do |io|
+      StableHash.build do |io|
         io << query << '\0' << def_map[id].full_name << '\0' << targets.size
-        targets.each { |t| io << '\0' << def_map[t].full_name << ':' << def_map[t].type_params.join(",") }
-      end)
+        targets.each do |t|
+          io << '\0' << def_map[t].full_name << ':'
+          def_map[t].type_params.join(io, ',')
+        end
+      end
     end
 
     def self.digest_method_entries(
@@ -812,15 +827,15 @@ module ClearLS::Semantics
       query : String,
       entries : Array({Site, Syntax::Node?}),
     ) : UInt64
-      StableHash.hash(String.build do |io|
+      StableHash.build do |io|
         io << query << '\0' << def_map[id].full_name << '\0' << entries.size
         entries.each do |(site, node)|
           io << '\0' << site.item.name << '\0'
           site.item.signature.to_s(io)
           io << '\0' << site.item.visibility << '\0'
-          io << (node ? node.text : "")
+          io << node.text if node
         end
-      end)
+      end
     end
 
     def self.digest_node_opt(def_map : DefMap, id : TypeId, query : String, node : Syntax::Node?) : UInt64
@@ -880,11 +895,11 @@ module ClearLS::Semantics
     end
 
     def self.digest_annotations(def_map : DefMap, id : TypeId, match_id : TypeId?, nodes : Array(Syntax::Node)) : UInt64
-      StableHash.hash(String.build do |io|
+      StableHash.build do |io|
         io << "annotations\0" << def_map[id].full_name << '\0'
         io << (match_id ? def_map[match_id].full_name : "*") << '\0' << nodes.size
         nodes.each { |n| io << '\0' << n.text }
-      end)
+      end
     end
 
     # Re-evaluates a recorded `TypeMetaRead` query against *def_map* and

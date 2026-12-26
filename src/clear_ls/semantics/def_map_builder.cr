@@ -3196,11 +3196,11 @@ module ClearLS::Semantics
     end
 
     private def item_declaration_digest(item : Items::Item) : UInt64
-      StableHash.hash(String.build { |io| item.declaration_fingerprint(io) })
+      StableHash.build { |io| item.declaration_fingerprint(io) }
     end
 
     private def item_shallow_declaration_digest(item : Items::Item) : UInt64
-      StableHash.hash(String.build { |io| item.declaration_fingerprint(io, include_children: false) })
+      StableHash.build { |io| item.declaration_fingerprint(io, include_children: false) }
     end
 
     private def plain_editable_def?(item : Items::Item) : Bool

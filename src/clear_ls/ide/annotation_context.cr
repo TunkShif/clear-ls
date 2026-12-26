@@ -66,7 +66,11 @@ module ClearLS::IDE
             args_open = i
             arg_start = i + 1
           end
-          stack << {'(' => ')', '[' => ']', '{' => '}'}[c]
+          stack << case c
+          when '(' then ')'
+          when '[' then ']'
+          else          '}'
+          end
         when ')', ']', '}'
           if stack.empty?
             return nil # `]` of the annotation itself: closed

@@ -20,7 +20,7 @@ module ClearLS::Semantics
     end
 
     def digest(def_map : DefMap) : UInt64
-      StableHash.hash(String.build { |io| write_digest(def_map, io) })
+      StableHash.build { |io| write_digest(def_map, io) }
     end
   end
 
@@ -36,7 +36,11 @@ module ClearLS::Semantics
       return false unless other.is_a?(ResolvedNamed) && other.id == @id && other.metaclass? == @metaclass
       a, b = @type_args, other.type_args
       return a.nil? && b.nil? if a.nil? || b.nil?
-      a.size == b.size && a.zip(b).all? { |x, y| x == y }
+      return false unless a.size == b.size
+      a.size.times do |i|
+        return false unless a[i] == b[i]
+      end
+      true
     end
 
     def write_to_s(def_map : DefMap, io : IO, *, skip_union_parens : Bool = false) : Nil
@@ -53,7 +57,9 @@ module ClearLS::Semantics
           end
           io << ')'
         elsif !info.type_params.empty?
-          io << '(' << info.type_params.join(", ") << ')'
+          io << '('
+          info.type_params.join(io, ", ")
+          io << ')'
         end
       end
       io << ".class" if @metaclass
@@ -112,9 +118,12 @@ module ClearLS::Semantics
     end
 
     def ==(other : ResolvedType) : Bool
-      other.is_a?(ResolvedUnion) && other.metaclass? == @metaclass &&
-        other.members.size == @members.size &&
-        other.members.zip(@members).all? { |a, b| a == b }
+      return false unless other.is_a?(ResolvedUnion) && other.metaclass? == @metaclass &&
+                          other.members.size == @members.size
+      @members.size.times do |i|
+        return false unless other.members[i] == @members[i]
+      end
+      true
     end
 
     def write_to_s(def_map : DefMap, io : IO, *, skip_union_parens : Bool = false) : Nil
@@ -611,7 +620,7 @@ module ClearLS::Semantics
 
       # Normalize uninstantiated identity `Box(T)` == `Box` unless preserving
       # explicit generic arguments while walking ancestor bindings.
-      if !@preserve_identity_args && args.zip(params).all? { |a, p| a.is_a?(ResolvedParam) && a.name == p }
+      if !@preserve_identity_args && (0...args.size).all? { |i| (a = args[i]).is_a?(ResolvedParam) && a.name == params[i] }
         return ResolvedNamed.new(id, false, nil)
       end
 

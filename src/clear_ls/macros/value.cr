@@ -805,20 +805,31 @@ module ClearLS::Macros
     when {RegexV, RegexV}
       a.text == b.text
     when {ArrV, ArrV}
-      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) } &&
-        of_equals?(a.of, b.of, depth) && of_equals?(a.name, b.name, depth)
+      return false unless a.elems.size == b.elems.size && of_equals?(a.of, b.of, depth) && of_equals?(a.name, b.name, depth)
+      a.elems.size.times { |i| return false unless value_equals?(a.elems[i], b.elems[i], depth + 1) }
+      true
     when {TupV, TupV}
-      a.elems.size == b.elems.size && a.elems.zip(b.elems).all? { |x, y| value_equals?(x, y, depth + 1) }
+      return false unless a.elems.size == b.elems.size
+      a.elems.size.times { |i| return false unless value_equals?(a.elems[i], b.elems[i], depth + 1) }
+      true
     when {HashV, HashV}
-      a.entries.size == b.entries.size &&
-        a.entries.zip(b.entries).all? { |e1, e2| value_equals?(e1.key, e2.key, depth + 1) && value_equals?(e1.value, e2.value, depth + 1) } &&
-        of_equals?(a.of.try(&.key), b.of.try(&.key), depth) &&
-        of_equals?(a.of.try(&.value), b.of.try(&.value), depth)
+      return false unless a.entries.size == b.entries.size &&
+                          of_equals?(a.of.try(&.key), b.of.try(&.key), depth) &&
+                          of_equals?(a.of.try(&.value), b.of.try(&.value), depth)
+      a.entries.size.times do |i|
+        e1, e2 = a.entries[i], b.entries[i]
+        return false unless value_equals?(e1.key, e2.key, depth + 1) && value_equals?(e1.value, e2.value, depth + 1)
+      end
+      true
     when {TypeNodeV, TypeNodeV}
       a.ref == b.ref
     when {NTupV, NTupV}
-      a.entries.size == b.entries.size &&
-        a.entries.zip(b.entries).all? { |e1, e2| e1.name == e2.name && value_equals?(e1.value, e2.value, depth + 1) }
+      return false unless a.entries.size == b.entries.size
+      a.entries.size.times do |i|
+        e1, e2 = a.entries[i], b.entries[i]
+        return false unless e1.name == e2.name && value_equals?(e1.value, e2.value, depth + 1)
+      end
+      true
     when {RangeV, RangeV}
       value_equals?(a.from, b.from, depth + 1) && value_equals?(a.to, b.to, depth + 1) && a.exclusive == b.exclusive
     else
@@ -837,7 +848,7 @@ module ClearLS::Macros
   # Deterministic content digest of a macro `Value`. Raises `Failed` on
   # cyclic or excessively deep containers (via `guard_container`).
   def self.value_digest(value : Value) : UInt64
-    StableHash.hash(String.build { |io| write_value_digest(value, io) })
+    StableHash.build { |io| write_value_digest(value, io) }
   end
 
   # Records the `Syntax::Tree#object_id` of every `NodeV` reachable from

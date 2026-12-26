@@ -12,6 +12,30 @@ describe ClearLS::StableHash do
       "q" * 1000                                => 0x53c289a550b16c0f_u64,
     }.each do |text, expected|
       ClearLS::StableHash.hash(text).should eq expected
+      ClearLS::StableHash.build { |io| io << text }.should eq expected
+    end
+  end
+
+  it "streams identically to hash across arbitrary chunk boundaries" do
+    samples = ["", "a", "abc", "x" * 31, "x" * 32, "x" * 33, "Nobody inspects the spammish repetition", "q" * 1000]
+    samples.each do |text|
+      expected = ClearLS::StableHash.hash(text)
+      {1, 3, 7, 16, 31, 32, 33, 64}.each do |chunk|
+        actual = ClearLS::StableHash.build do |io|
+          bytes = text.to_slice
+          i = 0
+          while i < bytes.size
+            n = Math.min(chunk, bytes.size - i)
+            if n == 1
+              io.write_byte(bytes[i])
+            else
+              io.write(bytes[i, n])
+            end
+            i += n
+          end
+        end
+        actual.should eq expected
+      end
     end
   end
 

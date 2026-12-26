@@ -442,15 +442,27 @@ module ClearLS::IDE
       when .namespace?
         h = item.header.not_nil!
         io << "abstract " if h.is_abstract
-        keyword = {Items::ItemKind::CStruct => "struct", Items::ItemKind::CUnion => "union"}[item.kind]? || item.kind.to_s.downcase
+        keyword = case item.kind
+                  when .c_struct? then "struct"
+                  when .c_union?  then "union"
+                  else                 item.kind.to_s.downcase
+                  end
         io << keyword << ' ' << full_name
-        io << '(' << h.type_params.join(", ") << ')' unless h.type_params.empty?
+        unless h.type_params.empty?
+          io << '('
+          h.type_params.join(io, ", ")
+          io << ')'
+        end
         io << " < " << h.superclass if h.superclass
         io << " : " << h.base_type if h.base_type
       when .alias?    then io << "alias " << full_name << " = " << item.detail
       when .type_def? then io << "type " << full_name << " = " << item.detail
-      when .constant? then io << full_name << (item.detail ? " = #{item.detail}" : "")
-      else                 io << full_name
+      when .constant?
+        io << full_name
+        if d = item.detail
+          io << " = " << d
+        end
+      else io << full_name
       end
       io << "\n```"
       if doc

@@ -120,7 +120,10 @@ module ClearLS::Items
       io << ", ..." if variadic
       io << ')'
       io << " : " << return_type if return_type
-      io << " forall " << free_vars.join(", ") unless free_vars.empty?
+      unless free_vars.empty?
+        io << " forall "
+        free_vars.join(io, ", ")
+      end
     end
   end
 
@@ -157,9 +160,13 @@ module ClearLS::Items
     builtin : Bool = false do # true when built-in hardcoded fast-path also emitted items for this call
     def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
       io << receiver << '\0' << name << '\0' << has_block << '\0' << pos_count << '\0'
-      io << named_keys.join(',') << '\0' << has_splat << '\0' << has_double_splat << '\0'
-      io << visibility << '\0' << doc << '\0' << annotations.join(',') << '\0'
-      io << conditions.join(',') << '\0' << order << '\0' << builtin << '\0'
+      named_keys.join(io, ',')
+      io << '\0' << has_splat << '\0' << has_double_splat << '\0'
+      io << visibility << '\0' << doc << '\0'
+      annotations.join(io, ',')
+      io << '\0'
+      conditions.join(io, ',')
+      io << '\0' << order << '\0' << builtin << '\0'
       io << text_hash << '\0' if include_text_hash
     end
   end
@@ -186,7 +193,10 @@ module ClearLS::Items
     order : UInt32 = 0_u32 do
     def fingerprint(io : IO, *, include_text_hash : Bool = true, include_order : Bool = true) : Nil
       io << kind << '\0' << visibility << '\0' << doc << '\0'
-      io << annotations.join(',') << '\0' << conditions.join(',') << '\0'
+      annotations.join(io, ',')
+      io << '\0'
+      conditions.join(io, ',')
+      io << '\0'
       io << order << '\0' if include_order
       io << text_hash << '\0' if include_text_hash
     end
@@ -398,10 +408,16 @@ module ClearLS::Items
     def fingerprint(io : IO, *, include_text_hash : Bool = true) : Nil
       io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0' << order << '\0'
       io << body_hash << '\0'
-      io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
+      io << doc << '\0'
+      annotations.join(io, ',')
+      io << '\0'
+      conditions.join(io, ',')
+      io << '\0'
       if h = header
-        io << h.path.join("::") << h.global << h.type_params.join(',') << h.splat_index
-        io << h.superclass << h.is_abstract << h.base_type
+        h.path.join(io, "::")
+        io << h.global
+        h.type_params.join(io, ',')
+        io << h.splat_index << h.superclass << h.is_abstract << h.base_type
       end
       signature.to_s(io)
       if s = signature
@@ -410,7 +426,8 @@ module ClearLS::Items
       io << '\0' << detail << '\0' << initializer? << '\0'
       @mixins.each do |m|
         io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0'
-        io << m.conditions.join(',') << '\0'
+        m.conditions.join(io, ',')
+        io << '\0'
       end
       io << '{'
       macro_calls.each(&.fingerprint(io, include_text_hash: include_text_hash))
@@ -429,10 +446,16 @@ module ClearLS::Items
     def declaration_fingerprint(io : IO, *, include_children : Bool = true) : Nil
       io << kind << '\0' << name << '\0' << visibility << '\0' << origin << '\0'
       io << body_hash << '\0'
-      io << doc << '\0' << annotations.join(',') << '\0' << conditions.join(',') << '\0'
+      io << doc << '\0'
+      annotations.join(io, ',')
+      io << '\0'
+      conditions.join(io, ',')
+      io << '\0'
       if h = header
-        io << h.path.join("::") << h.global << h.type_params.join(',') << h.splat_index
-        io << h.superclass << h.is_abstract << h.base_type
+        h.path.join(io, "::")
+        io << h.global
+        h.type_params.join(io, ',')
+        io << h.splat_index << h.superclass << h.is_abstract << h.base_type
       end
       signature.to_s(io)
       if s = signature
@@ -441,7 +464,8 @@ module ClearLS::Items
       io << '\0' << detail << '\0' << initializer? << '\0'
       @mixins.each do |m|
         io << (m.extend ? "extend " : "include ") << m.path << '\0'
-        io << m.conditions.join(',') << '\0'
+        m.conditions.join(io, ',')
+        io << '\0'
       end
       io << '<'
       inline_macros.each(&.fingerprint(io, include_text_hash: true, include_order: false))
@@ -522,10 +546,18 @@ module ClearLS::Items
     end
 
     private def compute_fingerprint(*, include_text_hash : Bool) : UInt64
-      digest = String.build do |io|
+      StableHash.build do |io|
         @items.each(&.fingerprint(io, include_text_hash: include_text_hash))
-        @requires.each { |r| io << "require " << r.path << '\0' << r.order << '\0' << r.conditions.join(',') << '\n' }
-        @mixins.each { |m| io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0' << m.conditions.join(',') << '\n' }
+        @requires.each do |r|
+          io << "require " << r.path << '\0' << r.order << '\0'
+          r.conditions.join(io, ',')
+          io << '\n'
+        end
+        @mixins.each do |m|
+          io << (m.extend ? "extend " : "include ") << m.path << '\0' << m.order << '\0'
+          m.conditions.join(io, ',')
+          io << '\n'
+        end
         @macro_calls.each do |mc|
           io << "macro_call "
           mc.fingerprint(io, include_text_hash: include_text_hash)
@@ -537,7 +569,6 @@ module ClearLS::Items
           io << '\n'
         end
       end
-      StableHash.hash(digest)
     end
   end
 end

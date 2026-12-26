@@ -8,7 +8,8 @@ module ClearLS::Semantics
   # overloads and reopenings, which are separate items.
   record DefId, file : FileId, path : Array(Int32) do
     def to_s(io : IO) : Nil
-      io << file.value << ':' << path.join('.')
+      io << file.value << ':'
+      path.join(io, '.')
     end
 
     # The item, if *tree* still has it.

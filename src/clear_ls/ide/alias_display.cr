@@ -130,7 +130,7 @@ module ClearLS::IDE
         io << ".class"
         used
       else
-        io << table.to_s(t)
+        table.to_s(t, io)
         false
       end
     end
