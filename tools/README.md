@@ -41,6 +41,7 @@ usage comment.
 | `dump_cst_all FILE` | CST including anonymous tokens and field names |
 | `refs_probe ROOT PREFIX` | call-resolution kinds over every body (what a reference index would contain), full-inference time, and name-filtered lookup cost (`NAMES=a,b`); `SHOW=Kind` samples |
 | `startup ROOT [RUNS]` | startup split: detect, `Index#load` (walk / parse rounds / require resolution / word sets / trim), DefMap build. `WORKERS=n` |
+| `grammar_bench [--stdlib\|--ext\|--repo\|PATH...] [--runs N] [--top N] [--edits N] [--json]` | `tree-sitter-crystal` metadata/table sizes, cold & warm throughput (raw C runtime vs `Syntax::Parser`), slowest files, and incremental 1-char edit latency |
 | `mem_profile [ROOT] [INFER_FILES] [VFS_FILES]` | isolated per-component memory attribution (OS RSS/footprint, Boehm GC heap/live, libc `uordblks`, live `Syntax::Tree` count) |
 | `type_marks ROOT FILE...` | clear-ls type of every `__t(expr)` marker, spelled like the compiler; used by `tools/probes/book_diff.py` |
 | `macro_sites ROOT < sites.jsonl` | macro evaluator expansion and inferred type of each macro call site; used by `macros/diff/run.py` |
