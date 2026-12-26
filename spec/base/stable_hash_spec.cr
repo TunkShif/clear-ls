@@ -1,7 +1,7 @@
 require "../spec_helper"
-require "../../src/clear_ls/base/stable_hash"
+require "../../src/opal/base/stable_hash"
 
-describe ClearLS::StableHash do
+describe Opal::StableHash do
   it "is XXH64 with seed 0 (vectors from xxhsum -H64)" do
     {
       ""                                        => 0xef46db3751d8e999_u64,
@@ -11,17 +11,17 @@ describe ClearLS::StableHash do
       "x" * 100                                 => 0x92f0de5a88a3c094_u64,
       "q" * 1000                                => 0x53c289a550b16c0f_u64,
     }.each do |text, expected|
-      ClearLS::StableHash.hash(text).should eq expected
-      ClearLS::StableHash.build { |io| io << text }.should eq expected
+      Opal::StableHash.hash(text).should eq expected
+      Opal::StableHash.build { |io| io << text }.should eq expected
     end
   end
 
   it "streams identically to hash across arbitrary chunk boundaries" do
     samples = ["", "a", "abc", "x" * 31, "x" * 32, "x" * 33, "Nobody inspects the spammish repetition", "q" * 1000]
     samples.each do |text|
-      expected = ClearLS::StableHash.hash(text)
+      expected = Opal::StableHash.hash(text)
       {1, 3, 7, 16, 31, 32, 33, 64}.each do |chunk|
-        actual = ClearLS::StableHash.build do |io|
+        actual = Opal::StableHash.build do |io|
           bytes = text.to_slice
           i = 0
           while i < bytes.size
@@ -42,9 +42,9 @@ describe ClearLS::StableHash do
   it "is the same in another process", tags: "slow" do
     # `require` doesn't take absolute paths: run the source itself.
     buf = IO::Memory.new
-    src = File.read(File.expand_path("../../src/clear_ls/base/stable_hash.cr", __DIR__))
-    src += %(\nprint ClearLS::StableHash.hash("hello"))
+    src = File.read(File.expand_path("../../src/opal/base/stable_hash.cr", __DIR__))
+    src += %(\nprint Opal::StableHash.hash("hello"))
     Process.run(ENV["CRYSTAL"]? || "crystal", ["eval", src], output: buf, error: STDERR).success?.should be_true
-    buf.to_s.should eq ClearLS::StableHash.hash("hello").to_s
+    buf.to_s.should eq Opal::StableHash.hash("hello").to_s
   end
 end

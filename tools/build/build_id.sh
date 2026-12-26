@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prints the build id baked into ClearLS::Cache::BUILD_ID at compile time:
+# Prints the build id baked into Opal::Cache::BUILD_ID at compile time:
 #   src-<digest of src/>+ts-<grammar commit>
 #
 # The digest covers the contents of every file under `src/` (committed or

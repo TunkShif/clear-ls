@@ -1,8 +1,8 @@
 require "../spec_helper"
 require "file_utils"
 
-include ClearLS
-include ClearLS::LSP
+include Opal
+include Opal::LSP
 
 class FeatureClient
   getter server : Server
@@ -21,7 +21,7 @@ class FeatureClient
   def initialize(files : Hash(String, String), stdlib : Hash(String, String)? = nil, compiler = {enabled: false}, workspace_caps = {} of String => String, references = {includePossible: false}, budgets = {} of String => Float64,
                  cache = {enabled: false}, root : String? = nil, warmup = {enabled: false}, crystal_version : String? = nil,
                  text_document_caps = {} of String => String, real_stdlib = false, folders : Array(String)? = nil)
-    @root = root || File.tempname("clear-ls-feat")
+    @root = root || File.tempname("opal-feat")
     files.each do |path, text|
       full = File.join(@root, path)
       Dir.mkdir_p(File.dirname(full))

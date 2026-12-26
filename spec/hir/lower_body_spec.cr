@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 private def body_of(src : String) : {HIR::Body, String}
   tree = Syntax::Parser.new.parse(src)

@@ -304,7 +304,7 @@ describe "setter and operator completion" do
   it "keeps method names when setterSnippets is off" do
     c = FeatureClient.new(files, PRELUDE_FILES)
     begin
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {setterSnippets: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {completion: {setterSnippets: false}}}})
       u = c.open("src/a.cr")
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 6, character: 8}})
       r["items"].as_a.find(&.["label"].==("name=")).not_nil!["textEdit"]?.should be_nil
@@ -568,7 +568,7 @@ describe "block completion of mixed-overload methods" do
     end
     c = FeatureClient.new(files, PRELUDE_FILES, text_document_caps: snippets)
     begin
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockSnippets: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {completion: {blockSnippets: false}}}})
       u = c.open("src/b.cr")
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 18, character: 2}})
       r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
@@ -677,7 +677,7 @@ describe "block completion of mixed-overload methods" do
       r["items"].as_a.find(&.["label"].==("wrap")).not_nil!["textEdit"]["newText"].as_s.should eq "wrap { $0 }"
 
       # `blockStyle = "do"`: zero-arg block has no trailing space after `do` and sets adjustIndentation.
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockStyle: "do"}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {completion: {blockStyle: "do"}}}})
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 42, character: 2}})
       div_do = r["items"].as_a.find(&.["label"].==("div { … }")).not_nil!
       div_do["textEdit"]["newText"].as_s.should eq "div do\n\t$0\nend"
@@ -687,7 +687,7 @@ describe "block completion of mixed-overload methods" do
       wrap_do["insertTextMode"].should eq 2
 
       # With `blockSnippets: false`, no companion item and full overload count (`+3`).
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockSnippets: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {completion: {blockSnippets: false}}}})
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 42, character: 2}})
       r["items"].as_a.none? { |i| i["label"].as_s.ends_with?("{ … }") }.should be_true
       r["items"].as_a.find(&.["label"].==("div")).not_nil!["detail"].as_s.should eq "div(**attributes) : Nil  (+3 overloads)"

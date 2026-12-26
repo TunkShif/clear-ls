@@ -40,7 +40,7 @@ describe "enum member predicates" do
       c.server.index.facts.methods.map(&.header).should contain "red?()"
       map = c.server.index.def_map
       sites = map[map.lookup_path("Color").not_nil!].members["red?"]
-      sites.map(&.item.origin).should eq [ClearLS::Items::Origin::Macro]
+      sites.map(&.item.origin).should eq [Opal::Items::Origin::Macro]
     end
   end
 end

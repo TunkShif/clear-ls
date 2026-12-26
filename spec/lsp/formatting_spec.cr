@@ -1,7 +1,7 @@
 require "../spec_helper"
 
-include ClearLS
-include ClearLS::LSP
+include Opal
+include Opal::LSP
 
 private def hunks(old, new)
   Server.line_hunks(old, new).map { |h| {h.old_start, h.old_count, h.new_text} }

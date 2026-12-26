@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 describe Syntax::Scan do
   it "skips strings, char literals, comments, percent literals, and regexes" do

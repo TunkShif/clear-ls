@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 private def locals(src : String) : {IDE::Locals, String}
   vfs = VFS.new

@@ -1,13 +1,13 @@
 require "option_parser"
-require "./clear_ls"
+require "./opal"
 
-module ClearLS::CLI
-  # A user error: printed as `clear-ls: message`, exit 2, no trace.
+module Opal::CLI
+  # A user error: printed as `opal: message`, exit 2, no trace.
   class UsageError < Exception
   end
 
   USAGE = <<-TEXT
-    Usage: clear-ls [command] [options]
+    Usage: opal [command] [options]
 
     Commands:
       lsp                 Run the language server on stdio (default)
@@ -28,15 +28,15 @@ module ClearLS::CLI
   def self.main(args : Array(String)) : Int32
     run(args)
   rescue ex : UsageError
-    STDERR.puts "clear-ls: #{ex.message}"
+    STDERR.puts "opal: #{ex.message}"
     2
   rescue ex : File::Error | IO::Error
-    STDERR.puts "clear-ls: #{ex.message}"
+    STDERR.puts "opal: #{ex.message}"
     ex.inspect_with_backtrace(STDERR) if debug?
     1
   rescue ex : OptionParser::Exception
-    STDERR.puts "clear-ls: #{ex.message}"
-    STDERR.puts "Run `clear-ls --help` for usage."
+    STDERR.puts "opal: #{ex.message}"
+    STDERR.puts "Run `opal --help` for usage."
     2
   end
 
@@ -159,7 +159,7 @@ module ClearLS::CLI
       print LSP::Settings.markdown
       0
     when "version"
-      puts "clear-ls #{VERSION} (#{Cache::BUILD_ID})"
+      puts "opal #{VERSION} (#{Cache::BUILD_ID})"
       puts "tree-sitter-crystal ABI #{Syntax::Grammar.abi_version}"
       0
     else
@@ -192,4 +192,4 @@ module ClearLS::CLI
   end
 end
 
-exit ClearLS::CLI.main(ARGV.dup)
+exit Opal::CLI.main(ARGV.dup)

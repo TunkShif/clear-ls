@@ -89,7 +89,7 @@ describe "alias names in hints and hover" do
       md = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/a.cr", "a = find")})["contents"]["value"].as_s
       md.should contain "a : Names?"
       md.should contain "= `Array(String)?`"
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {aliases: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {aliases: false}}}})
       md = c.request("textDocument/hover", {textDocument: {uri: u}, position: c.pos("src/a.cr", "a = find")})["contents"]["value"].as_s
       md.should contain "a : Array(String)?"
       hints = c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 30, character: 0}}})

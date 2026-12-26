@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 # Scope at the word before `‸` in *src* (the marker is removed).
 private def site(src : String) : IDE::StatementSite::Scope?

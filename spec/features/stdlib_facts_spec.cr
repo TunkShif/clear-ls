@@ -41,9 +41,9 @@ private def with_facts(&)
   with_client(APP, PRELUDE_FILES.merge({"generated.cr" => GENERATED})) do |c|
     file = File.join(c.root, ".stdlib", "generated.cr")
     fact = ->(owner : String, line : Int32, header : String) do
-      ClearLS::Compiler::Exporter::MethodFact.new(owner, false, "public", file, line, 3, header)
+      Opal::Compiler::Exporter::MethodFact.new(owner, false, "public", file, line, 3, header)
     end
-    c.server.index.stdlib_facts = ClearLS::Workspace::CompilerFacts.new([
+    c.server.index.stdlib_facts = Opal::Workspace::CompilerFacts.new([
       # As the compiler prints `primitives.cr`'s operators.
       fact.call("Int32", 2, "-(other : Int32) : self"),
       fact.call("Int32", 2, "-(other : Int64) : self"),

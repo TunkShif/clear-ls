@@ -2,7 +2,7 @@ require "../spec_helper"
 require "../support/feature_client"
 require "../support/prelude"
 
-include ClearLS::LSP
+include Opal::LSP
 
 describe Settings do
   it "has defaults, applies nested objects and reports changes" do
@@ -38,7 +38,7 @@ describe Settings do
 
   it "keeps docs/settings.md current" do
     path = File.expand_path("../../docs/settings.md", __DIR__)
-    File.read(path).should eq(Settings.markdown), "docs/settings.md is stale: run `bin/clear-ls settings-doc > docs/settings.md`"
+    File.read(path).should eq(Settings.markdown), "docs/settings.md is stale: run `bin/opal settings-doc > docs/settings.md`"
   end
 
   it "escapes pipes in table cells (also inside code spans)" do
@@ -52,7 +52,7 @@ describe Settings do
   it "applies workspace/didChangeConfiguration" do
     c = FeatureClient.new({"src/a.cr" => "x = 1\n"}, references: {includePossible: false})
     begin
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {references: {includePossible: true}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {references: {includePossible: true}}}})
       c.server.settings.bool("references.includePossible").should be_true
       # Clients that send the section unwrapped.
       c.notify("workspace/didChangeConfiguration", {settings: {references: {includePossible: false}}})
@@ -72,12 +72,12 @@ describe "inlay hint settings" do
       u = c.open("src/a.cr")
       hints = -> { c.request("textDocument/inlayHint", {textDocument: {uri: u}, range: {start: {line: 0, character: 0}, end: {line: 9, character: 0}}}).as_a.map(&.["label"].as_s) }
       hints.call.sort.should eq [" : Int32", " : Nil", ": Int32", ": String"]
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {returnTypes: false, blockParams: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {returnTypes: false, blockParams: false}}}})
       hints.call.should eq [": Int32"]
       c.server_messages("workspace/inlayHint/refresh").size.should eq 1
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {maxTypeLength: 10}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {maxTypeLength: 10}}}})
       c.server_messages("workspace/inlayHint/refresh").size.should eq 2
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {enabled: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {enabled: false}}}})
       hints.call.should be_empty
     ensure
       c.cleanup
@@ -113,7 +113,7 @@ describe "macro expansion budgets" do
       c.server.primary_index.def_map.stats.capped?.should be_true
       c.notifications("window/showMessage").size.should eq 1
 
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {budgets: {maxExpansions: 0}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {budgets: {maxExpansions: 0}}}})
       rebuilt = c.server.primary_index.def_map
       rebuilt.stats.capped?.should be_false
       rebuilt.lookup_path("A").should_not be_nil

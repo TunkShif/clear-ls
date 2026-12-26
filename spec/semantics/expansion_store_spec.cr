@@ -1,8 +1,8 @@
 require "../spec_helper"
-require "../../src/clear_ls/semantics/decl_host"
+require "../../src/opal/semantics/decl_host"
 
-include ClearLS
-include ClearLS::Semantics
+include Opal
+include Opal::Semantics
 
 private def store_site(file : FileId, name : String = "m") : Site
   item = Items::Item.new(Items::ItemKind::Macro, name, TextRange.new(0_u32, 1_u32), TextRange.new(0_u32, 1_u32))

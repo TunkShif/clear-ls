@@ -1,8 +1,8 @@
 require "../spec_helper"
-require "../../src/clear_ls/semantics/decl_host"
+require "../../src/opal/semantics/decl_host"
 
-include ClearLS
-include ClearLS::Semantics
+include Opal
+include Opal::Semantics
 
 private def build_type_expr_map(src : String) : DefMap
   map = DefMap.new

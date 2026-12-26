@@ -1,8 +1,8 @@
 require "../spec_helper"
 require "file_utils"
 
-include ClearLS
-include ClearLS::LSP
+include Opal
+include Opal::LSP
 
 private class ProgressClient
   getter server : Server
@@ -68,7 +68,7 @@ private class ProgressClient
 end
 
 private def with_temp_project(files : Hash(String, String), &)
-  dir = File.tempname("clear-ls-progress")
+  dir = File.tempname("opal-progress")
   FileUtils.mkdir_p(dir)
   begin
     files.each do |rel, content|
@@ -117,12 +117,12 @@ describe "LSP work-done progress" do
     end
   end
 
-  it "reuses client-provided workDoneToken on clearLs/clearCache without sending create" do
+  it "reuses client-provided workDoneToken on opal/clearCache without sending create" do
     with_temp_project({"src/app.cr" => "class App\nend\n"}) do |dir|
       c = ProgressClient.new(dir)
       c.init(work_done_progress: false)
 
-      res = c.request("clearLs/clearCache", {workDoneToken: "client-tok-1"})
+      res = c.request("opal/clearCache", {workDoneToken: "client-tok-1"})
       res["result"]["cleared"].as_bool.should be_true
 
       c.create_requests.should be_empty

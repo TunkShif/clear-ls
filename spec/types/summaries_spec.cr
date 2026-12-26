@@ -1,7 +1,7 @@
 require "../spec_helper"
 require "file_utils"
 
-include ClearLS
+include Opal
 
 require "../support/prelude"
 
@@ -306,7 +306,7 @@ private def local_types(typing, state, off : UInt32) : Hash(String, String)
 end
 
 private def with_summaries_index(files : Hash(String, String), &)
-  root = File.tempname("clear-ls-sum")
+  root = File.tempname("opal-sum")
   all_files = {
     "shard.yml"      => "name: sum\ntargets:\n  sum:\n    main: src/main.cr\n",
     "src/prelude.cr" => PRELUDE,

@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 # Helpers shared by the macros specs. `macro_src` is any source containing the
 # macro definition (inline defs for unit specs, stdlib excerpts for goldens);

@@ -1,6 +1,6 @@
 require "../support/feature_client"
 
-describe "clearLs/memoryStats" do
+describe "opal/memoryStats" do
   it "reports OS, GC, libc, VFS, body cache, index, and typing attribution" do
     c = FeatureClient.new({
       "shard.yml"   => "name: demo\nversion: 0.1.0\n",
@@ -14,7 +14,7 @@ describe "clearLs/memoryStats" do
         range:        {start: {line: 0, character: 0}, end: {line: 4, character: 0}},
       })
 
-      r = c.request("clearLs/memoryStats", {} of String => String)
+      r = c.request("opal/memoryStats", {} of String => String)
       r["gc"]["heap_size"].as_i64.should be > 0
       r["gc"]["live_bytes"].as_i64.should be >= 0
       r["trees_live"].as_i64.should be >= 1
@@ -41,35 +41,35 @@ describe "clearLs/memoryStats" do
         range:        {start: {line: 0, character: 0}, end: {line: 4, character: 0}},
       })
 
-      after_edit = c.request("clearLs/memoryStats", {} of String => String)
+      after_edit = c.request("opal/memoryStats", {} of String => String)
       after_edit["typings"]["entries"][0]["results_stale"].as_i.should eq 0
       after_edit["typings"]["entries"][0]["results_total"].as_i.should be >= 1
 
       # Closing drops the overlay without pinning the closed file in VFS#@disk,
       # and reverts any unsaved edits back to disk in the index.
       c.notify("textDocument/didClose", {textDocument: {uri: u}})
-      after_close = c.request("clearLs/memoryStats", {} of String => String)
+      after_close = c.request("opal/memoryStats", {} of String => String)
       after_close["vfs"]["open_overlays"].as_i.should eq 0
       after_close["vfs"]["disk_loaded"].as_i.should eq 0
       after_close["vfs"]["disk_cache"].as_i.should eq 0
 
       # Explicit gc + trim reports stage snapshots.
-      staged = c.request("clearLs/memoryStats", {gc: true, trim: true})
+      staged = c.request("opal/memoryStats", {gc: true, trim: true})
       stages = staged["stages"]
       stages["before"]["gc"]["heap_size"].as_i64.should be > 0
       stages["after_gc"]["gc"]["gc_no"].as_i64.should be >= stages["before"]["gc"]["gc_no"].as_i64
       stages["after_trim"]["trees_live"].as_i64.should be >= 0
 
       # Per-method timing and capturing_names rebuild counter.
-      perf = c.request("clearLs/perfStats", {} of String => String)
+      perf = c.request("opal/perfStats", {} of String => String)
       perf["methods"]["textDocument/inlayHint"]["count"].as_i64.should eq 2
       perf["methods"]["textDocument/inlayHint"]["max_ms"].as_f.should be >= 0.0
       perf["capturing_names_rebuilds"].as_i64.should be >= 0
       perf["indexes"].as_a.size.should eq 1
 
       # Reset clears accumulated method counters.
-      c.request("clearLs/perfStats", {reset: true})
-      after_reset = c.request("clearLs/perfStats", {} of String => String)
+      c.request("opal/perfStats", {reset: true})
+      after_reset = c.request("opal/perfStats", {} of String => String)
       after_reset["methods"].as_h.empty?.should be_true
     ensure
       c.cleanup
@@ -151,7 +151,7 @@ describe "clearLs/memoryStats" do
   end
 
   it "reuses complete CallFacts in References without loading closed files into VFS" do
-    dir = File.tempname("clear_ls_refs_fastpath")
+    dir = File.tempname("opal_refs_fastpath")
     Dir.mkdir_p(File.join(dir, "src"))
     begin
       File.write(File.join(dir, "shard.yml"), "name: demo\nversion: 0.1.0\ntargets:\n  demo:\n    main: src/a.cr\n")

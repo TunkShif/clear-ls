@@ -1,9 +1,9 @@
 require "../spec_helper"
 require "file_utils"
-require "../../src/clear_ls/semantics/def_map_builder"
+require "../../src/opal/semantics/def_map_builder"
 
-include ClearLS
-include ClearLS::Semantics
+include Opal
+include Opal::Semantics
 
 private def cache_key(n : Int32) : ExpansionCache::Key
   ExpansionCache::Key.new(
@@ -91,7 +91,7 @@ private def build_in_memory(
 end
 
 private def with_temp_project(files : Hash(String, String), &)
-  root = File.tempname("clear-ls-dmb")
+  root = File.tempname("opal-dmb")
   files.each do |path, text|
     full = File.join(root, path)
     Dir.mkdir_p(File.dirname(full))

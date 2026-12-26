@@ -1,7 +1,7 @@
 require "../spec_helper"
 
-include ClearLS
-include ClearLS::Semantics
+include Opal
+include Opal::Semantics
 
 private def build(files : Hash(String, String), flags = Set{"linux", "unix"}) : DefMap
   map = DefMap.new(flags)

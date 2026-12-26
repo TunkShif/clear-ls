@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 require "../support/feature_client"
 require "../support/prelude"

@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 # `Cooperative` lets background work (warm-up) give the LSP thread back by
 # aborting a body that outlives its slice. The abort must not leak state:
@@ -18,7 +18,7 @@ private def coop_summaries : Types::Summaries
   Types::Summaries.new(Types::TypeTable.new(Semantics::DefMap.new))
 end
 
-describe ClearLS::Cooperative do
+describe Opal::Cooperative do
   it "raises from a checkpoint once the budget is spent" do
     Cooperative.arm(0.seconds, interval: 1) { false }
     expect_raises(Cooperative::Abort) { Cooperative.checkpoint }

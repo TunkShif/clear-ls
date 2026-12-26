@@ -1,6 +1,6 @@
 require "./support"
 
-include ClearLS
+include Opal
 
 private def byte_range_of(haystack : String, needle : String) : TextRange
   idx = haystack.byte_index(needle) || raise "needle #{needle.inspect} not found in #{haystack.inspect}"

@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 private def cfg_of(src : String) : {Flow::CFG, HIR::Body, String}
   tree = Syntax::Parser.new.parse(src)

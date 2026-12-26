@@ -1,7 +1,7 @@
 require "../spec_helper"
 require "../support/prelude"
 
-include ClearLS
+include Opal
 
 # Resolves every call `io.gets(...)` / `o.m(...)` in def `m` and reports
 # the viable overloads as signatures.

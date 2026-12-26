@@ -17,11 +17,11 @@ private module ExpansionCacheSpecHelper
     stdlib : String,
     cache_dir : String,
     *,
-    vfs : ClearLS::VFS = ClearLS::VFS.new,
+    vfs : Opal::VFS = Opal::VFS.new,
     crystal_version : String = "1.15.0",
     extra_flags : Array(String) = [] of String,
-  ) : {ClearLS::Workspace::Index, ClearLS::VFS}
-    project = ClearLS::Workspace::Project.new(
+  ) : {Opal::Workspace::Index, Opal::VFS}
+    project = Opal::Workspace::Project.new(
       root,
       ["lib", stdlib],
       stdlib,
@@ -29,8 +29,8 @@ private module ExpansionCacheSpecHelper
       "x86_64-unknown-linux-gnu",
     )
     extra_flags.each { |f| project.flags << f }
-    idx = ClearLS::Workspace::Index.new(project, vfs)
-    idx.store = ClearLS::Cache::Store.new(cache_dir, stdlib, crystal_version, root)
+    idx = Opal::Workspace::Index.new(project, vfs)
+    idx.store = Opal::Cache::Store.new(cache_dir, stdlib, crystal_version, root)
     idx.load(workers: 1)
     {idx, vfs}
   end
@@ -44,7 +44,7 @@ end
 
 describe "Persistent expansion cache" do
   it "round-trips pure and FlagRead/VersionRead expansions with SpanMap, VIRTUAL_FILE_ID, raw_tree, and skipped_file" do
-    base = File.tempname("clear-ls-exp-rt")
+    base = File.tempname("opal-exp-rt")
     stdlib = File.join(base, "stdlib")
     project_root = File.join(base, "app")
     cache_dir = File.join(base, "cache")
@@ -59,33 +59,33 @@ describe "Persistent expansion cache" do
       "src/main.cr" => "class App; end\n",
     })
 
-    store1 = ClearLS::Cache::Store.new(cache_dir, stdlib, "1.15.0", project_root)
-    tree = ClearLS::Items::Lower.lower(ClearLS::Syntax::Parser.new.parse("def foo : Int32\n  1\nend"))
+    store1 = Opal::Cache::Store.new(cache_dir, stdlib, "1.15.0", project_root)
+    tree = Opal::Items::Lower.lower(Opal::Syntax::Parser.new.parse("def foo : Int32\n  1\nend"))
     macros_path = File.join(stdlib, "macros.cr")
     body_path = File.join(stdlib, "body.cr")
 
     recorded = store1.record_expansion(
       macro_path: macros_path,
-      macro_range: ClearLS::TextRange.new(0_u32, 40_u32),
+      macro_range: Opal::TextRange.new(0_u32, 40_u32),
       macro_fingerprint: 0xABCD_u64,
       call_path: body_path,
-      call_range: ClearLS::TextRange.new(15_u32, 23_u32),
+      call_range: Opal::TextRange.new(15_u32, 23_u32),
       call_text_hash: 0x1234_u64,
       scope_full_name: "Sample",
-      owner_kind: ClearLS::Items::ItemKind::Class.value.to_u8,
+      owner_kind: Opal::Items::ItemKind::Class.value.to_u8,
       text: "def foo : Int32\n  1\nend",
       span_map_call_path: body_path,
-      span_map_call_range: ClearLS::TextRange.new(15_u32, 23_u32),
+      span_map_call_range: Opal::TextRange.new(15_u32, 23_u32),
       span_map_segments: [
-        ClearLS::Cache::PersistedSpanSegment.new(0_u32, 4_u32, macros_path, 16_u32, 20_u32, ClearLS::Macros::SpanKind::MacroDef, false),
-        ClearLS::Cache::PersistedSpanSegment.new(4_u32, 7_u32, body_path, 20_u32, 23_u32, ClearLS::Macros::SpanKind::Exact, true),
-        ClearLS::Cache::PersistedSpanSegment.new(7_u32, 23_u32, nil, 0_u32, 16_u32, ClearLS::Macros::SpanKind::CallSite, false),
+        Opal::Cache::PersistedSpanSegment.new(0_u32, 4_u32, macros_path, 16_u32, 20_u32, Opal::Macros::SpanKind::MacroDef, false),
+        Opal::Cache::PersistedSpanSegment.new(4_u32, 7_u32, body_path, 20_u32, 23_u32, Opal::Macros::SpanKind::Exact, true),
+        Opal::Cache::PersistedSpanSegment.new(7_u32, 23_u32, nil, 0_u32, 16_u32, Opal::Macros::SpanKind::CallSite, false),
       ],
       raw_fingerprint: tree.fingerprint,
       skipped_file: true,
       reads: [
-        ClearLS::Cache::PersistedRead.flag("linux", true),
-        ClearLS::Cache::PersistedRead.version("1.15.0"),
+        Opal::Cache::PersistedRead.flag("linux", true),
+        Opal::Cache::PersistedRead.version("1.15.0"),
       ],
       raw_tree: tree,
     )
@@ -93,16 +93,16 @@ describe "Persistent expansion cache" do
     store1.flush_expansions
 
     # Read back through a fresh Store instance (cold load from disk).
-    store2 = ClearLS::Cache::Store.new(cache_dir, stdlib, "1.15.0", project_root)
+    store2 = Opal::Cache::Store.new(cache_dir, stdlib, "1.15.0", project_root)
     found = store2.lookup_expansions(
       macros_path,
-      ClearLS::TextRange.new(0_u32, 40_u32),
+      Opal::TextRange.new(0_u32, 40_u32),
       0xABCD_u64,
       body_path,
-      ClearLS::TextRange.new(15_u32, 23_u32),
+      Opal::TextRange.new(15_u32, 23_u32),
       0x1234_u64,
       "Sample",
-      ClearLS::Items::ItemKind::Class.value.to_u8,
+      Opal::Items::ItemKind::Class.value.to_u8,
     )
     found.should_not be_nil
     prefix, variants = found.not_nil!
@@ -113,39 +113,39 @@ describe "Persistent expansion cache" do
     entry.span_map.call_path.should eq "body.cr"
     entry.span_map.segments.size.should eq 3
     entry.span_map.segments[0].path.should eq "macros.cr"
-    entry.span_map.segments[0].kind.should eq ClearLS::Macros::SpanKind::MacroDef
+    entry.span_map.segments[0].kind.should eq Opal::Macros::SpanKind::MacroDef
     entry.span_map.segments[1].path.should eq "body.cr"
-    entry.span_map.segments[1].kind.should eq ClearLS::Macros::SpanKind::Exact
+    entry.span_map.segments[1].kind.should eq Opal::Macros::SpanKind::Exact
     entry.span_map.segments[1].from_yield.should be_true
     entry.span_map.segments[2].path.should be_nil # VIRTUAL_FILE_ID sentinel
-    entry.span_map.segments[2].kind.should eq ClearLS::Macros::SpanKind::CallSite
+    entry.span_map.segments[2].kind.should eq Opal::Macros::SpanKind::CallSite
     entry.raw_fingerprint.should eq tree.fingerprint
     entry.skipped_file.should be_true
     entry.reads.should eq [
-      ClearLS::Cache::PersistedRead.flag("linux", true),
-      ClearLS::Cache::PersistedRead.version("1.15.0"),
+      Opal::Cache::PersistedRead.flag("linux", true),
+      Opal::Cache::PersistedRead.version("1.15.0"),
     ]
     entry.raw_tree.not_nil!.fingerprint.should eq tree.fingerprint
 
     # Rejects an entry whose SpanSegment points outside the pack root.
     outside_ok = store2.record_expansion(
       macro_path: macros_path,
-      macro_range: ClearLS::TextRange.new(0_u32, 40_u32),
+      macro_range: Opal::TextRange.new(0_u32, 40_u32),
       macro_fingerprint: 0xABCD_u64,
       call_path: body_path,
-      call_range: ClearLS::TextRange.new(1_u32, 2_u32),
+      call_range: Opal::TextRange.new(1_u32, 2_u32),
       call_text_hash: 0x9999_u64,
       scope_full_name: "Sample",
-      owner_kind: ClearLS::Items::ItemKind::Class.value.to_u8,
+      owner_kind: Opal::Items::ItemKind::Class.value.to_u8,
       text: "def bar; end",
       span_map_call_path: body_path,
-      span_map_call_range: ClearLS::TextRange.new(1_u32, 2_u32),
+      span_map_call_range: Opal::TextRange.new(1_u32, 2_u32),
       span_map_segments: [
-        ClearLS::Cache::PersistedSpanSegment.new(0_u32, 5_u32, File.join(project_root, "src/main.cr"), 0_u32, 5_u32, ClearLS::Macros::SpanKind::Exact, false),
+        Opal::Cache::PersistedSpanSegment.new(0_u32, 5_u32, File.join(project_root, "src/main.cr"), 0_u32, 5_u32, Opal::Macros::SpanKind::Exact, false),
       ],
       raw_fingerprint: 1_u64,
       skipped_file: false,
-      reads: [] of ClearLS::Cache::PersistedRead,
+      reads: [] of Opal::Cache::PersistedRead,
       raw_tree: nil,
     )
     outside_ok.should be_false
@@ -154,23 +154,23 @@ describe "Persistent expansion cache" do
     packs = ExpansionCacheSpecHelper.expansion_packs(cache_dir)
     packs.size.should eq 1
     File.write(packs[0], "corrupted pack bytes")
-    store3 = ClearLS::Cache::Store.new(cache_dir, stdlib, "1.15.0", project_root)
+    store3 = Opal::Cache::Store.new(cache_dir, stdlib, "1.15.0", project_root)
     store3.lookup_expansions(
       macros_path,
-      ClearLS::TextRange.new(0_u32, 40_u32),
+      Opal::TextRange.new(0_u32, 40_u32),
       0xABCD_u64,
       body_path,
-      ClearLS::TextRange.new(15_u32, 23_u32),
+      Opal::TextRange.new(15_u32, 23_u32),
       0x1234_u64,
       "Sample",
-      ClearLS::Items::ItemKind::Class.value.to_u8,
+      Opal::Items::ItemKind::Class.value.to_u8,
     ).should be_nil
   ensure
     FileUtils.rm_rf(base) if base
   end
 
   it "remaps FileIds across processes with reversed VFS interning order and loads def bodies via IDE::Typing#def_node" do
-    base = File.tempname("clear-ls-exp-remap")
+    base = File.tempname("opal-exp-remap")
     stdlib = File.join(base, "stdlib")
     project_root = File.join(base, "app")
     cache_dir = File.join(base, "cache")
@@ -221,9 +221,9 @@ describe "Persistent expansion cache" do
     path_c = File.join(project_root, "src/c.cr")
 
     # Process #1: intern A, then B -> FileIds 0, 1
-    vfs1 = ClearLS::VFS.new
-    id_a1 = vfs1.id_for(ClearLS::VFS.uri_for(path_a))
-    id_b1 = vfs1.id_for(ClearLS::VFS.uri_for(path_b))
+    vfs1 = Opal::VFS.new
+    id_a1 = vfs1.id_for(Opal::VFS.uri_for(path_a))
+    id_b1 = vfs1.id_for(Opal::VFS.uri_for(path_b))
     id_a1.value.should eq 0_u32
     id_b1.value.should eq 1_u32
 
@@ -235,10 +235,10 @@ describe "Persistent expansion cache" do
     idx1.expansion_cache.misses.should be >= 3 # make_pair, included hook, {% for %}
 
     # Process #2: brand-new VFS with REVERSE interning order (C, then B, then A)
-    vfs2 = ClearLS::VFS.new
-    id_c2 = vfs2.id_for(ClearLS::VFS.uri_for(path_c))
-    id_b2 = vfs2.id_for(ClearLS::VFS.uri_for(path_b))
-    id_a2 = vfs2.id_for(ClearLS::VFS.uri_for(path_a))
+    vfs2 = Opal::VFS.new
+    id_c2 = vfs2.id_for(Opal::VFS.uri_for(path_c))
+    id_b2 = vfs2.id_for(Opal::VFS.uri_for(path_b))
+    id_a2 = vfs2.id_for(Opal::VFS.uri_for(path_a))
     id_c2.value.should eq 0_u32
     id_b2.value.should eq 1_u32
     id_a2.value.should eq 2_u32
@@ -261,7 +261,7 @@ describe "Persistent expansion cache" do
     synth_site.item.origin.macro?.should be_true
     synth_site.item.expansion.should_not be_nil
 
-    typing2 = ClearLS::IDE::Typing.new(map2, vfs2)
+    typing2 = Opal::IDE::Typing.new(map2, vfs2)
     synth_node = typing2.def_node(synth_site)
     synth_node.should_not be_nil
     synth_node.not_nil!.text.should contain("def alpha_synth : Int32")
@@ -300,7 +300,7 @@ describe "Persistent expansion cache" do
   end
 
   it "validates FlagRead and VersionRead variants on lookup and supports multi-flag projects" do
-    base = File.tempname("clear-ls-exp-flags")
+    base = File.tempname("opal-exp-flags")
     stdlib = File.join(base, "stdlib")
     project_root = File.join(base, "app")
     cache_dir = File.join(base, "cache")
@@ -419,7 +419,7 @@ describe "Persistent expansion cache" do
   end
 
   it "never persists PathRead, TypeMetaRead, failed, depth > 0, generated-macro, or workspace-local expansions" do
-    base = File.tempname("clear-ls-exp-excl")
+    base = File.tempname("opal-exp-excl")
     stdlib = File.join(base, "stdlib")
     project_root = File.join(base, "app")
     cache_dir = File.join(base, "cache")
@@ -495,7 +495,7 @@ describe "Persistent expansion cache" do
     # Inspect the persisted expansion pack directly!
     packs = ExpansionCacheSpecHelper.expansion_packs(cache_dir)
     packs.size.should eq 1
-    persisted = ClearLS::Cache::Pack.read_expansions(packs[0])
+    persisted = Opal::Cache::Pack.read_expansions(packs[0])
 
     # ONLY `outer_with_nested` (depth 0, pure, source macro, both files in stdlib) should be persisted!
     persisted.size.should eq 1

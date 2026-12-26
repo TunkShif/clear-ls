@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 describe IDE::HintFormat do
   it "leaves labels within max or when disabled untouched" do
@@ -16,7 +16,7 @@ describe IDE::HintFormat do
     IDE::HintFormat.cap("Int32 | String | Float64", 13).should eq "Int32 | ..."
 
     # Unions whose first member collapses structurally keep the union marker.
-    u = "Tuple(ClearLS::Semantics::Site, ClearLS::Semantics::TypeId) | ClearLS::Semantics::Foo"
+    u = "Tuple(Opal::Semantics::Site, Opal::Semantics::TypeId) | Opal::Semantics::Foo"
     IDE::HintFormat.cap(u, 30).should eq "Tuple(...) | ..."
   end
 
@@ -63,22 +63,22 @@ describe IDE::HintFormat do
   end
 
   it "caps Tuple, Proc, and multi-arg generic types at member boundaries" do
-    IDE::HintFormat.cap("Tuple(ClearLS::Types::TyId, String)?", 30)
-      .should eq "Tuple(ClearLS::Types::TyId, ...)?"
+    IDE::HintFormat.cap("Tuple(Opal::Types::TyId, String)?", 30)
+      .should eq "Tuple(Opal::Types::TyId, ...)?"
     IDE::HintFormat.cap("Tuple(VeryLongFirst | VeryLongSecond, Int32, String)", 30)
       .should eq "Tuple(...)"
-    IDE::HintFormat.cap("Proc(Int32, Int32, (Array(String | ClearLS::Syntax::Node) | Nil))", 30)
+    IDE::HintFormat.cap("Proc(Int32, Int32, (Array(String | Opal::Syntax::Node) | Nil))", 30)
       .should eq "Proc(Int32, Int32, ...)"
-    IDE::HintFormat.cap("Proc(ClearLS::Semantics::Key, ClearLS::Semantics::Entry, Nil)?", 30)
-      .should eq "Proc(ClearLS::Semantics::Key, ...)?"
-    IDE::HintFormat.cap("Hash(ClearLS::FileId, ClearLS::FileState)", 30)
-      .should eq "Hash(ClearLS::FileId, ...)"
-    IDE::HintFormat.cap("Hash(String, Hash(String, Array(ClearLS::Compiler::Problem)))", 30)
+    IDE::HintFormat.cap("Proc(Opal::Semantics::Key, Opal::Semantics::Entry, Nil)?", 30)
+      .should eq "Proc(Opal::Semantics::Key, ...)?"
+    IDE::HintFormat.cap("Hash(Opal::FileId, Opal::FileState)", 30)
+      .should eq "Hash(Opal::FileId, ...)"
+    IDE::HintFormat.cap("Hash(String, Hash(String, Array(Opal::Compiler::Problem)))", 30)
       .should eq "Hash(String, Hash(String, ...))"
   end
 
   it "preserves outer nilable and metaclass suffixes when there is no top-level union" do
-    IDE::HintFormat.cap("Array(String | ClearLS::Syntax::Node)?", 30)
+    IDE::HintFormat.cap("Array(String | Opal::Syntax::Node)?", 30)
       .should eq "Array(String | ...)?"
     IDE::HintFormat.cap("(Marten::Middleware::Session | Marten::Middleware::CSRF).class", 45)
       .should eq "(Marten::Middleware::Session | ...).class"
@@ -92,9 +92,9 @@ describe IDE::HintFormat do
 
   it "returns text unchanged when capping would not shorten it" do
     IDE::HintFormat.cap("Foo(A | B) | Bar | Baz", 16).should eq "Foo(A | B) | Bar | Baz"
-    IDE::HintFormat.cap("Array(ClearLS::IDE::SymbolInfo)", 30).should eq "Array(ClearLS::IDE::SymbolInfo)"
+    IDE::HintFormat.cap("Array(Opal::IDE::SymbolInfo)", 30).should eq "Array(Opal::IDE::SymbolInfo)"
     IDE::HintFormat.cap("NamedTuple(data: Array(UInt32))", 30).should eq "NamedTuple(data: Array(UInt32))"
-    IDE::HintFormat.cap("ClearLS::Types::CallResolution?", 30).should eq "ClearLS::Types::CallResolution?"
+    IDE::HintFormat.cap("Opal::Types::CallResolution?", 30).should eq "Opal::Types::CallResolution?"
   end
 
   it "handles very small max values and malformed types cleanly" do

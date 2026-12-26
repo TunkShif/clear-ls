@@ -92,7 +92,7 @@ def items_at(files : Hash(String, String), path : String, caps = SNIPPET_CAPS, s
   plain = files.transform_values(&.sub("‸", ""))
   c = FeatureClient.new(plain, text_document_caps: caps, real_stdlib: real_stdlib)
   begin
-    c.notify("workspace/didChangeConfiguration", {settings: {clearLs: settings}}) if settings
+    c.notify("workspace/didChangeConfiguration", {settings: {opal: settings}}) if settings
     c.completion_items(path, pos)
   ensure
     c.cleanup

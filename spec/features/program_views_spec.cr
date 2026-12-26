@@ -63,7 +63,7 @@ describe "workspace scope" do
   end
 
   it "finds the project above a client root inside it" do
-    with_project_root = File.tempname("clear-ls-scope")
+    with_project_root = File.tempname("opal-scope")
     Dir.mkdir_p(File.join(with_project_root, "src/sub"))
     File.write(File.join(with_project_root, "shard.yml"), "name: x\n")
     begin

@@ -3,7 +3,7 @@ require "../support/feature_client"
 require "file_utils"
 
 # Methods the compiler defines with no location: they are in neither
-# source nor facts, so each one must resolve through a clear-ls rule or be
+# source nor facts, so each one must resolve through a opal rule or be
 # a listed gap. A builtin added by a later Crystal fails the first check.
 private PROGRAM = <<-CR
   enum Color : UInt8
@@ -33,7 +33,7 @@ private PROGRAM = <<-CR
   end
   CR
 
-# Shape (owner-independent) => how clear-ls handles it.
+# Shape (owner-independent) => how opal handles it.
 private KNOWN = {
   "self.allocate()"          => "Infer: `allocate` on a metaclass is the instance",
   "self.new(value : <base>)" => "Infer: enum `new` from the base type",
@@ -41,16 +41,16 @@ private KNOWN = {
 }
 
 private def fileless_shapes : Set(String)
-  dir = File.tempname("clear-ls-builtins")
+  dir = File.tempname("opal-builtins")
   Dir.mkdir_p(dir)
-  File.write(File.join(dir, "program.cr"), PROGRAM + "\n" + ClearLS::Compiler::Exporter.source(nil, fileless: true))
+  File.write(File.join(dir, "program.cr"), PROGRAM + "\n" + Opal::Compiler::Exporter.source(nil, fileless: true))
   stdout = IO::Memory.new
   status = Process.run(ENV["CRYSTAL"]? || "crystal", ["build", "--no-codegen", "--no-color", "program.cr"], chdir: dir, output: stdout, error: Process::Redirect::Inherit)
   status.success?.should be_true
   shapes = Set(String).new
   stdout.to_s.each_line do |line|
     f = line.split('\t')
-    next unless f[0] == "clear-ls:M" && f.size >= 8
+    next unless f[0] == "opal:M" && f.size >= 8
     shapes << (f[2] == "true" ? "self." : "") + f[7..].join('\t').sub(/value : ::\w+/, "value : <base>")
   end
   shapes

@@ -1,7 +1,7 @@
 require "../spec_helper"
 
-include ClearLS
-include ClearLS::Syntax
+include Opal
+include Opal::Syntax
 
 private SAMPLE = <<-CR
   module Greeting

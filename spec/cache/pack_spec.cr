@@ -1,8 +1,8 @@
 require "../spec_helper"
 require "file_utils"
-require "../../src/clear_ls/cache/pack"
+require "../../src/opal/cache/pack"
 
-include ClearLS
+include Opal
 
 # Deep structural equality over every instance variable, so a field added
 # to an item record but forgotten in the codec fails here.
@@ -285,7 +285,7 @@ describe Cache do
   end
 
   it "writes atomically" do
-    dir = File.tempname("clear-ls-pack")
+    dir = File.tempname("opal-pack")
     path = File.join(dir, "p.pack")
     w = Cache::Writer.new(Cache::PackKind::Local, "k")
     w.write(path)
@@ -297,7 +297,7 @@ describe Cache do
   end
 
   it "round-trips persisted expansions including span kinds, virtual sentinel, reads, and raw trees" do
-    dir = File.tempname("clear-ls-exp-pack")
+    dir = File.tempname("opal-exp-pack")
     path = File.join(dir, "stdlib.expansions.pack")
     tree = lower("def gen(x : Int32) : String\n  x.to_s\nend")
     key1 = Cache::PersistedExpansionKey.new(

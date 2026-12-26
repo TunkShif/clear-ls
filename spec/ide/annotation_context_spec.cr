@@ -1,7 +1,7 @@
 require "../spec_helper"
 
-include ClearLS
-include ClearLS::LSP
+include Opal
+include Opal::LSP
 
 describe IDE::AnnotationContext do
   it "tells the name from the arguments" do

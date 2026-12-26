@@ -1,7 +1,7 @@
 require "../spec_helper"
 
-include ClearLS
-include ClearLS::Items
+include Opal
+include Opal::Items
 
 private def items_of(src : String) : ItemTree
   Lower.lower(Syntax::Parser.new.parse(src))

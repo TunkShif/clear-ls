@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 private def state_of(text : String) : FileState
   vfs = VFS.new

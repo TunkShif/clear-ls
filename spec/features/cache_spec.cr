@@ -17,8 +17,8 @@ private FILES = {
 }
 
 private def with_dirs(&)
-  root = File.tempname("clear-ls-p11")
-  cache = File.tempname("clear-ls-p11-cache")
+  root = File.tempname("opal-p11")
+  cache = File.tempname("opal-p11-cache")
   yield root, cache
 ensure
   FileUtils.rm_rf(root) if root
@@ -32,7 +32,7 @@ describe "persistent cache" do
         c.server.index.local.not_nil!.hits.should eq 0
         c.server.index.store.not_nil!.misses.should be > 0
       end
-      File.read(File.join(root, ".clear-ls/.gitignore")).should eq "*\n"
+      File.read(File.join(root, ".opal/.gitignore")).should eq "*\n"
       session(root, FILES, cache) do |c|
         idx = c.server.index
         idx.local.not_nil!.hits.should eq 2
@@ -63,7 +63,7 @@ describe "persistent cache" do
         c.server.index.def_map.lookup_path("Extra").should be_nil
         c.server.index.local.not_nil!.misses.should eq 0
       end
-      Cache::Pack.read(File.join(root, ".clear-ls/cache/items.pack")).files.keys.none?(&.ends_with?("extra.cr")).should be_true
+      Cache::Pack.read(File.join(root, ".opal/cache/items.pack")).files.keys.none?(&.ends_with?("extra.cr")).should be_true
     end
   end
 
@@ -71,7 +71,7 @@ describe "persistent cache" do
     with_dirs do |root, cache|
       symbols = ->(c : FeatureClient, q : String) { c.request("workspace/symbol", {query: q}).as_a.map(&.["name"].as_s) }
       session(root, FILES, cache) { |c| c.server.index.local.not_nil!.dir_misses.should eq 2 } # root, src
-      # The first session created `.clear-ls/` in the root after listing it.
+      # The first session created `.opal/` in the root after listing it.
       session(root, FILES, cache) do |c|
         local = c.server.index.local.not_nil!
         {local.dir_hits, local.dir_misses}.should eq({1, 1})
@@ -103,13 +103,13 @@ describe "persistent cache" do
   it "ignores a corrupt pack and a pack of another build" do
     with_dirs do |root, cache|
       session(root, FILES, cache) { }
-      pack = File.join(root, ".clear-ls/cache/items.pack")
+      pack = File.join(root, ".opal/cache/items.pack")
       File.write(pack, "junk")
       session(root, FILES, cache) do |c|
         c.server.index.local.not_nil!.hits.should eq 0
         c.server.index.def_map.lookup_path("Model").should_not be_nil
       end
-      # Rewritten; now pretend it came from another clear-ls version.
+      # Rewritten; now pretend it came from another opal version.
       bytes = File.read(pack).to_slice
       key = Cache.build_key.to_slice
       at = (0..bytes.size - key.size).find { |i| bytes[i, key.size] == key }.not_nil!
@@ -142,17 +142,17 @@ describe "persistent cache" do
       session(root, FILES, cache, enabled: false) do |c|
         c.server.index.local.should be_nil
       end
-      Dir.exists?(File.join(root, ".clear-ls")).should be_false
+      Dir.exists?(File.join(root, ".opal")).should be_false
       Dir.exists?(cache).should be_false
     end
   end
 
-  it "clearLs/clearCache drops both layers and re-indexes" do
+  it "opal/clearCache drops both layers and re-indexes" do
     with_dirs do |root, cache|
       session(root, FILES, cache) { }
       session(root, FILES, cache) do |c|
         c.server.index.local.not_nil!.hits.should eq 2
-        r = c.request("clearLs/clearCache")
+        r = c.request("opal/clearCache")
         r["cleared"].as_bool.should be_true
         c.server.index.local.not_nil!.hits.should eq 0
         c.server.index.store.not_nil!.hits.should eq 0

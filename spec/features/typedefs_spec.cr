@@ -47,9 +47,9 @@ private APP = {
   "src/gen.cr" => "# generated\n",
 }
 
-describe ClearLS::Semantics::DefMap do
+describe Opal::Semantics::DefMap do
   it "writes a typedef's target in Crystal form" do
-    t = ->(s : String) { ClearLS::Semantics::DefMap.typedef_target(s) }
+    t = ->(s : String) { Opal::Semantics::DefMap.typedef_target(s) }
     t.call("Int").should eq "Int"
     t.call("Void*").should eq "Pointer(Void)"
     t.call("Void**").should eq "Pointer(Pointer(Void))"
@@ -88,8 +88,8 @@ describe "lib typedefs" do
       c = FeatureClient.new(APP, real_stdlib: true)
       begin
         file = File.join(c.root, "src/gen.cr")
-        c.server.index.stdlib_facts = ClearLS::Workspace::CompilerFacts.new([
-          ClearLS::Compiler::Exporter::MethodFact.new(owner, false, "public", file, 1, 1, "zzz_gen() : Int32"),
+        c.server.index.stdlib_facts = Opal::Workspace::CompilerFacts.new([
+          Opal::Compiler::Exporter::MethodFact.new(owner, false, "public", file, 1, 1, "zzz_gen() : Int32"),
         ])
         u = c.open("src/app.cr")
         r = c.request("textDocument/completion", {textDocument: {uri: u}, position: c.pos("src/app.cr", "s.to_i64", 2)})

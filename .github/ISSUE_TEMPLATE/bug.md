@@ -1,6 +1,6 @@
 ---
 name: Bug
-about: Something clear-ls answers or does wrong
+about: Something opal answers or does wrong
 title: ""
 labels: bug
 ---
@@ -11,7 +11,7 @@ What goes wrong, in one or two sentences.
 
 ## Environment
 
-- clear-ls version or commit (`clear-ls version`)
+- opal version or commit (`opal version`)
 - Crystal version (`crystal --version`)
 - OS and architecture
 - Editor and LSP client (e.g. Neovim 0.12, built-in client)

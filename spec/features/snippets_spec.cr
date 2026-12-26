@@ -19,7 +19,7 @@ end
 
 # Compiles *src* with the `‸` line replaced by the item's text.
 private def compiles?(src : String, snippet : String) : {Bool, String}
-  path = File.tempname("clear-ls-case", ".cr")
+  path = File.tempname("opal-case", ".cr")
   File.write(path, src.sub(/^([ \t]*)[a-z]*‸$/m) { |m| $1 + fill(snippet, $1) })
   buf = IO::Memory.new
   ok = Process.run(ENV["CRYSTAL"]? || "crystal", ["build", "--no-codegen", path], output: buf, error: buf).success?
@@ -70,7 +70,7 @@ describe "block snippets" do
   it "uses do ... end with blockStyle, nothing without snippet support", tags: "slow" do
     c = FeatureClient.new(files, text_document_caps: snippets, real_stdlib: true)
     begin
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {completion: {blockStyle: "do"}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {completion: {blockStyle: "do"}}}})
       u = c.open("src/a.cr")
       r = c.request("textDocument/completion", {textDocument: {uri: u}, position: {line: 2, character: 5}})
       r["items"].as_a.find(&.["label"].==("map")).not_nil!["textEdit"]["newText"].should eq "map do |${1:x}|\n\t$0\nend"

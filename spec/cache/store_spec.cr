@@ -1,7 +1,7 @@
 require "../spec_helper"
 require "file_utils"
 
-include ClearLS
+include Opal
 
 private def write_files(root : String, files : Hash(String, String)) : Nil
   files.each do |path, text|
@@ -25,7 +25,7 @@ private SHARDS_INFO = <<-YAML
 # A fake stdlib, a project with one versioned shard and one path
 # dependency, and a cache directory, all under one temp dir.
 private def with_setup(&)
-  base = File.tempname("clear-ls-store")
+  base = File.tempname("opal-store")
   stdlib = File.join(base, "stdlib")
   write_files(stdlib, {"prelude.cr" => %(require "./object"), "object.cr" => "class Object\n  def same; end\nend"})
   {"a", "b"}.each do |name|

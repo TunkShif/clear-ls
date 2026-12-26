@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 private def lc(line, col)
   LineCol.new(line.to_u32, col.to_u32)
@@ -98,10 +98,10 @@ describe "LineIndex random round-trip" do
     alphabet = ['a', ' ', '\n', '\r', 'é', '中', '😀', '"']
     200.times do
       sample = String.build { |io| rng.rand(0..40).times { io << alphabet.sample(rng) } }
-      idx = ClearLS::LineIndex.new(sample)
+      idx = Opal::LineIndex.new(sample)
       offsets = [0_u32]
       sample.each_char { |c| offsets << offsets.last + c.bytesize }
-      ClearLS::PositionEncoding.each do |enc|
+      Opal::PositionEncoding.each do |enc|
         offsets.each { |off| idx.offset(idx.position(off, enc), enc).should eq off }
       end
     end

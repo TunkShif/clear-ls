@@ -1,6 +1,6 @@
 require "./support"
 
-include ClearLS
+include Opal
 
 private def m(body : String) : String
   "macro m()\n#{body}\nend"

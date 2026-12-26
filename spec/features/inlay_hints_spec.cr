@@ -290,7 +290,7 @@ describe "capping long inlay hint labels" do
       c.hover!("src/cap.cr", "u = make_union").should contain "u : VeryLongSecondComponent | VeryLongFirstComponent"
 
       # maxTypeLength = 0 disables capping.
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {maxTypeLength: 0}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {maxTypeLength: 0}}}})
       full = hints.call
       full.should contain({9, " : VeryLongSecondComponent | VeryLongFirstComponent"})
       full.should contain({18, " : Array(VeryLongSecondComponent | VeryLongFirstComponent)"})
@@ -359,7 +359,7 @@ describe "capping long inlay hint labels" do
       c.hover!("src/nt.cr", "feature_capabilities\n")
         .should contain "NamedTuple(documentSymbolProvider: Bool, workspaceSymbolProvider: Bool, foldingRangeProvider: Bool)"
 
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {maxTypeLength: 0}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {maxTypeLength: 0}}}})
       full = hints.call
       full.should contain({4, " : NamedTuple(documentSymbolProvider: Bool, workspaceSymbolProvider: Bool, foldingRangeProvider: Bool)"})
       full.should contain({12, " : NamedTuple(name: String, kind: Int32, detail: String)"})
@@ -394,7 +394,7 @@ describe "inlay hint body pre-filter" do
       })
       header_only.as_a.should be_empty
 
-      stats_before = c.request("clearLs/memoryStats")
+      stats_before = c.request("opal/memoryStats")
       results_before = stats_before["typings"]["entries"].as_a.sum(&.["results_total"].as_i)
       results_before.should eq 0
 
@@ -406,7 +406,7 @@ describe "inlay hint body pre-filter" do
       got = full.as_a.map { |h| {h["position"]["line"].as_i, h["label"].as_s} }
       got.should eq [{5, ": Int32"}]
 
-      stats_after = c.request("clearLs/memoryStats")
+      stats_after = c.request("opal/memoryStats")
       results_after = stats_after["typings"]["entries"].as_a.sum(&.["results_total"].as_i)
       results_after.should eq 1
     end
@@ -491,7 +491,7 @@ describe "shortening inlay hint namespaces" do
       c.hover!("src/ns.cr", "self.node", 5).should contain("→ `Parent::Node` (inferred)")
 
       # Disable inlayHints.shortenTypes dynamically.
-      c.notify("workspace/didChangeConfiguration", {settings: {clearLs: {inlayHints: {shortenTypes: false}}}})
+      c.notify("workspace/didChangeConfiguration", {settings: {opal: {inlayHints: {shortenTypes: false}}}})
       full = hints.call
       full.should contain({12, " : Parent::Node"})
       full.should contain({16, " : Parent::Other::Item"})

@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 require "../support/prelude"
 
@@ -1083,7 +1083,7 @@ describe "IDE::MacroTypeRef declaration-time constant accumulation" do
 
   it "preserves constant declaration file and line metadata in IDE::MacroTypeRef" do
     # #56: MacroTypeRef.stage_constant resolves __FILE__/__DIR__/__LINE__ at the constant site.
-    vfs = ClearLS::VFS.new
+    vfs = Opal::VFS.new
     pre = vfs.open("file:///prelude.cr", PRELUDE, 1_i64)
     defs = vfs.open("file:///proj/defs.cr", <<-CR, 1_i64)
       # line 1

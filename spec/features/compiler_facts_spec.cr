@@ -130,8 +130,8 @@ describe "compiler facts" do
       u = c.open("src/x.cr")
       c.wait_compiler
       ivars = c.server.index.facts.ivars
-      ivars.should contain ClearLS::Compiler::Exporter::IvarFact.new("Gen", "@items", "Array(T)")
-      ivars.should contain ClearLS::Compiler::Exporter::IvarFact.new("UsesGen", "@t", "Tuple(Int32, String)")
+      ivars.should contain Opal::Compiler::Exporter::IvarFact.new("Gen", "@items", "Array(T)")
+      ivars.should contain Opal::Compiler::Exporter::IvarFact.new("UsesGen", "@t", "Tuple(Int32, String)")
       # `@items : Array(T)` is bound per instance.
       s, t, r = hovers.call(c, u)
       s.should contain "Array(String)"
@@ -151,7 +151,7 @@ describe "compiler facts" do
       "shard.yml" => "name: x\ntargets:\n  x:\n    main: src/x.cr\n",
       "src/x.cr"  => "enum Color\n  Red\nend\n\nputs Color::Red.to_i8\n",
     }
-    cache_dir = File.tempname("clear-ls-cache")
+    cache_dir = File.tempname("opal-cache")
     session = ->(compiler : NamedTuple(enabled: Bool, debounceMs: Int32)) do
       FeatureClient.new(app, compiler: compiler, cache: {enabled: true, dir: cache_dir}, real_stdlib: true)
     end

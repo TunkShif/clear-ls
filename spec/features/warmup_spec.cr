@@ -44,7 +44,7 @@ describe "background warm-up" do
         raise "warm-up did not finish" if Time.instant > deadline
         sleep 20.milliseconds
       end
-      ms = c.request("clearLs/memoryStats", {} of String => String)
+      ms = c.request("opal/memoryStats", {} of String => String)
       ms["vfs"]["disk_cache"].as_i.should eq 0
       ms["indexes"][0]["view_stats"]["file"]?.should be_nil
     ensure

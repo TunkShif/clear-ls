@@ -1,6 +1,6 @@
 ---
 name: Feature
-about: A capability clear-ls does not have yet
+about: A capability opal does not have yet
 title: ""
 labels: enhancement
 ---
@@ -19,7 +19,7 @@ A snippet or scenario where the feature would apply:
 
 ## Proposed behaviour
 
-What clear-ls should do, from the editor's point of view.
+What opal should do, from the editor's point of view.
 
 ## Open questions
 

@@ -1,6 +1,6 @@
 require "./support"
 
-include ClearLS
+include Opal
 
 # Golden expansions for real stdlib T0 macros, generated once with
 # `crystal tool expand` (Crystal 1.22.2) and compared after collapsing

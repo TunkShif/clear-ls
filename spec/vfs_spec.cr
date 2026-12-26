@@ -1,13 +1,13 @@
 require "./spec_helper"
 
-include ClearLS
+include Opal
 
 private def lc(l, c)
   LineCol.new(l.to_u32, c.to_u32)
 end
 
 private def with_tmp(& : String ->)
-  dir = File.tempname("clear-ls-vfs")
+  dir = File.tempname("opal-vfs")
   Dir.mkdir_p(dir)
   yield dir
 ensure

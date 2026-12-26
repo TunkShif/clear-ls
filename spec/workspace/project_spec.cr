@@ -1,7 +1,7 @@
 require "../spec_helper"
 require "file_utils"
 
-include ClearLS
+include Opal
 
 # A fake `crystal` that takes *delay* seconds per command.
 private def fake_crystal(dir : String, delay : Float64) : String
@@ -20,7 +20,7 @@ end
 
 describe Workspace::Project do
   it "queries the compiler with both commands at once", tags: "slow" do
-    dir = File.tempname("clear-ls-project")
+    dir = File.tempname("opal-project")
     Dir.mkdir_p(dir)
     crystal = fake_crystal(dir, 0.3)
     # The first run of a new script can be slow (scanned by an endpoint
@@ -38,7 +38,7 @@ describe Workspace::Project do
   end
 
   it "falls back without a compiler" do
-    dir = File.tempname("clear-ls-project")
+    dir = File.tempname("opal-project")
     Dir.mkdir_p(dir)
     project = Workspace::Project.detect(dir, File.join(dir, "no-such-crystal"))
     project.crystal_path.should eq [File.join(dir, "lib")]
@@ -69,7 +69,7 @@ describe Workspace::Project do
   end
 
   it "adds the target's lib_c directory to the path once, from the first entry that has it" do
-    dir = File.tempname("clear-ls-project")
+    dir = File.tempname("opal-project")
     std = File.join(dir, "std")
     other = File.join(dir, "other")
     Dir.mkdir_p(File.join(std, "lib_c", "x86_64-linux-gnu", "c"))
@@ -85,7 +85,7 @@ describe Workspace::Project do
   end
 
   it "resolves entry points in precedence order (configured, shard targets, conventional src/<name>.cr, missing)" do
-    dir = File.tempname("clear-ls-entries")
+    dir = File.tempname("opal-entries")
     Dir.mkdir_p(File.join(dir, "src"))
     File.write(File.join(dir, "src", "my-lib.cr"), "")
     File.write(File.join(dir, "src", "other.cr"), "")

@@ -1,10 +1,10 @@
 require "../spec_helper"
 require "file_utils"
 
-include ClearLS
+include Opal
 
 private def with_facts_project(files : Hash(String, String), &)
-  root = File.tempname("clear-ls-facts")
+  root = File.tempname("opal-facts")
   files.each do |rel, text|
     full = File.join(root, rel)
     Dir.mkdir_p(File.dirname(full))

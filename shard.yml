@@ -1,4 +1,4 @@
-name: clear_ls
+name: opal
 version: 0.29.6
 
 authors:
@@ -16,5 +16,5 @@ dependencies:
     commit: 1d46ca231a641b30b8e7fbbae7eba050f7717a9f
 
 targets:
-  clear-ls:
+  opal:
     main: src/main.cr

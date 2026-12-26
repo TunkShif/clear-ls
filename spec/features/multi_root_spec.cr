@@ -42,7 +42,7 @@ end
 
 # A symlink to the temp dir, deleted after the block.
 private def with_link(c : FeatureClient, &)
-  link = File.tempname("clear-ls-link")
+  link = File.tempname("opal-link")
   File.symlink(c.root, link)
   yield link
 ensure
@@ -341,9 +341,9 @@ describe "multi-root workspaces" do
   # by real path, opened (and checked as a loose file) before its folder
   # is added.
   it "clears diagnostics of a buffer opened by real path when its symlinked folder goes", tags: "slow" do
-    real_root = File.tempname("clear-ls-real")
+    real_root = File.tempname("opal-real")
     Dir.mkdir_p(real_root)
-    link = File.tempname("clear-ls-link")
+    link = File.tempname("opal-link")
     File.symlink(real_root, link)
     c = FeatureClient.new(broken, MULTI_ROOT_STD, compiler, root: link, folders: ["app"])
     real = File.join(File.realpath(real_root), "tool/src/tool.cr")

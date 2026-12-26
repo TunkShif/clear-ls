@@ -1,7 +1,7 @@
 require "../spec_helper"
 
-include ClearLS
-include ClearLS::LSP
+include Opal
+include Opal::LSP
 
 # Scripted LSP client over in-memory pipes.
 private class Client
@@ -67,7 +67,7 @@ end
 describe Server do
   it "rejects requests before initialize" do
     c = Client.new
-    c.request("clearLs/syntaxTree", {textDocument: {uri: "file:///a.cr"}})["error"]["code"].should eq -32002
+    c.request("opal/syntaxTree", {textDocument: {uri: "file:///a.cr"}})["error"]["code"].should eq -32002
   end
 
   it "negotiates position encoding" do
@@ -103,7 +103,7 @@ describe Server do
       contentChanges: [{range: {start: {line: 0, character: 6}, end: {line: 0, character: 9}}, text: "y"}],
     })
     c.server.vfs.file?(uri).not_nil!.text.should eq "def a(y)\nend\n"
-    sexp = c.request("clearLs/syntaxTree", {textDocument: {uri: uri}})["result"].as_s
+    sexp = c.request("opal/syntaxTree", {textDocument: {uri: uri}})["result"].as_s
     sexp.should contain("param_list")
 
     c.notify("textDocument/didClose", {textDocument: {uri: uri}})
@@ -122,7 +122,7 @@ describe Server do
     c = Client.new
     init(c)
     c.request("shutdown")["result"].raw.should be_nil
-    c.request("clearLs/syntaxTree")["error"]["code"].should eq -32600
+    c.request("opal/syntaxTree")["error"]["code"].should eq -32600
     c.notify("exit")
     c.server.exit_code.should eq 0
 

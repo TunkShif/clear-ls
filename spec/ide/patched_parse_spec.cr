@@ -11,12 +11,12 @@ describe "IDE::PatchedParse" do
       end
       top = 1
       CR
-    vfs = ClearLS::VFS.new
+    vfs = Opal::VFS.new
     state = vfs.open("file:///demo.cr", src, 1)
 
     in_def = src.byte_index("y\n").not_nil!.to_u32
-    patched_in_def = ClearLS::Syntax::TextEdit.new(ClearLS::TextRange.new(in_def, in_def + 1), "__cl__").apply(src)
-    ClearLS::IDE::PatchedParse.with_tree(state, patched_in_def, in_def, in_def, in_def + 1) do |tree, scoped|
+    patched_in_def = Opal::Syntax::TextEdit.new(Opal::TextRange.new(in_def, in_def + 1), "__cl__").apply(src)
+    Opal::IDE::PatchedParse.with_tree(state, patched_in_def, in_def, in_def, in_def + 1) do |tree, scoped|
       scoped.should_not be_nil
       def_start = src.byte_index("def alpha").not_nil!.to_u32
       scoped.not_nil!.start.should eq def_start
@@ -25,8 +25,8 @@ describe "IDE::PatchedParse" do
     end
 
     outside = src.byte_index("top = 1").not_nil!.to_u32
-    patched_outside = ClearLS::Syntax::TextEdit.new(ClearLS::TextRange.new(outside, outside + 3), "__cl__").apply(src)
-    ClearLS::IDE::PatchedParse.with_tree(state, patched_outside, outside, outside, outside + 3) do |tree, scoped|
+    patched_outside = Opal::Syntax::TextEdit.new(Opal::TextRange.new(outside, outside + 3), "__cl__").apply(src)
+    Opal::IDE::PatchedParse.with_tree(state, patched_outside, outside, outside, outside + 3) do |tree, scoped|
       scoped.should be_nil
       leaf = tree.node_at(outside, outside + 6).not_nil!
       leaf.text.should eq "__cl__"
@@ -42,20 +42,20 @@ describe "IDE::PatchedParse" do
         end
       end
       CR
-    vfs = ClearLS::VFS.new
+    vfs = Opal::VFS.new
     state = vfs.open("file:///broken.cr", broken, 1)
     start = broken.byte_index("if\n").not_nil!.to_u32
     stop = start + 2_u32
-    patched = ClearLS::Syntax::TextEdit.new(ClearLS::TextRange.new(start, stop), ClearLS::IDE::StatementSite::PLACEHOLDER).apply(broken)
+    patched = Opal::Syntax::TextEdit.new(Opal::TextRange.new(start, stop), Opal::IDE::StatementSite::PLACEHOLDER).apply(broken)
 
-    ClearLS::IDE::PatchedParse.with_tree(state, patched, start, start, stop) do |tree, scoped|
-      scope = if scoped && ClearLS::IDE::StatementSite.error_before?(state.tree.root, scoped.start, nil)
-                ClearLS::IDE::StatementSite.at(broken, start, stop)
+    Opal::IDE::PatchedParse.with_tree(state, patched, start, start, stop) do |tree, scoped|
+      scope = if scoped && Opal::IDE::StatementSite.error_before?(state.tree.root, scoped.start, nil)
+                Opal::IDE::StatementSite.at(broken, start, stop)
               else
-                ClearLS::IDE::StatementSite.scope(tree, start, broken, start, stop, ClearLS::IDE::StatementSite::PLACEHOLDER)
+                Opal::IDE::StatementSite.scope(tree, start, broken, start, stop, Opal::IDE::StatementSite::PLACEHOLDER)
               end
       scope.should be_nil
-      scope.should eq ClearLS::IDE::StatementSite.at(broken, start, stop)
+      scope.should eq Opal::IDE::StatementSite.at(broken, start, stop)
     end
 
     # An unclosed `if` inside `begin` degrades the enclosing `class` to an
@@ -72,15 +72,15 @@ describe "IDE::PatchedParse" do
     state2 = vfs.open("file:///ok.cr", ok, 1)
     start2 = ok.byte_index("if\n").not_nil!.to_u32
     stop2 = start2 + 2_u32
-    patched2 = ClearLS::Syntax::TextEdit.new(ClearLS::TextRange.new(start2, stop2), ClearLS::IDE::StatementSite::PLACEHOLDER).apply(ok)
+    patched2 = Opal::Syntax::TextEdit.new(Opal::TextRange.new(start2, stop2), Opal::IDE::StatementSite::PLACEHOLDER).apply(ok)
 
-    ClearLS::IDE::PatchedParse.with_tree(state2, patched2, start2, start2, stop2) do |tree, scoped|
-      scope = if scoped && ClearLS::IDE::StatementSite.error_before?(state2.tree.root, scoped.start, nil)
-                ClearLS::IDE::StatementSite.at(ok, start2, stop2)
+    Opal::IDE::PatchedParse.with_tree(state2, patched2, start2, start2, stop2) do |tree, scoped|
+      scope = if scoped && Opal::IDE::StatementSite.error_before?(state2.tree.root, scoped.start, nil)
+                Opal::IDE::StatementSite.at(ok, start2, stop2)
               else
-                ClearLS::IDE::StatementSite.scope(tree, start2, ok, start2, stop2, ClearLS::IDE::StatementSite::PLACEHOLDER)
+                Opal::IDE::StatementSite.scope(tree, start2, ok, start2, stop2, Opal::IDE::StatementSite::PLACEHOLDER)
               end
-      scope.should eq ClearLS::IDE::StatementSite::Scope::Def
+      scope.should eq Opal::IDE::StatementSite::Scope::Def
     end
   end
 end

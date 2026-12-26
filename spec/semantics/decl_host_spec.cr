@@ -1,9 +1,9 @@
 require "../spec_helper"
-require "../../src/clear_ls/semantics/decl_host"
+require "../../src/opal/semantics/decl_host"
 require "../macros/support"
 
-include ClearLS
-include ClearLS::Semantics
+include Opal
+include Opal::Semantics
 
 private def parse_and_loader(files : Hash(FileId, String)) : {Hash(FileId, Syntax::Tree), Proc(Site, Syntax::Node?)}
   parser = Syntax::Parser.new

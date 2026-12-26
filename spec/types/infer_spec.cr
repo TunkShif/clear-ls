@@ -1,6 +1,6 @@
 require "../spec_helper"
 
-include ClearLS
+include Opal
 
 require "../support/prelude"
 
@@ -1565,7 +1565,7 @@ describe "Types::Infer over {% if %} branches" do
       end
       CR
     type_of_local(r, "hh").should eq "Int32"
-    # The compiler sees no local `h` here (a call); clear-ls has one
+    # The compiler sees no local `h` here (a call); opal has one
     # binding for every branch, with no type on this path.
     type_of_local(r, "after").should eq "?"
   end
@@ -2494,13 +2494,13 @@ describe "Types::Infer heredocs" do
       CR
 
     build_typing = ->(src : String, uri : String) do
-      vfs = ClearLS::VFS.new
+      vfs = Opal::VFS.new
       pre = vfs.open("file:///prelude.cr", PRELUDE, 1_i64)
       state = vfs.open(uri, src, 1_i64)
-      def_map = ClearLS::Semantics::DefMap.new
-      def_map.add_file(pre.id, ClearLS::Items::Lower.lower(pre.tree))
-      def_map.add_file(state.id, ClearLS::Items::Lower.lower(state.tree))
-      {state, ClearLS::IDE::Typing.new(def_map, vfs)}
+      def_map = Opal::Semantics::DefMap.new
+      def_map.add_file(pre.id, Opal::Items::Lower.lower(pre.tree))
+      def_map.add_file(state.id, Opal::Items::Lower.lower(state.tree))
+      {state, Opal::IDE::Typing.new(def_map, vfs)}
     end
 
     state_a, typing_a = build_typing.call(src_a, "file:///ws_a/main.cr")
@@ -2508,8 +2508,8 @@ describe "Types::Infer heredocs" do
 
     holder_a = typing_a.def_map.lookup_path("Holder").not_nil!
     holder_b = typing_b.def_map.lookup_path("Holder").not_nil!
-    ctx_a = ClearLS::Types::DefContext.new(holder_a, typing_a.self_type(holder_a), [] of String)
-    ctx_b = ClearLS::Types::DefContext.new(holder_b, typing_b.self_type(holder_b), [] of String)
+    ctx_a = Opal::Types::DefContext.new(holder_a, typing_a.self_type(holder_a), [] of String)
+    ctx_b = Opal::Types::DefContext.new(holder_b, typing_b.self_type(holder_b), [] of String)
 
     # Query A *after* constructing B: previously B overwrote Infer.news_check globally.
     typing_a.table.to_s(typing_a.ivar_type(holder_a, "@w", false, ctx_a)).should eq "Widget"
@@ -2537,30 +2537,30 @@ describe "Types::Infer heredocs" do
         {x, y}
       end
       CR
-    vfs = ClearLS::VFS.new
+    vfs = Opal::VFS.new
     pre = vfs.open("file:///prelude.cr", PRELUDE, 1_i64)
     state = vfs.open("file:///main.cr", src, 1_i64)
-    def_map = ClearLS::Semantics::DefMap.new
-    def_map.add_file(pre.id, ClearLS::Items::Lower.lower(pre.tree))
-    def_map.add_file(state.id, ClearLS::Items::Lower.lower(state.tree))
-    typing = ClearLS::IDE::Typing.new(def_map, vfs)
+    def_map = Opal::Semantics::DefMap.new
+    def_map.add_file(pre.id, Opal::Items::Lower.lower(pre.tree))
+    def_map.add_file(state.id, Opal::Items::Lower.lower(state.tree))
+    typing = Opal::IDE::Typing.new(def_map, vfs)
 
     # Constant typing works directly without inferring any body.
-    const_site = def_map[ClearLS::Semantics::DefMap::PROGRAM].members["BIG"].first
-    typing.table.to_s(typing.constant_type(const_site, ClearLS::Semantics::DefMap::PROGRAM)).should eq "Array(Int32)"
+    const_site = def_map[Opal::Semantics::DefMap::PROGRAM].members["BIG"].first
+    typing.table.to_s(typing.constant_type(const_site, Opal::Semantics::DefMap::PROGRAM)).should eq "Array(Int32)"
 
     # Cached body returns InferResult with queryable types, resolutions, builtins, and narrowed_return.
-    bodies = ClearLS::IDE::Bodies.new(state)
+    bodies = Opal::IDE::Bodies.new(state)
     narrow_offset = src.index!("Sub.new").to_u32
     _, narrow_res = typing.infer_at(state, bodies, narrow_offset).not_nil!
-    narrow_res.should be_a(ClearLS::Types::InferResult)
-    narrow_site = def_map[ClearLS::Semantics::DefMap::PROGRAM].members["narrowed"].first
-    narrowed_t = narrow_res.narrowed_return(narrow_site, ClearLS::Semantics::DefMap::PROGRAM).not_nil!
+    narrow_res.should be_a(Opal::Types::InferResult)
+    narrow_site = def_map[Opal::Semantics::DefMap::PROGRAM].members["narrowed"].first
+    narrowed_t = narrow_res.narrowed_return(narrow_site, Opal::Semantics::DefMap::PROGRAM).not_nil!
     typing.table.to_s(narrowed_t).should eq "Sub"
 
     caller_offset = src.index!("p.call").to_u32
     body, res = typing.infer_at(state, bodies, caller_offset).not_nil!
-    res.should be_a(ClearLS::Types::InferResult)
+    res.should be_a(Opal::Types::InferResult)
     x_binding = body.bindings.find(&.name.== "x").not_nil!
     typing.table.to_s(res.binding_type(x_binding.id)).should eq "Int32"
     proc_call = body.exprs.find { |e| e.kind.call? && e.name == "call" }.not_nil!
