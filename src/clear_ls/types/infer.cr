@@ -1923,7 +1923,7 @@ module ClearLS::Types
     end
 
     private def self.builtin_macro_item?(item : Items::Item) : Bool
-      item.origin.macro? && !item.exact_source? && item.expansion.nil?
+      item.builtin_macro_item?
     end
 
     private def self.with_initializer_rhs(text : String, &)
@@ -3778,13 +3778,26 @@ module ClearLS::Types
       # as the receiver: `klass.new(...)`): the instance.
       return self_t if item.name == "initialize" && sig.receiver.nil?
       if text.nil?
-        # `getter x = [] of T`: the type of the ivar the macro declares
-        # (built-in hardcoded accessors only; general macro-expanded defs and
-        # yielded defs have real bodies to summarise).
-        if item.origin.macro? && !item.exact_source? && item.expansion.nil? && sig.params.empty? && item.name[0].letter?
-          ivar = (sig.receiver ? "@@" : "@") + item.name.rstrip("?!")
-          t = lookup_ivar_type(m.owner, ivar, !sig.receiver.nil?)
-          return Subst.apply(@table, t, m.bindings) unless @table.unknown?(t)
+        # `getter x = [] of T` (directly in source or emitted by a user macro
+        # such as Lucky's `needs`): look up the backing ivar on the concrete
+        # receiver first (so abstract base-class accessors find subclass ivars),
+        # falling back to `m.owner`.
+        if item.builtin_macro_item? && sig.params.empty? && item.name[0].letter?
+          class_var = !sig.receiver.nil?
+          ivar = (class_var ? "@@" : "@") + item.name.rstrip("?!")
+          st = @table[self_t]
+          recv_id = st.kind.named? ? st.def_id : nil
+          t = @table.unknown
+          bindings = m.bindings
+          if recv_id && recv_id != m.owner
+            sub = lookup_ivar_type(recv_id, ivar, class_var)
+            unless @table.unknown?(sub)
+              t = sub
+              bindings = generic_bindings(recv_id, st.args)
+            end
+          end
+          t = lookup_ivar_type(m.owner, ivar, class_var) if @table.unknown?(t)
+          return Subst.apply(@table, t, bindings) unless @table.unknown?(t)
         end
         # `def self.new` returns what its body does (`"custom"`). Bodies
         # that end in `new(...)` / `allocate` (the stdlib's) summarise as
@@ -3853,7 +3866,7 @@ module ClearLS::Types
     private def body_source?(item : Items::Item) : Bool
       return true if item.origin.source?
       return !item.fact_body.nil? if item.origin.compiler?
-      return true if item.origin.macro? && (item.exact_source? || !item.expansion.nil? || map.attached_facts.has_key?(item.object_id))
+      return true if item.origin.macro? && !item.builtin_macro_item? && (item.exact_source? || !item.expansion.nil? || map.attached_facts.has_key?(item.object_id))
       false
     end
 

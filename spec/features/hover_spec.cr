@@ -1312,4 +1312,50 @@ describe "hover on inline def-body macros" do
       c.hover!("src/app.cr", "item_nick = item.nickname").should contain("item_nick : String\n")
     end
   end
+
+  # #69: built-in accessors (`getter`, `property`, `getter?`) emitted inside a user macro
+  # must resolve via ivar lookup (not summarize the call node as `NoReturn`) and find
+  # ivars initialized in concrete subclasses of an abstract parent.
+  it "types macro-emitted built-in accessors and inherited subclass ivars" do
+    files = {"src/app.cr" => <<-CR}
+      module Assignable
+        macro needs(decl)
+          getter {{ decl.var }}
+          {% ASSIGNS << decl %}
+        end
+
+        macro flag_need(decl)
+          getter? {{ decl.var }}
+        end
+      end
+
+      abstract class MainLayout
+        include Assignable
+        ASSIGNS = [] of Nil
+        needs current_user : String?
+      end
+
+      class ShowPage < MainLayout
+        ASSIGNS = [current_user : String?] of Nil
+        needs title : String
+        flag_need published : Bool
+
+        def initialize(@current_user : String? = nil, @title : String = "", @published : Bool = false)
+        end
+
+        def render
+          me = current_user
+          t = title.upcase
+          pub = published?
+        end
+      end
+      CR
+    with_client(files, PRELUDE_FILES) do |c|
+      c.open("src/app.cr")
+      c.hover!("src/app.cr", "me = current_user").should contain("me : String?\n")
+      c.hover!("src/app.cr", "t = title.upcase").should contain("t : String\n")
+      c.hover!("src/app.cr", "pub = published?").should contain("pub : Bool\n")
+      c.hover!("src/app.cr", "upcase").should contain("def String#upcase")
+    end
+  end
 end

@@ -2841,6 +2841,7 @@ module ClearLS::Semantics
                               sig.params.map { |p| span_map.to_source(p.range)[1] }
                             end
 
+      was_builtin = item.origin.macro? || item.builtin_macro?
       mapped_origin = item.origin.assigned_or_param? ? item.origin : Items::Origin::Macro
       item.apply_mapped_spans(
         mapped_range,
@@ -2848,6 +2849,7 @@ module ClearLS::Semantics
         origin: mapped_origin,
         expansion: rkind.exact? ? nil : {exp_id, raw_range},
         exact_source: rkind.exact?,
+        builtin_macro: was_builtin,
         param_ranges: mapped_param_ranges,
       )
 
@@ -3107,6 +3109,7 @@ module ClearLS::Semantics
     private def sync_expansion_refs(old_item : Items::Item, new_item : Items::Item) : Nil
       old_item.expansion = new_item.expansion
       old_item.exact_source = new_item.exact_source?
+      old_item.builtin_macro = new_item.builtin_macro?
       old_item.children.each_with_index do |c, i|
         new_item.children[i]?.try { |nc| sync_expansion_refs(c, nc) }
       end

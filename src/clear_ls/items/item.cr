@@ -250,6 +250,16 @@ module ClearLS::Items
     # Runtime-only: true when a macro-expanded item mapped 1-to-1 from an
     # `Exact` SpanMap segment in a real file (not persisted, not fingerprinted).
     property? exact_source : Bool = false
+    # Runtime-only: true when this item was synthesized by a built-in fast-path
+    # macro (`getter`, `property`, `record`, etc.) inside a macro expansion
+    # before `map_item_spans` stamped `expansion` on it (not persisted).
+    property? builtin_macro : Bool = false
+
+    # True for items synthesized by built-in fast-path macros (whether written
+    # directly in source or emitted inside a user macro expansion).
+    def builtin_macro_item? : Bool
+      @builtin_macro || (@origin.macro? && !@exact_source && @expansion.nil?)
+    end
 
     def initialize(@kind, @name, @range, @name_range, *, @visibility = Visibility::Public,
                    @origin = Origin::Source, @doc = nil, @annotations = [] of String,
@@ -282,6 +292,7 @@ module ClearLS::Items
                            @origin : Origin = Origin::Macro,
                            @expansion : {UInt32, TextRange}? = nil,
                            @exact_source : Bool = false,
+                           @builtin_macro : Bool = false,
                            param_ranges : Array(TextRange)? = nil) : Nil
       if param_ranges && (s = @signature)
         @signature = s.copy_with(params: s.params.map_with_index { |p, i|
@@ -340,6 +351,7 @@ module ClearLS::Items
       )
       copy.expansion = @expansion
       copy.exact_source = @exact_source
+      copy.builtin_macro = @builtin_macro
       copy.suppressed = @suppressed
       @children.each { |child| copy.children << child.deep_clone }
       copy.mixins.concat(@mixins)
