@@ -2,18 +2,23 @@
 
 > **Note:** This project was formerly known as `clear-ls` (repository: `opal-ls`). Older issues, release tags, and archived notes may still refer to `clear-ls`.
 
-A fast, error-tolerant language server for [Crystal](https://crystal-lang.org),
-written in Crystal.
+An error-tolerant semantic front-end and language server for
+[Crystal](https://crystal-lang.org), written in Crystal.
 
-opal gives you completion, hover types, go-to-definition, references,
-rename, inlay hints and more while you type, including in unsaved files and
-in code that doesn't parse yet. It doesn't wait for the compiler.
+Designed as an independent IDE front-end (similar in spirit to
+`rust-analyzer`), opal implements its own incremental analysis pipeline —
+Tree-sitter parsing, HIR lowering, CFG-based flow-sensitive type inference,
+and macro evaluation — to deliver completion, hover types, go-to-definition,
+references, rename, and inlay hints while you type, even in unsaved or
+broken files.
 
 ## Status & roadmap
 
-opal is under active pre-release development on Linux and macOS (usable today
-in Neovim 0.11+ and any stdio LSP client). Key milestones ahead of the first
-public release:
+opal is under active pre-release development on Linux and macOS. Most core LSP
+features are ready for daily use today in Neovim 0.11+ and other stdio LSP
+clients, including on macro-heavy Crystal web frameworks (such as Marten and
+Lucky). Remaining work before the first public release focuses on edge-case
+fixes, feature completeness, and internal architecture refactoring:
 
 | Area | Status | Direction |
 |---|---|---|
@@ -27,17 +32,23 @@ See the issue tracker for current progress.
 
 ## The idea
 
-Crystal's compiler only answers questions about a program once the whole
-program compiles. That's too slow and too strict for an editor, where the code
-is half-written most of the time. opal answers interactive requests from
-its own error-tolerant semantic model — including program-order declaration
-macro expansion and lazy value-position macro evaluation — and keeps the real
-`crystal` compiler in the background for diagnostics, formatting, macro
-expansion preview, and residual compiler facts (undeclared instance variable
-types, type-dependent def-body macros, and external or fail-closed macros).
+Because Crystal performs whole-program compilation, the compiler cannot provide
+semantic information for incomplete or non-compiling code. opal addresses this
+with an independent, error-tolerant semantic front-end designed for interactive
+editing.
 
-When opal can't work out a type, it says the type is unknown rather than
-guessing from names. Wrong answers do more damage than missing ones.
+Requests are answered directly from opal's own pipeline — program-order
+declaration macro expansion, lazy value- and `def`-body macro evaluation,
+HIR/CFG dataflow analysis, and per-call-shape method summaries. Type inference
+is conservative: values whose types cannot be determined from available
+evidence remain unknown rather than using name-based heuristics.
+
+The release goal is to provide native syntax/semantic diagnostics and macro
+expansion previews without invoking `crystal build`, and to expose the
+protocol-free semantic core for standalone tooling and WebAssembly targets.
+Currently, `crystal` is still invoked in the background as a transitional layer
+for diagnostics, formatting, `crystal tool expand`, and residual compiler facts
+while native parity is completed.
 
 ## Features
 
@@ -178,6 +189,20 @@ make nvim-check # headless Neovim real-editor E2E checks (tools/nvim/)
 See [docs/dev/development.md](docs/dev/development.md) for the workflow and
 [docs/dev/gotchas.md](docs/dev/gotchas.md) before you change an area. The
 scripts in `tools/` are described in [tools/README.md](tools/README.md).
+
+## Credits & inspirations
+
+- [Crystal](https://github.com/crystal-lang/crystal) — the Crystal compiler, language reference, and standard library.
+- [rust-analyzer](https://github.com/rust-lang/rust-analyzer) — primary architectural inspiration for an independent, error-tolerant IDE front-end.
+- [Solargraph](https://github.com/castwide/solargraph) — early inspiration for declaration indexing, scoping, and static analysis for Ruby-family syntax.
+- [Crystalline](https://github.com/elbywan/crystalline) — pioneering Crystal LSP and inspiration for source-first indexing paired with compiler semantics.
+- [Marmennill](https://github.com/marmenlind/marmennill) & [marmennill-lsp-bench](https://github.com/marmenlind/marmennill-lsp-bench) — Crystal LSP and protocol audit / benchmarking methodology.
+- [Microlite](https://github.com/nobodywasishere/microlite) & [lsp-conformance](https://github.com/nobodywasishere/lsp-conformance) — Crystal LSP and inline-annotated 42-method LSP conformance suite.
+- [Ameba](https://github.com/crystal-ameba/ameba) — static code analysis for Crystal.
+- [Mint](https://github.com/mint-lang/mint) — compiler and language tooling written in Crystal.
+- [Tree-sitter](https://github.com/tree-sitter/tree-sitter), [tree-sitter-crystal](https://github.com/crystal-lang-tools/tree-sitter-crystal), and [crystal-tree-sitter](https://github.com/crystal-lang-tools/crystal-tree-sitter) — incremental parsing runtime, upstream Crystal grammar, and Crystal bindings.
+- [Wavellite](https://github.com/sol-vin/wavellite) & [Lapis](https://github.com/sol-vin/lapis) — Crystal-to-WebAssembly inspiration and idiomatic Crystal stdlib, C ABI, AST-rewriting macro, and nested DSL test patterns.
+- [Marten](https://github.com/martenframework/marten), [Lucky](https://github.com/luckyframework/lucky), and [Avram](https://github.com/luckyframework/avram) — real-world Crystal web/ORM frameworks used for macro expansion test cases and large-project benchmarks.
 
 ## License
 
